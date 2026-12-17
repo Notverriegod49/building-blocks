@@ -332,7 +332,8 @@ Read `swarm://examples/medieval_knight` for the complete JSON plan. For *"Create
 ```text
 Building-Blocks-MCP/
 ├── assets/
-│   └── icon.png                      # Minimalist monochrome repository icon
+│   ├── icon.png                      # Minimalist monochrome repository icon (1024x1024)
+│   └── icon.svg                      # Vector source for the repository icon
 ├── src/
 │   ├── index.ts                      # Stdio CLI entrypoint & --config loader
 │   ├── server.ts                     # McpServer wiring: 15 tools, 12 resources, 3 prompts
