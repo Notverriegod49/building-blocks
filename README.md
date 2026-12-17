@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="assets/icon.png" alt="Building-Blocks-MCP" width="240" />
+  <img src="assets/icon.png" alt="Building blocks" width="240" />
 </p>
 
-<h1 align="center">Building-Blocks-MCP</h1>
+<h1 align="center">Building blocks</h1>
 
 A role-adaptive **Model Context Protocol (MCP)** server that turns a single request into a coordinated, multi-layered swarm of **Orchestrator → Team Leads → Specialists**.
 
-Instead of using a fixed org chart or a single model for every job, `Building-Blocks-MCP` classifies each brief into a domain role profile (or synthesizes one for unknown domains), adapts the team topology to fit complexity, coordinates parallel work through written interface contracts and a shared blackboard, and routes each agent to the right model across providers.
+Instead of using a fixed org chart or a single model for every job, Building blocks (`building-blocks`) classifies each brief into a domain role profile (or synthesizes one for unknown domains), adapts the team topology to fit complexity, coordinates parallel work through written interface contracts and a shared blackboard, and routes each agent to the right model across providers.
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D20.0.0-brightgreen.svg)](https://nodejs.org/)
@@ -66,11 +66,11 @@ Instead of using a fixed org chart or a single model for every job, `Building-Bl
 Paste this prompt into any MCP-capable coding agent (Claude Code, Cursor, Codex, Antigravity, T3 Code, Windsurf, etc.):
 
 ```text
-Clone and install https://github.com/Notverriegod49/Building-Blocks-MCP into a permanent local directory (not /tmp or a scratch folder):
+Clone and install https://github.com/Notverriegod49/building-blocks into a permanent local directory (not /tmp or a scratch folder):
 1. Verify Node.js >= 20 is installed; if not, stop and ask me to install it.
 2. Run `npm install`, `npm run build`, and `npm test` to confirm everything compiles and passes.
-3. Register `dist/index.js` as a stdio MCP server named `building-blocks-mcp` (command: `node`, args: `["<abs-path>/dist/index.js"]`) using my client's standard MCP setup.
-4. Optionally copy `SKILL.md` into my active skills directory as `building-blocks-mcp/SKILL.md`.
+3. Register `dist/index.js` as a stdio MCP server named `building-blocks` (command: `node`, args: `["<abs-path>/dist/index.js"]`) using my client's standard MCP setup.
+4. Optionally copy `SKILL.md` into my active skills directory as `building-blocks/SKILL.md`.
 5. Ask me which model provider(s) I want for specialists and reference API keys strictly by environment variable name (`api_key_env`)—never store raw keys in files or prompts.
 6. Verify the server responds to an MCP `initialize` handshake and summarize the installed path and config.
 ```
@@ -78,8 +78,8 @@ Clone and install https://github.com/Notverriegod49/Building-Blocks-MCP into a p
 ### 1. Clone, install, and build (Manual)
 
 ```bash
-git clone https://github.com/Notverriegod49/Building-Blocks-MCP.git
-cd Building-Blocks-MCP
+git clone https://github.com/Notverriegod49/building-blocks.git
+cd building-blocks
 npm install
 npm run build
 npm test
@@ -139,8 +139,8 @@ Then step through the lifecycle:
 ### Build from source
 
 ```bash
-git clone https://github.com/Notverriegod49/Building-Blocks-MCP.git
-cd Building-Blocks-MCP
+git clone https://github.com/Notverriegod49/building-blocks.git
+cd building-blocks
 npm install
 npm run build
 ```
@@ -151,12 +151,12 @@ This compiles TypeScript from `src/` into `dist/` (entrypoint `dist/index.js`).
 
 ```bash
 npm link
-building-blocks-mcp
+building-blocks
 ```
 
 ### Optional: preload a model & profile config file
 
-Pass `--config <path>` or set `BUILDING_BLOCKS_MCP_CONFIG` to a JSON file containing reusable model aliases and/or custom profiles (**never** raw API keys):
+Pass `--config <path>` or set `BUILDING_BLOCKS_CONFIG` to a JSON file containing reusable model aliases and/or custom profiles (**never** raw API keys):
 
 ```json
 {
@@ -199,17 +199,17 @@ node dist/index.js --config ./swarm.config.json
 
 ## MCP Setup
 
-`Building-Blocks-MCP` communicates over **stdio** using `@modelcontextprotocol/sdk`.
+`building-blocks` communicates over **stdio** using `@modelcontextprotocol/sdk`.
 
 ### Generic `mcpServers` config (Claude Desktop, Cursor, Windsurf, etc.)
 
 ```json
 {
   "mcpServers": {
-    "building-blocks-mcp": {
+    "building-blocks": {
       "command": "node",
       "args": [
-        "/absolute/path/to/Building-Blocks-MCP/dist/index.js",
+        "/absolute/path/to/building-blocks/dist/index.js",
         "--config",
         "/absolute/path/to/swarm.config.json"
       ],
@@ -223,17 +223,17 @@ node dist/index.js --config ./swarm.config.json
 }
 ```
 
-> **Windows paths**: Use forward slashes or escaped backslashes (e.g. `C:/Users/notve/.t3/projects/Building-Blocks-MCP/dist/index.js`).
+> **Windows paths**: Use forward slashes or escaped backslashes (e.g. `C:/Users/notve/.t3/projects/building-blocks/dist/index.js`).
 
 ### Claude Code CLI
 
 ```bash
-claude mcp add building-blocks-mcp -- node /absolute/path/to/Building-Blocks-MCP/dist/index.js
+claude mcp add building-blocks -- node /absolute/path/to/building-blocks/dist/index.js
 ```
 
 ### T3 Code
 
-Register `building-blocks-mcp` through T3 Code's MCP server management (`t3_mcp_server_update` or the UI) with command `node` and arg `["C:/Users/notve/.t3/projects/Building-Blocks-MCP/dist/index.js"]`.
+Register `building-blocks` through T3 Code's MCP server management (`t3_mcp_server_update` or the UI) with command `node` and arg `["C:/Users/notve/.t3/projects/building-blocks/dist/index.js"]`.
 
 > **Note on `host` (`inherit`) sampling**: If your MCP client does not advertise the `sampling` capability, `swarm_init` emits a warning. Either pass `host_model_fallback` (an alias in your registry) or bind `tiers.orchestrator` and `tiers.team_lead` to a registered provider alias—or let the host agent orchestrate by calling the tools directly while specialists execute via `swarm_dispatch`.
 
@@ -332,7 +332,7 @@ Set `"privacy": { "default_private": true }` in `swarm_init` (or `task.private: 
 
 ### Worked Example: Medieval Knight
 
-Read `swarm://examples/medieval_knight` for the complete JSON plan. For *"Create an advanced 3D model of a medieval knight, battle-worn, game-ready"*, `Building-Blocks-MCP` adapts the `3d_character` profile (`L` complexity) by:
+Read `swarm://examples/medieval_knight` for the complete JSON plan. For *"Create an advanced 3D model of a medieval knight, battle-worn, game-ready"*, `building-blocks` adapts the `3d_character` profile (`L` complexity) by:
 
 - Dropping optional **Rigging** (no animation requested).
 - Splitting **Clothing** into **Armor Plates** (hard-surface, 4 specialists) and **Under-Garments & Cloth** (soft-goods/maille, 3 specialists).
@@ -345,7 +345,7 @@ Read `swarm://examples/medieval_knight` for the complete JSON plan. For *"Create
 ## Components
 
 ```text
-Building-Blocks-MCP/
+building-blocks/
 ├── assets/
 │   ├── icon.png                      # Minimalist monochrome repository icon (1024x1024)
 │   └── icon.svg                      # Vector source for the repository icon
@@ -382,7 +382,7 @@ Building-Blocks-MCP/
 ├── tsconfig.json
 ├── AGENTS.md                         # Repository guide for AI coding agents
 ├── CONTRIBUTING.md                   # Contribution guidelines
-├── SKILL.md                          # Agent skill instructions for using Building-Blocks-MCP
+├── SKILL.md                          # Agent skill instructions for using building-blocks
 └── LICENSE                           # GNU General Public License v3.0
 ```
 

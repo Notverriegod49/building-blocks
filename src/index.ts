@@ -9,7 +9,7 @@ function loadConfigFile(): {
   profiles?: RoleProfile[];
 } {
   const idx = process.argv.indexOf("--config");
-  const configPath = idx !== -1 ? process.argv[idx + 1] : (process.env.BUILDING_BLOCKS_MCP_CONFIG ?? process.env.BUILDING_BLOCKS_CONFIG);
+  const configPath = idx !== -1 ? process.argv[idx + 1] : process.env.BUILDING_BLOCKS_CONFIG;
   if (!configPath) return {};
   const raw = fs.readFileSync(configPath, "utf-8");
   const parsed = JSON.parse(raw) as { swarm?: { models?: Record<string, ModelEntry> }; models?: Record<string, ModelEntry>; profiles?: RoleProfile[] };
@@ -33,10 +33,10 @@ async function main() {
 
   const transport = new StdioServerTransport();
   await server.connect(transport);
-  console.error("Building-Blocks-MCP server running on stdio");
+  console.error("building-blocks MCP server running on stdio");
 }
 
 main().catch((err) => {
-  console.error("Fatal error starting Building-Blocks-MCP server:", err);
+  console.error("Fatal error starting building-blocks MCP server:", err);
   process.exit(1);
 });

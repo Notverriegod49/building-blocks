@@ -1,11 +1,11 @@
 {
-  "name": "building-blocks-mcp",
+  "name": "building-blocks",
   "version": "1.0.0",
   "description": "Role-adaptive multi-agent swarm MCP server with multi-provider model routing, layered role prompts, interface contracts, and a shared blackboard.",
   "type": "module",
   "main": "dist/index.js",
   "bin": {
-    "building-blocks-mcp": "dist/index.js"
+    "building-blocks": "dist/index.js"
   },
   "files": [
     "dist",
@@ -35,7 +35,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/Notverriegod49/Building-Blocks-MCP.git"
+    "url": "https://github.com/Notverriegod49/building-blocks.git"
   },
   "license": "GPL-3.0-only"
 }
