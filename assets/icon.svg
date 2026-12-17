@@ -2,19 +2,19 @@
   <rect width="1024" height="1024" fill="#000000"/>
   <!-- Equilateral triangle (back layer) -->
   <g fill="none" stroke="#FFFFFF" stroke-width="30" stroke-linecap="round" stroke-linejoin="round">
-    <line x1="650" y1="521.22" x2="790.5" y2="764.57"/>
-    <polyline points="650,521.22 477.5,820 758.5,820"/>
+    <line x1="650.5" y1="514.08" x2="791" y2="757.43"/>
+    <polyline points="650.5,514.08 478,812.86 759,812.86"/>
   </g>
   <!-- Square mask & strokes (middle layer) -->
-  <rect x="349.5" y="352" width="310" height="310" fill="#000000"/>
+  <rect x="349" y="359.14" width="310" height="310" fill="#000000"/>
   <g fill="none" stroke="#FFFFFF" stroke-width="30" stroke-linecap="round" stroke-linejoin="round">
-    <line x1="497.5" y1="352" x2="614.25" y2="352"/>
-    <line x1="349.5" y1="500" x2="349.5" y2="616.75"/>
-    <polyline points="659.5,397.25 659.5,662 394.75,662"/>
+    <line x1="497" y1="359.14" x2="613.75" y2="359.14"/>
+    <line x1="349" y1="507.14" x2="349" y2="623.89"/>
+    <polyline points="659,404.4 659,669.14 394.25,669.14"/>
   </g>
   <!-- Circle mask & stroke (front layer) -->
-  <circle cx="349.5" cy="352" r="148" fill="#000000"/>
+  <circle cx="349" cy="359.14" r="148" fill="#000000"/>
   <g fill="none" stroke="#FFFFFF" stroke-width="30" stroke-linecap="round">
-    <path d="M 269.95 227.2 A 148 148 0 1 1 224.7 272.45"/>
+    <path d="M 269.45 234.34 A 148 148 0 1 1 224.2 279.59"/>
   </g>
 </svg>
