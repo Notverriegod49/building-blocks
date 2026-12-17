@@ -4,7 +4,7 @@ A role-adaptive **Model Context Protocol (MCP)** server that turns a single requ
 
 Instead of using a fixed org chart or a single model for every job, `building-blocks` classifies each brief into a domain role profile (or synthesizes one for unknown domains), adapts the team topology to fit complexity, coordinates parallel work through written interface contracts and a shared blackboard, and routes each agent to the right model across providers.
 
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D20.0.0-brightgreen.svg)](https://nodejs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178C6.svg)](https://www.typescriptlang.org/)
 
@@ -360,7 +360,8 @@ building-blocks/
 ├── tsconfig.json
 ├── AGENTS.md                         # Repository guide for AI coding agents
 ├── CONTRIBUTING.md                   # Contribution guidelines
-└── LICENSE                           # Apache License 2.0
+├── SKILL.md                          # Agent skill instructions for using building-blocks
+└── LICENSE                           # GNU General Public License v3.0
 ```
 
 ### Built-In Profile Staffing Defaults
@@ -514,4 +515,4 @@ Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) before
 
 ## License
 
-Licensed under the **Apache License, Version 2.0**. See [LICENSE](LICENSE) for the full text.
+Licensed under the **GNU General Public License v3.0 (GPL-3.0-only)**. See [LICENSE](LICENSE) for the full text.

@@ -10,6 +10,7 @@
   "files": [
     "dist",
     "README.md",
+    "SKILL.md",
     "LICENSE"
   ],
   "scripts": {
@@ -35,5 +36,5 @@
     "type": "git",
     "url": "https://github.com/Notverriegod49/building-blocks.git"
   },
-  "license": "Apache-2.0"
+  "license": "GPL-3.0-only"
 }
