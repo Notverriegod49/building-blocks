@@ -9,7 +9,8 @@
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
@@ -30,5 +31,9 @@
   "engines": {
     "node": ">=20.0.0"
   },
-  "license": "MIT"
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Notverriegod49/building-blocks.git"
+  },
+  "license": "Apache-2.0"
 }
