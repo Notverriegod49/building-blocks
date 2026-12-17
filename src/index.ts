@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createBuildingBlocksServer } from "./server.js";
+import { validateApiKeyEnvName, validateBaseUrl, validateSafeIdentifier } from "./security.js";
 import type { ModelEntry, RoleProfile } from "./types.js";
 
 function loadConfigFile(): {
@@ -13,8 +14,19 @@ function loadConfigFile(): {
   if (!configPath) return {};
   const raw = fs.readFileSync(configPath, "utf-8");
   const parsed = JSON.parse(raw) as { swarm?: { models?: Record<string, ModelEntry> }; models?: Record<string, ModelEntry>; profiles?: RoleProfile[] };
+  const models = parsed.swarm?.models ?? parsed.models;
+  if (models) {
+    for (const [alias, entry] of Object.entries(models)) {
+      const idErr = validateSafeIdentifier(alias, "Model alias");
+      if (idErr) throw new Error(`Config error: ${idErr}`);
+      const envErr = validateApiKeyEnvName(entry.api_key_env);
+      if (envErr) throw new Error(`Config error for model "${alias}": ${envErr}`);
+      const urlErr = validateBaseUrl(entry.base_url);
+      if (urlErr) throw new Error(`Config error for model "${alias}": ${urlErr}`);
+    }
+  }
   return {
-    models: parsed.swarm?.models ?? parsed.models,
+    models,
     profiles: parsed.profiles,
   };
 }

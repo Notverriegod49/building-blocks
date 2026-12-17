@@ -223,7 +223,7 @@ node dist/index.js --config ./swarm.config.json
 }
 ```
 
-> **Windows paths**: Use forward slashes or escaped backslashes (e.g. `C:/Users/notve/.t3/projects/building-blocks/dist/index.js`).
+> **Windows paths**: Use forward slashes or escaped backslashes (e.g. `C:/path/to/building-blocks/dist/index.js`).
 
 ### Claude Code CLI
 
@@ -233,7 +233,7 @@ claude mcp add building-blocks -- node /absolute/path/to/building-blocks/dist/in
 
 ### T3 Code
 
-Register `building-blocks` through T3 Code's MCP server management (`t3_mcp_server_update` or the UI) with command `node` and arg `["C:/Users/notve/.t3/projects/building-blocks/dist/index.js"]`.
+Register `building-blocks` through T3 Code's MCP server management (`t3_mcp_server_update` or the UI) with command `node` and arg `["C:/path/to/building-blocks/dist/index.js"]`.
 
 > **Note on `host` (`inherit`) sampling**: If your MCP client does not advertise the `sampling` capability, `swarm_init` emits a warning. Either pass `host_model_fallback` (an alias in your registry) or bind `tiers.orchestrator` and `tiers.team_lead` to a registered provider alias—or let the host agent orchestrate by calling the tools directly while specialists execute via `swarm_dispatch`.
 

@@ -216,6 +216,10 @@ export class CallPipeline {
     const key = JSON.stringify(schema);
     let fn = this.schemaCache.get(key);
     if (!fn) {
+      if (this.schemaCache.size >= 200) {
+        const oldest = this.schemaCache.keys().next().value;
+        if (oldest !== undefined) this.schemaCache.delete(oldest);
+      }
       fn = ajv.compile(schema);
       this.schemaCache.set(key, fn);
     }

@@ -38,7 +38,7 @@ const ModelEntrySchema = z.object({
       tokens_per_minute: z.number().int().positive().optional(),
     })
     .optional(),
-  capabilities: z.record(z.unknown()).optional(),
+  capabilities: z.record(z.string(), z.unknown()).optional(),
   in_pool: z.boolean().optional(),
 });
 
@@ -119,7 +119,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
           })
           .optional()
           .describe("Shorthand: one model for all specialists. Expanded into models + tiers.specialist."),
-        models: z.record(ModelEntrySchema).optional().describe("Named model registry (alias -> entry). Credentials use api_key_env names only."),
+        models: z.record(z.string(), ModelEntrySchema).optional().describe("Named model registry (alias -> entry). Credentials use api_key_env names only."),
         model_bindings: z
           .object({
             tiers: z.object({
@@ -129,25 +129,26 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
             }),
             teams: z
               .record(
+                z.string(),
                 z.object({
                   team_lead: z.string().optional(),
                   specialist: z.string().optional(),
                 })
               )
               .optional(),
-            roles: z.record(z.string()).optional(),
+            roles: z.record(z.string(), z.string()).optional(),
           })
           .optional(),
-        fallbacks: z.record(z.array(z.string())).optional(),
+        fallbacks: z.record(z.string(), z.array(z.string())).optional(),
         global_default: z.string().optional(),
         host_model_fallback: z.string().optional(),
         model_selection: z.enum(["static", "assisted"]).default("static"),
         model_pool: z.array(z.string()).optional(),
-        budgets: z.record(z.unknown()).optional(),
-        prompt_adapters: z.record(z.record(z.unknown())).optional(),
+        budgets: z.record(z.string(), z.unknown()).optional(),
+        prompt_adapters: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
         privacy: z.object({ default_private: z.boolean().optional() }).optional(),
-        retry: z.record(z.unknown()).optional(),
-        limits: z.record(z.unknown()).optional(),
+        retry: z.record(z.string(), z.unknown()).optional(),
+        limits: z.record(z.string(), z.unknown()).optional(),
         constraints: z
           .object({
             max_teams: z.number().int().positive().optional(),
@@ -215,10 +216,10 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
               does_not_own: z.array(z.string()).optional(),
             })
           ),
-          contracts: z.array(z.record(z.unknown())).default([]),
+          contracts: z.array(z.record(z.string(), z.unknown())).default([]),
           integration_order: z.array(z.string()),
-          gates: z.array(z.record(z.unknown())).default([]),
-          style_guide: z.record(z.unknown()).default({}),
+          gates: z.array(z.record(z.string(), z.unknown())).default([]),
+          style_guide: z.record(z.string(), z.unknown()).default({}),
           adaptation_notes: z.array(z.string()).optional(),
         }),
         strict_staffing: z.boolean().optional().describe("If true, reject plans below the profile's recommended minimum team/specialist count"),
@@ -266,10 +267,10 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
         execute: z.boolean().default(true).describe("Execute immediately via provider adapter (true) or only enqueue and return assembled prompt (false)"),
         task: z.object({
           objective: z.string().min(1),
-          inputs: z.record(z.unknown()).optional(),
+          inputs: z.record(z.string(), z.unknown()).optional(),
           constraints: z.array(z.string()).optional(),
           output_spec: z.string().min(1),
-          output_schema: z.record(z.unknown()).optional(),
+          output_schema: z.record(z.string(), z.unknown()).optional(),
           acceptance: z.array(z.string()).min(1),
           depends_on: z.array(z.string()).optional(),
           model: z.string().optional().describe("Optional one-off task override model alias"),
@@ -361,7 +362,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
         request_id: z.string().optional(),
         proposed_by: z.string().optional(),
         reason: z.string().optional(),
-        changes: z.record(z.unknown()).optional(),
+        changes: z.record(z.string(), z.unknown()).optional(),
         decision_notes: z.string().optional(),
       },
     },
@@ -384,7 +385,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
         gate_results: z
           .array(z.object({ gate_id: z.string(), passed: z.boolean(), notes: z.string().optional() }))
           .optional(),
-        handoff_notes: z.record(z.string()).optional(),
+        handoff_notes: z.record(z.string(), z.string()).optional(),
       },
     },
     async (args) => {
@@ -434,7 +435,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     {
       description: "Register or update a custom role profile (e.g. produced by the unknown-domain meta-prompt).",
       inputSchema: {
-        profile: z.record(z.unknown()).describe("RoleProfile object matching SWARM_MCP.md §3.2"),
+        profile: z.record(z.string(), z.unknown()).describe("RoleProfile object matching SWARM_MCP.md §3.2"),
       },
     },
     async (args) => {
@@ -473,12 +474,12 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
         model: z.string().optional(),
         api_key_env: z.string().nullable().optional(),
         base_url: z.string().optional(),
-        params: z.record(z.unknown()).optional(),
+        params: z.record(z.string(), z.unknown()).optional(),
         tags: z.array(z.string()).optional(),
         cost_tier: z.number().int().min(0).max(4).optional(),
         context_window: z.number().int().positive().optional(),
-        limits: z.record(z.unknown()).optional(),
-        capabilities: z.record(z.unknown()).optional(),
+        limits: z.record(z.string(), z.unknown()).optional(),
+        capabilities: z.record(z.string(), z.unknown()).optional(),
         in_pool: z.boolean().default(true),
         skip_validate: z.boolean().default(false),
         swarm_id: z.string().optional(),

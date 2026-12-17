@@ -8,7 +8,7 @@ import type {
   Tier,
 } from "../types.js";
 import type { AdapterRegistry, InheritAdapter } from "../adapters/index.js";
-import { trackSecretEnvVar, validateApiKeyEnvName } from "../security.js";
+import { trackSecretEnvVar, validateApiKeyEnvName, validateBaseUrl, validateSafeIdentifier } from "../security.js";
 
 export interface ResolutionRequirements {
   estimated_tokens?: number;
@@ -162,10 +162,14 @@ export class ModelRouter {
     const warnings: string[] = [];
     const limits: SwarmLimits = { ...DEFAULT_LIMITS, ...(config.limits ?? {}) };
 
-    // Validate model entry api_key_env hygiene & adapter existence
+    // Validate model entry api_key_env hygiene, safe alias, base_url, & adapter existence
     for (const [alias, entry] of Object.entries(config.models)) {
+      const idErr = validateSafeIdentifier(alias, "Model alias");
+      if (idErr) errors.push(idErr);
       const envErr = validateApiKeyEnvName(entry.api_key_env);
       if (envErr) errors.push(`Model "${alias}": ${envErr}`);
+      const urlErr = validateBaseUrl(entry.base_url);
+      if (urlErr) errors.push(`Model "${alias}": ${urlErr}`);
       if (!this.adapters.has(entry.provider)) {
         errors.push(`Model "${alias}": unknown provider "${entry.provider}". Registered: ${this.adapters.list().join(", ")}.`);
       }

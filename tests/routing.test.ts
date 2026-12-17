@@ -2,7 +2,8 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { AdapterRegistry, InheritAdapter, MockAdapter } from "../src/adapters/index.js";
 import { ModelRouter, detectFallbackCycles, normalizeSwarmConfig } from "../src/routing/router.js";
-import { redactSecrets, validateApiKeyEnvName } from "../src/security.js";
+import { redactSecrets, validateApiKeyEnvName, validateBaseUrl, validateSafeIdentifier } from "../src/security.js";
+import { resolveSafeCheckpointPath } from "../src/swarm/coordinator.js";
 import { MEDIEVAL_KNIGHT_EXAMPLE } from "../src/profiles/examples.js";
 
 function setupRouter(samplingSupported = true) {
@@ -159,5 +160,26 @@ describe("ModelRouter & Security", () => {
     const leaked = "Authorization: Bearer sk-1234567890abcdef12345 failed";
     const clean = redactSecrets(leaked, ["my-super-secret-value"]);
     assert.ok(!clean.includes("sk-1234567890abcdef12345"));
+  });
+
+  it("validates base_url against unsafe schemes, metadata SSRF, and embedded creds", () => {
+    assert.equal(validateBaseUrl("http://localhost:11434/v1"), null);
+    assert.equal(validateBaseUrl("https://api.openai.com/v1"), null);
+    assert.ok(validateBaseUrl("file:///etc/passwd") !== null);
+    assert.ok(validateBaseUrl("http://169.254.169.254/latest/meta-data/") !== null);
+    assert.ok(validateBaseUrl("http://metadata.google.internal/computeMetadata/v1/") !== null);
+    assert.ok(validateBaseUrl("https://user:pass@example.com/v1") !== null);
+    assert.ok(validateBaseUrl("not-a-url") !== null);
+  });
+
+  it("rejects prototype-pollution identifiers and escaping checkpoint paths", () => {
+    assert.ok(validateSafeIdentifier("__proto__", "alias") !== null);
+    assert.ok(validateSafeIdentifier("constructor", "team_id") !== null);
+    assert.ok(validateSafeIdentifier("prototype", "role_id") !== null);
+    assert.equal(validateSafeIdentifier("armor_plates", "team_id"), null);
+
+    assert.ok(resolveSafeCheckpointPath("run1.json").endsWith("run1.json"));
+    assert.throws(() => resolveSafeCheckpointPath("../../outside.json"), /must stay inside/);
+    assert.throws(() => resolveSafeCheckpointPath("run1.txt"), /must end with \.json/);
   });
 });

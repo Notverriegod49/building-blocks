@@ -34,7 +34,7 @@ import {
   buildModelCatalogText,
   buildUnknownDomainMetaPrompt,
 } from "../prompts/assembler.js";
-import { buildDataDisclosure, redactSecrets, trackSecretEnvVar, validateApiKeyEnvName } from "../security.js";
+import { buildDataDisclosure, redactSecrets, trackSecretEnvVar, validateApiKeyEnvName, validateBaseUrl, validateSafeIdentifier } from "../security.js";
 import { BudgetTracker, CallPipeline } from "../routing/pipeline.js";
 import { DEFAULT_LIMITS, ModelRouter, normalizeSwarmConfig } from "../routing/router.js";
 
@@ -102,8 +102,12 @@ export class SwarmCoordinator {
     entry: Omit<ModelEntry, "alias">,
     opts?: { skip_validate?: boolean; swarm_id?: string }
   ): Promise<{ ok: boolean; alias: string; entry: ModelEntry; validation_warning?: string }> {
+    const idErr = validateSafeIdentifier(alias, "Model alias");
+    if (idErr) throw new Error(idErr);
     const envErr = validateApiKeyEnvName(entry.api_key_env);
     if (envErr) throw new Error(envErr);
+    const urlErr = validateBaseUrl(entry.base_url);
+    if (urlErr) throw new Error(urlErr);
     if (!this.adapters.has(entry.provider)) {
       throw new Error(`Unknown provider "${entry.provider}". Registered: ${this.adapters.list().join(", ")}.`);
     }
@@ -179,6 +183,14 @@ export class SwarmCoordinator {
 
     if (!models[params.alias]) {
       throw new Error(`Unknown model alias "${params.alias}". Register it first via swarm_register_model.`);
+    }
+
+    if (params.scope === "team") {
+      const tErr = validateSafeIdentifier(params.target, "team_id");
+      if (tErr) throw new Error(tErr);
+    } else if (params.scope === "role") {
+      const rErr = validateSafeIdentifier(params.target, "role_id");
+      if (rErr) throw new Error(rErr);
     }
 
     if (params.scope === "tier") {
@@ -311,6 +323,11 @@ export class SwarmCoordinator {
       status: "idle",
     };
 
+    let safeCheckpointPath: string | undefined;
+    if (input.checkpoint_path) {
+      safeCheckpointPath = resolveSafeCheckpointPath(input.checkpoint_path);
+    }
+
     const record: SwarmRecord = {
       swarm_id: swarmId,
       request: input.request,
@@ -337,7 +354,7 @@ export class SwarmCoordinator {
       data_disclosure: disclosure,
       created_at: nowIso(),
       updated_at: nowIso(),
-      checkpoint_path: input.checkpoint_path,
+      checkpoint_path: safeCheckpointPath,
     };
 
     this.swarms.set(swarmId, record);
@@ -403,6 +420,8 @@ export class SwarmCoordinator {
     let totalSpecialists = 0;
 
     for (const t of plan.teams) {
+      const tErr = validateSafeIdentifier(t.team_id, "team_id");
+      if (tErr) errors.push(tErr);
       if (teamIds.has(t.team_id)) errors.push(`Duplicate team_id "${t.team_id}".`);
       teamIds.add(t.team_id);
 
@@ -437,6 +456,8 @@ export class SwarmCoordinator {
 
     // Check contracts reference valid teams
     for (const c of plan.contracts ?? []) {
+      const cErr = validateSafeIdentifier(c.contract_id, "contract_id");
+      if (cErr) errors.push(cErr);
       if (!teamIds.has(c.from_team)) errors.push(`Contract "${c.contract_id}" references unknown from_team "${c.from_team}".`);
       if (!teamIds.has(c.to_team)) errors.push(`Contract "${c.contract_id}" references unknown to_team "${c.to_team}".`);
     }
@@ -1385,13 +1406,34 @@ export class SwarmCoordinator {
   private checkpoint(sw: SwarmRecord): void {
     if (!sw.checkpoint_path) return;
     try {
-      const dir = path.dirname(sw.checkpoint_path);
+      const safePath = resolveSafeCheckpointPath(sw.checkpoint_path);
+      const dir = path.dirname(safePath);
       fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(sw.checkpoint_path, JSON.stringify(sw, null, 2), "utf-8");
+      const serialized = redactSecrets(JSON.stringify(sw, null, 2));
+      fs.writeFileSync(safePath, serialized, { encoding: "utf-8", mode: 0o600 });
     } catch {
       // Checkpoint failure is non-fatal
     }
   }
+}
+
+export function resolveSafeCheckpointPath(requestedPath: string): string {
+  const baseDir = path.resolve(
+    process.env.BUILDING_BLOCKS_CHECKPOINT_DIR || path.join(process.cwd(), ".building-blocks-checkpoints")
+  );
+  const candidate = path.isAbsolute(requestedPath)
+    ? path.resolve(requestedPath)
+    : path.resolve(baseDir, requestedPath);
+  const rel = path.relative(baseDir, candidate);
+  if (rel.startsWith("..") || path.isAbsolute(rel) || rel === "") {
+    throw new Error(
+      `checkpoint_path must stay inside "${baseDir}". Set BUILDING_BLOCKS_CHECKPOINT_DIR to allow another directory.`
+    );
+  }
+  if (!candidate.toLowerCase().endsWith(".json")) {
+    throw new Error("checkpoint_path must end with .json.");
+  }
+  return candidate;
 }
 
 function findTeamTemplate(profile: RoleProfile | undefined, teamId: string) {

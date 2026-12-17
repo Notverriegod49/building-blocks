@@ -125,7 +125,20 @@ export async function httpJsonPost(
       signal: controller.signal,
     });
 
+    const MAX_RESPONSE_BYTES = 10 * 1024 * 1024; // 10 MB cap to prevent OOM
+    const contentLength = Number(res.headers.get("content-length") ?? "0");
+    if (contentLength > MAX_RESPONSE_BYTES) {
+      const err: HttpError = new Error(`Provider response exceeds max size (${MAX_RESPONSE_BYTES} bytes)`);
+      err.status = res.status;
+      throw err;
+    }
+
     const rawText = await res.text();
+    if (Buffer.byteLength(rawText, "utf8") > MAX_RESPONSE_BYTES) {
+      const err: HttpError = new Error(`Provider response exceeds max size (${MAX_RESPONSE_BYTES} bytes)`);
+      err.status = res.status;
+      throw err;
+    }
     if (!res.ok) {
       const err: HttpError = new Error(redactSecrets(rawText.slice(0, 500) || `HTTP ${res.status}`, secretsToRedact));
       err.status = res.status;

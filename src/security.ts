@@ -29,6 +29,44 @@ export function looksLikeRawSecret(value: string): boolean {
   );
 }
 
+const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+const BLOCKED_METADATA_HOSTS = new Set([
+  "169.254.169.254",
+  "metadata.google.internal",
+  "metadata.goog",
+  "fd00:ec2::254",
+  "[fd00:ec2::254]",
+  "100.100.100.200",
+]);
+
+export function validateSafeIdentifier(value: string, label: string): string | null {
+  if (!value || !value.trim()) return `${label} must be non-empty.`;
+  if (UNSAFE_KEYS.has(value)) return `${label} "${value}" is not allowed.`;
+  return null;
+}
+
+export function validateBaseUrl(baseUrl?: string): string | null {
+  if (!baseUrl) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(baseUrl);
+  } catch {
+    return `Invalid base_url "${baseUrl}". Must be a valid http(s) URL.`;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return `Invalid base_url scheme "${parsed.protocol}". Only http: and https: are allowed.`;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (BLOCKED_METADATA_HOSTS.has(host)) {
+    return `base_url host "${host}" is blocked (cloud metadata endpoint).`;
+  }
+  if (parsed.username || parsed.password) {
+    return "base_url must not embed credentials. Use api_key_env instead.";
+  }
+  return null;
+}
+
 export function validateApiKeyEnvName(envVar?: string | null): string | null {
   if (envVar === undefined || envVar === null || envVar === "") return null;
   if (looksLikeRawSecret(envVar)) {
