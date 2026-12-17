@@ -18,6 +18,7 @@ Instead of using a fixed org chart or a single model for every job, `Building-Bl
 
 - [Features](#features)
 - [Quickstart](#quickstart)
+  - [Install with an AI Agent](#install-with-an-ai-agent)
 - [Installation](#installation)
 - [MCP Setup](#mcp-setup)
 - [Usage](#usage)
@@ -60,7 +61,21 @@ Instead of using a fixed org chart or a single model for every job, `Building-Bl
 
 ## Quickstart
 
-### 1. Clone, install, and build
+### Install with an AI Agent
+
+Paste this prompt into any MCP-capable coding agent (Claude Code, Cursor, Codex, Antigravity, T3 Code, Windsurf, etc.):
+
+```text
+Clone and install https://github.com/Notverriegod49/Building-Blocks-MCP into a permanent local directory (not /tmp or a scratch folder):
+1. Verify Node.js >= 20 is installed; if not, stop and ask me to install it.
+2. Run `npm install`, `npm run build`, and `npm test` to confirm everything compiles and passes.
+3. Register `dist/index.js` as a stdio MCP server named `building-blocks-mcp` (command: `node`, args: `["<abs-path>/dist/index.js"]`) using my client's standard MCP setup.
+4. Optionally copy `SKILL.md` into my active skills directory as `building-blocks-mcp/SKILL.md`.
+5. Ask me which model provider(s) I want for specialists and reference API keys strictly by environment variable name (`api_key_env`)—never store raw keys in files or prompts.
+6. Verify the server responds to an MCP `initialize` handshake and summarize the installed path and config.
+```
+
+### 1. Clone, install, and build (Manual)
 
 ```bash
 git clone https://github.com/Notverriegod49/Building-Blocks-MCP.git
