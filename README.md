@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/icon.png" alt="Building-Blocks-MCP" width="128" />
+  <img src="assets/icon.png" alt="Building-Blocks-MCP" width="240" />
 </p>
 
-# `Building-Blocks-MCP`
+<h1 align="center">Building-Blocks-MCP</h1>
 
 A role-adaptive **Model Context Protocol (MCP)** server that turns a single request into a coordinated, multi-layered swarm of **Orchestrator → Team Leads → Specialists**.
 
