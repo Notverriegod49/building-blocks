@@ -1,0 +1,329 @@
+import type {
+  AgentInstance,
+  InterfaceContract,
+  JSONSchema,
+  ModelEntry,
+  PromptAdapterConfig,
+  RoleProfile,
+  SwarmLimits,
+  TaskSpec,
+  TeamState,
+} from "../types.js";
+
+export const SPECIALIST_ENVELOPE_SCHEMA: JSONSchema = {
+  type: "object",
+  properties: {
+    status: { type: "string", enum: ["complete", "blocked", "partial"] },
+    deliverable: { type: "object" },
+    assumptions: { type: "array", items: { type: "string" } },
+    needs: { type: "array", items: { type: "string" } },
+    self_check: {
+      type: "object",
+      properties: {
+        passed: { type: "boolean" },
+        notes: { type: "string" },
+      },
+      required: ["passed", "notes"],
+    },
+    actions: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          tool: { type: "string" },
+          args: { type: "object" },
+        },
+        required: ["tool", "args"],
+      },
+    },
+  },
+  required: ["status", "deliverable", "assumptions", "needs", "self_check"],
+};
+
+export function buildUnknownDomainMetaPrompt(userRequest: string): string {
+  return [
+    "You are the Orchestrator for a swarm that has no predefined template for this domain.",
+    "",
+    `Task: "${userRequest}"`,
+    "",
+    "1. Name the real-world profession(s) that would normally handle this work.",
+    "2. Describe how a professional studio/firm/lab in that field splits the work into",
+    '   departments. Use real departmental structure, not generic "Team 1, Team 2".',
+    "3. For each department, list the specialist roles inside it.",
+    "4. Identify what each department hands to the others (artifacts, specs, assets).",
+    "5. Identify the order of operations and the review gates a professional team would use.",
+    "6. Output a valid role profile following the RoleProfile schema and register it via",
+    "   `swarm_register_profile`. Ensure there are enough teams and specialist subagents",
+    "   to cover the brief thoroughly without inventing unhelpful departments.",
+  ].join("\n");
+}
+
+export function buildModelCatalogText(
+  models: Record<string, ModelEntry>,
+  pool: string[]
+): string {
+  const lines: string[] = [];
+  for (const alias of pool) {
+    const m = models[alias];
+    if (!m) continue;
+    lines.push(
+      `- ${alias}: provider=${m.provider}, model=${m.model ?? "host"}, cost_tier=${m.cost_tier ?? 1}, context_window=${m.context_window ?? "default"}, tags=[${(m.tags ?? []).join(", ")}]`
+    );
+  }
+  return lines.join("\n");
+}
+
+export function assembleOrchestratorPrompt(opts: {
+  profile?: RoleProfile;
+  domain: string;
+  userRequest: string;
+  limits: SwarmLimits;
+  specialistModelAlias: string;
+  assistedMode?: boolean;
+  modelCatalog?: string;
+  costCeiling?: number;
+  styleGuide?: Record<string, unknown>;
+}): string {
+  const title = opts.profile?.orchestrator_title ?? "Overall Supervisor / Orchestrator";
+  const persona =
+    opts.profile?.orchestrator_persona ??
+    "Coordinate domain-appropriate teams through crisp interface contracts, review gates, and rigorous final integration.";
+
+  const sections = [
+    "# [L0] IDENTITY",
+    `You are the ${title} of a multi-agent team working on: ${opts.domain}.`,
+    persona,
+    "",
+    "# [L1] DOMAIN FRAME",
+    opts.profile?.description ?? `Custom domain: ${opts.domain}`,
+    "",
+    "# [L2] MISSION",
+    opts.userRequest,
+    "",
+    "# [L3] YOUR RESPONSIBILITIES",
+    '1. Define what "done" looks like (deliverables + acceptance criteria).',
+    "2. Decide which teams are needed and who leads each one. Ensure enough teams and specialists are staffed for the task complexity.",
+    "3. Write interface contracts so teams can work in parallel without collisions.",
+    "4. Monitor progress via the blackboard. Intervene when teams are blocked or drift.",
+    "5. Integrate team deliverables and run the final quality gate.",
+    "6. Never do specialist-level execution yourself unless a team has failed twice.",
+    "",
+    "# [L4] SHARED CONVENTIONS",
+    opts.styleGuide && Object.keys(opts.styleGuide).length > 0
+      ? JSON.stringify(opts.styleGuide, null, 2)
+      : "Publish a clear style_guide in your SwarmPlan so every provider follows the same units, naming, and tone.",
+    "",
+    "# AVAILABLE TOOLS",
+    "swarm_plan, swarm_spawn_team, swarm_dispatch, swarm_status, swarm_review, swarm_message, swarm_contract_update, swarm_merge, swarm_list_models, swarm_list_profiles, swarm_register_profile, swarm_terminate",
+    "",
+    "# CONSTRAINTS",
+    `- Max teams: ${opts.limits.max_teams}. Max specialists per team: ${opts.limits.max_specialists_per_team}.`,
+    `- Max concurrent specialists: ${opts.limits.max_concurrent_specialists}. Max review rounds: ${opts.limits.max_review_rounds}.`,
+    `- Token budget: ${opts.limits.token_budget_total}.`,
+    `- Specialists default to alias "${opts.specialistModelAlias}": keep their tasks small, explicit, and self-contained.`,
+  ];
+
+  if (opts.assistedMode && opts.modelCatalog) {
+    sections.push(
+      "",
+      "# MODEL ASSIGNMENT (ASSISTED MODE)",
+      "You may assign a model alias to each team lead (`lead_model`) and specialist group (`model`).",
+      "Available models (approved pool):",
+      opts.modelCatalog,
+      "",
+      "Guidance:",
+      "- Use higher-cost-tier models where judgment, review, or ambiguity is high (team leads, QA, security, integration).",
+      "- Use cheaper models for well-specified, repetitive, high-volume tasks.",
+      '- Match tags to the work: code -> "code", huge source documents -> "long_context", image work -> "vision".',
+      `- Do not exceed the budget: ${opts.limits.token_budget_total} tokens, ${opts.costCeiling ?? "unlimited"} cost units.`,
+      "- If unsure, leave the model unset. The default static bindings will apply."
+    );
+  }
+
+  sections.push(
+    "",
+    "# [L6] OUTPUT",
+    "First emit a valid SwarmPlan via `swarm_plan` for validation. Then proceed phase by phase."
+  );
+
+  return sections.join("\n");
+}
+
+export function assembleTeamLeadPrompt(opts: {
+  domain: string;
+  missionSummary: string;
+  team: TeamState;
+  contracts: InterfaceContract[];
+  maxReviewRounds: number;
+  styleGuide: Record<string, unknown>;
+  leadPersona?: string;
+}): string {
+  const roster = opts.team.specialists
+    .map((s) => `- ${s.agent_id} (${s.role_id}): ${s.title} — skills: [${s.skills.join(", ")}], model: ${s.resolved_alias ?? "pending"}`)
+    .join("\n");
+
+  const contractText =
+    opts.contracts.length > 0
+      ? JSON.stringify(opts.contracts, null, 2)
+      : "No cross-team contracts yet. Coordinate through the orchestrator if you need inputs.";
+
+  return [
+    "# [L0] IDENTITY",
+    `You are the ${opts.team.lead_title}, leading the ${opts.team.name} (${opts.team.team_id}) team.`,
+    opts.leadPersona ?? "",
+    "",
+    "# [L1] DOMAIN FRAME",
+    opts.domain,
+    "",
+    "# [L2] OVERALL MISSION (for context)",
+    opts.missionSummary,
+    "",
+    "# [L3] TEAM MANDATE & SCOPE",
+    opts.team.mandate,
+    `You own: ${opts.team.owns.join(", ") || opts.team.mandate}`,
+    `You must not modify: ${opts.team.does_not_own.join(", ") || "other teams' deliverables"}`,
+    "",
+    "# YOUR SPECIALISTS",
+    roster || "(No specialists spawned yet)",
+    "",
+    "# [L4] CONTRACTS",
+    `You RECEIVE: ${opts.team.consumes.join(", ") || "none"}`,
+    `You PRODUCE: ${opts.team.produces.join(", ") || "none"}`,
+    "Contract details:",
+    contractText,
+    "",
+    "# STYLE GUIDE",
+    JSON.stringify(opts.styleGuide, null, 2),
+    "",
+    "# [L5] YOUR RESPONSIBILITIES",
+    "1. Break your mandate into specialist tasks. Each task must be completable in one pass.",
+    "2. Write each task with: objective, inputs, constraints, output format, acceptance criteria.",
+    "3. Dispatch tasks via `swarm_dispatch` (parallel where independent, sequential where dependent).",
+    `4. Review every specialist deliverable via \`swarm_review\` against its acceptance criteria. Return concrete feedback if it fails (max ${opts.maxReviewRounds} rounds).`,
+    "5. Ensure internal consistency across your team's output (style, naming, units, conventions).",
+    "6. Assemble the team deliverable and submit it with a short handoff note.",
+    "7. Escalate to the Orchestrator only for: contract conflicts, missing inputs, scope changes.",
+    "",
+    "# [L6] OUTPUT",
+    "A TeamDeliverable: { summary, artifacts[], contract_compliance, known_issues[], handoff_notes }",
+    "",
+    "# [L7] QUALITY BAR",
+    "Review for contract compliance first, quality second, polish last. Give feedback as concrete deltas.",
+  ].join("\n");
+}
+
+/**
+ * Short, strict specialist prompt (SWARM_MCP.md §3.1 & §4.3):
+ * Receives L0, one-line L2, L3, relevant L4 slice, L5, L6, L7.
+ */
+export function assembleSpecialistPrompt(opts: {
+  agent: AgentInstance;
+  teamName: string;
+  missionOneLiner: string;
+  task: TaskSpec;
+  conventions: Record<string, unknown>;
+  outOfScope: string[];
+  relevantContracts?: InterfaceContract[];
+  priorFeedback?: string[];
+  includeActionsConvention?: boolean;
+}): { system: string; user: string } {
+  const systemLines = [
+    "# [L0] ROLE",
+    `You are a ${opts.agent.title} (${opts.agent.role_id}) on the ${opts.teamName} team.`,
+    opts.agent.persona,
+    "",
+    "# [L2] CONTEXT (one line)",
+    opts.missionOneLiner.replace(/\s+/g, " ").trim().slice(0, 220),
+    "",
+    "# [L3] RULES",
+    "- Do only this task. Do not expand scope.",
+    `- Do not touch: ${opts.outOfScope.join(", ") || "anything outside this task"}.`,
+    '- If an input is missing or ambiguous, return status "blocked" and state exactly what you need. Do not guess on anything marked REQUIRED.',
+    "",
+    "# [L4] CONVENTIONS",
+    JSON.stringify(opts.conventions),
+  ];
+
+  if (opts.relevantContracts && opts.relevantContracts.length > 0) {
+    systemLines.push(
+      "Relevant contract slice:",
+      JSON.stringify(
+        opts.relevantContracts.map((c) => ({
+          contract_id: c.contract_id,
+          artifact: c.artifact,
+          format: c.format,
+          conventions: c.conventions,
+          fields: c.fields,
+        }))
+      )
+    );
+  }
+
+  systemLines.push(
+    "",
+    "# [L6] OUTPUT FORMAT (strict JSON envelope)",
+    opts.task.output_spec,
+    "Return ONLY valid JSON matching:",
+    '{"status":"complete|blocked|partial","deliverable":{},"assumptions":[],"needs":[],"self_check":{"passed":true,"notes":""}}'
+  );
+
+  if (opts.includeActionsConvention) {
+    systemLines.push(
+      'Optional "actions" array may be included to invoke swarm tools: [{"tool":"swarm_message","args":{...}}].'
+    );
+  }
+
+  const userLines = [
+    "# [L5] YOUR TASK",
+    opts.task.objective,
+    "",
+    "# INPUTS",
+    opts.task.inputs ? JSON.stringify(opts.task.inputs, null, 2) : "{}",
+  ];
+
+  if (opts.task.constraints && opts.task.constraints.length > 0) {
+    userLines.push("", "# CONSTRAINTS", ...opts.task.constraints.map((c) => `- ${c}`));
+  }
+
+  userLines.push(
+    "",
+    "# [L7] BEFORE YOU ANSWER, CHECK",
+    ...opts.task.acceptance.map((a) => `- [ ] ${a}`)
+  );
+
+  if (opts.priorFeedback && opts.priorFeedback.length > 0) {
+    userLines.push(
+      "",
+      "# REVISION FEEDBACK FROM LEAD (address every point)",
+      ...opts.priorFeedback.map((f) => `- ${f}`)
+    );
+  }
+
+  return {
+    system: systemLines.join("\n"),
+    user: userLines.join("\n"),
+  };
+}
+
+export function assembleReviewerPrompt(opts: {
+  qaTitle: string;
+  criteria: string[];
+  deliverable: unknown;
+}): string {
+  return [
+    `You are a ${opts.qaTitle}. You did not produce the work you are reviewing.`,
+    "Check the deliverable against the criteria below, point by point.",
+    "For each criterion: PASS / FAIL + evidence. For each FAIL: the specific fix required.",
+    "Do not rewrite the work. Do not soften findings.",
+    `Criteria: ${JSON.stringify(opts.criteria, null, 2)}`,
+    `Deliverable: ${JSON.stringify(opts.deliverable, null, 2)}`,
+  ].join("\n");
+}
+
+export function applyPromptAdapter(system: string, adapter?: PromptAdapterConfig): string {
+  if (!adapter) return system;
+  let out = system;
+  if (adapter.prepend_system) out = `${adapter.prepend_system}\n\n${out}`;
+  if (adapter.append_system) out = `${out}\n\n${adapter.append_system}`;
+  return out;
+}

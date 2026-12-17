@@ -1,0 +1,226 @@
+import type {
+  CallContext,
+  Capabilities,
+  Content,
+  ErrorCode,
+  ModelEntry,
+  NormalizedError,
+  NormalizedRequest,
+  ProviderAdapter,
+} from "../types.js";
+import { SwarmAdapterError } from "../types.js";
+import { redactSecrets } from "../security.js";
+
+export const CONSERVATIVE_CAPABILITIES: Capabilities = {
+  context_window: 8192,
+  max_output_tokens: 2048,
+  tool_calling: false,
+  parallel_tool_calls: false,
+  structured_output: "none",
+  vision: false,
+  streaming: false,
+  system_prompt: "emulated",
+  supports_stop_sequences: false,
+  token_counting: "local_estimate",
+};
+
+export function mergeCapabilities(base: Capabilities, entry: ModelEntry): Capabilities {
+  return {
+    ...base,
+    ...(entry.context_window ? { context_window: entry.context_window } : {}),
+    ...(entry.capabilities ?? {}),
+  };
+}
+
+export function estimateTextTokens(text: string): number {
+  if (!text) return 0;
+  return Math.max(1, Math.ceil(text.length / 4));
+}
+
+export function estimateRequestTokens(req: NormalizedRequest): number {
+  let chars = req.system?.length ?? 0;
+  for (const m of req.messages) {
+    for (const part of m.content) {
+      if (part.type === "text") chars += part.text.length;
+      else if (part.type === "tool_use") chars += JSON.stringify(part.input).length + part.name.length;
+      else if (part.type === "image") chars += 1000; // rough token proxy
+    }
+  }
+  if (req.tools) chars += JSON.stringify(req.tools).length;
+  if (req.response_format?.schema) chars += JSON.stringify(req.response_format.schema).length;
+  return Math.max(1, Math.ceil(chars / 4));
+}
+
+export function contentToPlainText(content: Content[]): string {
+  return content
+    .map((c) => {
+      if (c.type === "text") return c.text;
+      if (c.type === "tool_use") return `[tool_use:${c.name} ${JSON.stringify(c.input)}]`;
+      return `[image:${c.media_type}]`;
+    })
+    .join("\n");
+}
+
+export function stripCodeFencesAndExtractJson(raw: string): string {
+  let text = raw.trim();
+  const fenceMatch = text.match(/^```(?:json)?\s*\r?\n?([\s\S]*?)\r?\n?```$/i);
+  if (fenceMatch) {
+    text = fenceMatch[1].trim();
+  } else {
+    const embeddedFence = text.match(/```(?:json)?\s*\r?\n?([\s\S]*?)\r?\n?```/i);
+    if (embeddedFence) {
+      text = embeddedFence[1].trim();
+    }
+  }
+  // If stray preamble remains, slice from first { or [ to matching last } or ]
+  const firstObj = text.indexOf("{");
+  const firstArr = text.indexOf("[");
+  const start =
+    firstObj === -1 ? firstArr : firstArr === -1 ? firstObj : Math.min(firstObj, firstArr);
+  if (start > 0) {
+    const endChar = text[start] === "{" ? "}" : "]";
+    const end = text.lastIndexOf(endChar);
+    if (end > start) {
+      text = text.slice(start, end + 1);
+    }
+  }
+  return text.trim();
+}
+
+export interface HttpError extends Error {
+  status?: number;
+  retryAfterMs?: number;
+  bodyText?: string;
+}
+
+export async function httpJsonPost(
+  url: string,
+  headers: Record<string, string>,
+  body: unknown,
+  ctx: Pick<CallContext, "timeout_ms" | "abort">,
+  secretsToRedact: string[] = []
+): Promise<unknown> {
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort(ctx.abort.reason ?? new Error("Aborted by caller"));
+  if (ctx.abort.aborted) {
+    onParentAbort();
+  } else {
+    ctx.abort.addEventListener("abort", onParentAbort, { once: true });
+  }
+
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error(`Request timed out after ${ctx.timeout_ms}ms`));
+  }, Math.max(50, ctx.timeout_ms));
+
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...headers,
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+
+    const rawText = await res.text();
+    if (!res.ok) {
+      const err: HttpError = new Error(redactSecrets(rawText.slice(0, 500) || `HTTP ${res.status}`, secretsToRedact));
+      err.status = res.status;
+      err.bodyText = redactSecrets(rawText.slice(0, 500), secretsToRedact);
+      const retryAfter = res.headers.get("retry-after");
+      if (retryAfter) {
+        const secs = Number(retryAfter);
+        if (!Number.isNaN(secs)) err.retryAfterMs = secs * 1000;
+      }
+      throw err;
+    }
+
+    if (!rawText.trim()) return {};
+    try {
+      return JSON.parse(rawText);
+    } catch {
+      const err: HttpError = new Error("Provider returned non-JSON response body");
+      err.status = res.status;
+      throw err;
+    }
+  } catch (e) {
+    if (timedOut) {
+      const err = new Error(`Timed out after ${ctx.timeout_ms}ms`);
+      err.name = "TimeoutError";
+      throw err;
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    ctx.abort.removeEventListener("abort", onParentAbort);
+  }
+}
+
+export function mapHttpError(err: unknown, secretsToRedact: string[] = []): NormalizedError {
+  if (err instanceof SwarmAdapterError) {
+    return {
+      code: err.code,
+      message: redactSecrets(err.message, secretsToRedact),
+      retryable: err.retryable,
+      retry_after_ms: err.retry_after_ms,
+      provider_status: err.provider_status,
+    };
+  }
+  const e = err as HttpError | undefined;
+  const status = e?.status;
+  const msg = redactSecrets(String(e?.message ?? "Unknown provider error"), secretsToRedact).slice(0, 400);
+  const lower = msg.toLowerCase();
+
+  if (e?.name === "TimeoutError" || lower.includes("timed out")) {
+    return { code: "timeout", message: msg, retryable: true };
+  }
+  if (e?.name === "AbortError" || lower.includes("aborted")) {
+    return { code: "timeout", message: "Request aborted or timed out", retryable: true };
+  }
+  if (status === 429 || lower.includes("rate limit") || lower.includes("quota")) {
+    return { code: "rate_limit", message: msg, retryable: true, retry_after_ms: e?.retryAfterMs, provider_status: status };
+  }
+  if (status === 401 || status === 403 || lower.includes("invalid api key") || lower.includes("unauthorized") || lower.includes("forbidden")) {
+    return { code: "auth_error", message: "Authentication failed (check api_key_env)", retryable: false, provider_status: status };
+  }
+  if (status === 404 || (lower.includes("model") && (lower.includes("not found") || lower.includes("does not exist")))) {
+    return { code: "model_not_found", message: msg, retryable: false, provider_status: status };
+  }
+  if (lower.includes("context length") || lower.includes("maximum context") || lower.includes("too many tokens") || lower.includes("prompt is too long")) {
+    return { code: "context_exceeded", message: msg, retryable: false, provider_status: status };
+  }
+  if (lower.includes("content_filter") || lower.includes("safety") || lower.includes("blocked") || lower.includes("refused")) {
+    return { code: "content_filtered", message: msg, retryable: false, provider_status: status };
+  }
+  if (status && status >= 500) {
+    return { code: "server_error", message: msg, retryable: true, provider_status: status };
+  }
+  if (status === 400 || status === 422) {
+    const code: ErrorCode = "invalid_request";
+    return { code, message: msg, retryable: false, provider_status: status };
+  }
+  return { code: "unknown", message: msg, retryable: true, provider_status: status };
+}
+
+export class AdapterRegistry {
+  private adapters = new Map<string, ProviderAdapter>();
+
+  register(adapter: ProviderAdapter): void {
+    this.adapters.set(adapter.id, adapter);
+  }
+
+  get(providerId: string): ProviderAdapter | undefined {
+    return this.adapters.get(providerId);
+  }
+
+  has(providerId: string): boolean {
+    return this.adapters.has(providerId);
+  }
+
+  list(): string[] {
+    return Array.from(this.adapters.keys()).sort();
+  }
+}

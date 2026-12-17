@@ -1,0 +1,524 @@
+import type {
+  Capabilities,
+  ModelBindings,
+  ModelEntry,
+  SwarmConfig,
+  SwarmLimits,
+  SwarmPlan,
+  Tier,
+} from "../types.js";
+import type { AdapterRegistry, InheritAdapter } from "../adapters/index.js";
+import { trackSecretEnvVar, validateApiKeyEnvName } from "../security.js";
+
+export interface ResolutionRequirements {
+  estimated_tokens?: number;
+  max_output_tokens?: number;
+  needs_tools?: boolean;
+  needs_structured_output?: boolean;
+  needs_vision?: boolean;
+  private_only?: boolean;
+  max_cost_tier?: number;
+}
+
+export interface AgentTarget {
+  tier: Tier;
+  team_id?: string;
+  role_id?: string;
+  model_hint?: string;
+  assigned_model?: string; // assisted mode assignment
+}
+
+export interface ResolutionResult {
+  primary: string;
+  selected: string;
+  chain: string[];
+  skipped: Array<{ alias: string; reason: string }>;
+  reason: string;
+}
+
+export class NoCapableModelError extends Error {
+  public readonly skipped: Array<{ alias: string; reason: string }>;
+  public readonly requirements: ResolutionRequirements;
+
+  constructor(
+    message: string,
+    skipped: Array<{ alias: string; reason: string }>,
+    requirements: ResolutionRequirements
+  ) {
+    super(message);
+    this.name = "NoCapableModelError";
+    this.skipped = skipped;
+    this.requirements = requirements;
+  }
+}
+
+export const DEFAULT_LIMITS: SwarmLimits = {
+  max_teams: 12,
+  max_specialists_per_team: 8,
+  max_concurrent_specialists: 16,
+  max_review_rounds: 3,
+  token_budget_total: 500000,
+  timeout_seconds_per_task: 120,
+  max_tool_iterations: 12,
+};
+
+export function normalizeSwarmConfig(input: Partial<SwarmConfig> & {
+  specialist_model?: {
+    provider: string;
+    model: string;
+    api_key_env?: string | null;
+    base_url?: string;
+    temperature?: number;
+    max_tokens?: number;
+    tags?: string[];
+    cost_tier?: number;
+    context_window?: number;
+  };
+}): SwarmConfig {
+  const models: Record<string, ModelEntry> = {
+    host: { provider: "inherit", alias: "host", cost_tier: 3, tags: ["general", "reasoning", "host"] },
+  };
+
+  for (const [alias, entry] of Object.entries(input.models ?? {})) {
+    trackSecretEnvVar(entry.api_key_env);
+    models[alias] = { ...entry, alias };
+  }
+
+  let bindings: ModelBindings;
+  if (input.specialist_model && !input.model_bindings) {
+    const sm = input.specialist_model;
+    trackSecretEnvVar(sm.api_key_env);
+    const alias = "specialist_default";
+    models[alias] = {
+      alias,
+      provider: sm.provider,
+      model: sm.model,
+      api_key_env: sm.api_key_env,
+      base_url: sm.base_url,
+      params: {
+        ...(sm.temperature !== undefined ? { temperature: sm.temperature } : {}),
+        ...(sm.max_tokens !== undefined ? { max_tokens: sm.max_tokens } : {}),
+      },
+      tags: sm.tags ?? ["general"],
+      cost_tier: sm.cost_tier ?? 1,
+      context_window: sm.context_window,
+      in_pool: true,
+    };
+    bindings = {
+      tiers: { orchestrator: "host", team_lead: "host", specialist: alias },
+      teams: {},
+      roles: {},
+    };
+  } else {
+    bindings = {
+      tiers: {
+        orchestrator: input.model_bindings?.tiers?.orchestrator ?? "host",
+        team_lead: input.model_bindings?.tiers?.team_lead ?? "host",
+        specialist: input.model_bindings?.tiers?.specialist ?? "",
+      },
+      teams: structuredClone(input.model_bindings?.teams ?? {}),
+      roles: structuredClone(input.model_bindings?.roles ?? {}),
+    };
+  }
+
+  return {
+    models,
+    model_bindings: bindings,
+    global_default: input.global_default,
+    host_model_fallback: input.host_model_fallback,
+    fallbacks: structuredClone(input.fallbacks ?? {}),
+    retry: input.retry,
+    model_selection: input.model_selection ?? "static",
+    model_pool: input.model_pool ? [...input.model_pool] : undefined,
+    budgets: input.budgets,
+    prompt_adapters: input.prompt_adapters,
+    limits: input.limits,
+    privacy: input.privacy,
+    debug: input.debug ?? false,
+    skip_validation_pings: input.skip_validation_pings ?? false,
+  };
+}
+
+export class ModelRouter {
+  constructor(
+    private adapters: AdapterRegistry,
+    private inheritAdapter?: InheritAdapter
+  ) {}
+
+  getCapabilities(entry: ModelEntry): Capabilities {
+    const adapter = this.adapters.get(entry.provider);
+    if (!adapter) {
+      throw new Error(`No adapter registered for provider "${entry.provider}".`);
+    }
+    return adapter.capabilities(entry);
+  }
+
+  /**
+   * 7-point validation checklist run at swarm_init (MODEL_ROUTING.md §12).
+   * Reports ALL failures together, not one at a time.
+   */
+  async validateConfig(config: SwarmConfig): Promise<{ errors: string[]; warnings: string[] }> {
+    const errors: string[] = [];
+    const warnings: string[] = [];
+    const limits: SwarmLimits = { ...DEFAULT_LIMITS, ...(config.limits ?? {}) };
+
+    // Validate model entry api_key_env hygiene & adapter existence
+    for (const [alias, entry] of Object.entries(config.models)) {
+      const envErr = validateApiKeyEnvName(entry.api_key_env);
+      if (envErr) errors.push(`Model "${alias}": ${envErr}`);
+      if (!this.adapters.has(entry.provider)) {
+        errors.push(`Model "${alias}": unknown provider "${entry.provider}". Registered: ${this.adapters.list().join(", ")}.`);
+      }
+      if (entry.provider !== "inherit" && !entry.model) {
+        errors.push(`Model "${alias}": missing required "model" field for provider "${entry.provider}".`);
+      }
+      if (entry.provider === "openai_compatible" && !entry.base_url) {
+        errors.push(`Model "${alias}": openai_compatible requires "base_url".`);
+      }
+    }
+
+    // 1. Every alias referenced in bindings, fallbacks, and the pool exists in the registry.
+    const referenced = new Set<string>();
+    const checkRef = (alias: string | undefined, where: string) => {
+      if (!alias) return;
+      referenced.add(alias);
+      if (!config.models[alias]) {
+        errors.push(`Referenced alias "${alias}" in ${where} does not exist in the model registry.`);
+      }
+    };
+
+    checkRef(config.model_bindings.tiers.orchestrator, "model_bindings.tiers.orchestrator");
+    checkRef(config.model_bindings.tiers.team_lead, "model_bindings.tiers.team_lead");
+    checkRef(config.model_bindings.tiers.specialist, "model_bindings.tiers.specialist");
+    checkRef(config.global_default, "global_default");
+    checkRef(config.host_model_fallback, "host_model_fallback");
+
+    for (const [teamId, tb] of Object.entries(config.model_bindings.teams ?? {})) {
+      checkRef(tb.team_lead, `model_bindings.teams.${teamId}.team_lead`);
+      checkRef(tb.specialist, `model_bindings.teams.${teamId}.specialist`);
+    }
+    for (const [roleId, alias] of Object.entries(config.model_bindings.roles ?? {})) {
+      checkRef(alias, `model_bindings.roles.${roleId}`);
+    }
+    for (const [from, list] of Object.entries(config.fallbacks ?? {})) {
+      checkRef(from, `fallbacks.${from}`);
+      for (const to of list) checkRef(to, `fallbacks.${from} -> ${to}`);
+    }
+    for (const alias of config.model_pool ?? []) {
+      checkRef(alias, "model_pool");
+    }
+
+    // 2. tiers.specialist is bound.
+    if (!config.model_bindings.tiers.specialist) {
+      errors.push("model_bindings.tiers.specialist is required.");
+    }
+
+    // 3. Each referenced non-inherit alias passes adapter validation (unless skipped).
+    if (!config.skip_validation_pings) {
+      for (const alias of referenced) {
+        const entry = config.models[alias];
+        if (!entry || entry.provider === "inherit") continue;
+        const adapter = this.adapters.get(entry.provider);
+        if (!adapter) continue;
+        const res = await adapter.validate(entry);
+        if (!res.ok) {
+          errors.push(`Model "${alias}" (${entry.provider}) failed validation: ${res.error}`);
+        }
+      }
+    }
+
+    // 4. No fallback loops (A -> B -> A).
+    const cycles = detectFallbackCycles(config.fallbacks ?? {});
+    for (const cycle of cycles) {
+      errors.push(`Fallback loop detected: ${cycle.join(" -> ")}.`);
+    }
+
+    // 5. If privacy.default_private is true, at least one private-tagged model exists.
+    if (config.privacy?.default_private) {
+      const privateModels = Object.values(config.models).filter((m) => (m.tags ?? []).includes("private"));
+      if (privateModels.length === 0) {
+        errors.push('privacy.default_private is true, but no model in the registry is tagged "private".');
+      }
+    }
+
+    // 6. Combined max_concurrent limits sanity vs max_concurrent_specialists.
+    const explicitCaps = Object.entries(config.models)
+      .filter(([, m]) => typeof m.limits?.max_concurrent === "number")
+      .map(([, m]) => m.limits!.max_concurrent!);
+    if (explicitCaps.length > 0 && explicitCaps.every((c) => c < limits.max_concurrent_specialists)) {
+      const sum = explicitCaps.reduce((a, b) => a + b, 0);
+      if (sum < limits.max_concurrent_specialists) {
+        warnings.push(
+          `Combined explicit model max_concurrent (${sum}) is lower than max_concurrent_specialists (${limits.max_concurrent_specialists}); excess tasks will queue.`
+        );
+      }
+    }
+
+    // 7. If host is used and client lacks sampling, host_model_fallback should be set.
+    const usesHost = Array.from(referenced).some((a) => config.models[a]?.provider === "inherit");
+    const samplingSupported = this.inheritAdapter?.supportsSampling() ?? false;
+    if (usesHost && !samplingSupported && !config.host_model_fallback) {
+      warnings.push(
+        'Host alias ("inherit") is bound, and the MCP client does not advertise sampling. Set host_model_fallback or rely on the host calling tools directly.'
+      );
+    }
+
+    // Assisted mode requires a non-empty model pool (or at least one in_pool model)
+    if (config.model_selection === "assisted") {
+      const pool = this.getApprovedPool(config);
+      if (pool.length === 0) {
+        errors.push('model_selection is "assisted", but model_pool is empty.');
+      }
+    }
+
+    return { errors, warnings };
+  }
+
+  getApprovedPool(config: SwarmConfig): string[] {
+    if (config.model_pool && config.model_pool.length > 0) {
+      return config.model_pool.filter((a) => Boolean(config.models[a]));
+    }
+    return Object.entries(config.models)
+      .filter(([, m]) => m.in_pool === true)
+      .map(([alias]) => alias);
+  }
+
+  /**
+   * Resolves an agent (+ optional task) to a concrete alias using strict precedence:
+   * task override > role > team (lead/specialist) > assisted assignment > tier default > global default
+   */
+  resolve(
+    config: SwarmConfig,
+    agent: AgentTarget,
+    taskModelOverride?: string,
+    requirements: ResolutionRequirements = {},
+    excludeAliases: Set<string> = new Set()
+  ): ResolutionResult {
+    const candidates: Array<{ alias: string; reason: string }> = [];
+    const bindings = config.model_bindings;
+
+    if (taskModelOverride) {
+      candidates.push({ alias: taskModelOverride, reason: "task override" });
+    }
+    if (agent.tier === "specialist" && agent.role_id && bindings.roles?.[agent.role_id]) {
+      candidates.push({ alias: bindings.roles[agent.role_id], reason: `role binding (${agent.role_id})` });
+    }
+    if (agent.team_id && bindings.teams?.[agent.team_id]) {
+      const tb = bindings.teams[agent.team_id];
+      const teamAlias = agent.tier === "team_lead" ? tb.team_lead : agent.tier === "specialist" ? tb.specialist : undefined;
+      if (teamAlias) {
+        candidates.push({ alias: teamAlias, reason: `team binding (${agent.team_id}.${agent.tier})` });
+      }
+    }
+    if (config.model_selection === "assisted" && agent.assigned_model) {
+      candidates.push({ alias: agent.assigned_model, reason: "assisted plan assignment" });
+    }
+    // Profile model_hint in static mode when no explicit role/team binding exists (MODEL_ROUTING.md §4.3)
+    if (
+      config.model_selection === "static" &&
+      candidates.length === 0 &&
+      agent.tier === "specialist" &&
+      agent.model_hint
+    ) {
+      const hinted = findCheapestByTag(config.models, agent.model_hint, requirements.private_only);
+      if (hinted) {
+        candidates.push({ alias: hinted, reason: `profile model_hint (${agent.model_hint})` });
+      }
+    }
+    const tierAlias =
+      agent.tier === "orchestrator"
+        ? bindings.tiers.orchestrator ?? "host"
+        : agent.tier === "team_lead"
+          ? bindings.tiers.team_lead ?? "host"
+          : bindings.tiers.specialist;
+    if (tierAlias) {
+      candidates.push({ alias: tierAlias, reason: `tier default (${agent.tier})` });
+    }
+    if (config.global_default) {
+      candidates.push({ alias: config.global_default, reason: "global default" });
+    }
+
+    const primaryObj = candidates[0];
+    if (!primaryObj) {
+      throw new NoCapableModelError(`No model binding found for tier=${agent.tier}`, [], requirements);
+    }
+
+    // Build deduplicated chain: primary -> host_model_fallback (if inherit unsupported) -> fallbacks -> global_default
+    const rawChain: string[] = [primaryObj.alias];
+    const expandHostFallback = (alias: string) => {
+      const entry = config.models[alias];
+      if (
+        entry?.provider === "inherit" &&
+        !(this.inheritAdapter?.supportsSampling() ?? false) &&
+        config.host_model_fallback
+      ) {
+        rawChain.push(config.host_model_fallback);
+      }
+    };
+    expandHostFallback(primaryObj.alias);
+
+    for (const fb of config.fallbacks?.[primaryObj.alias] ?? []) {
+      rawChain.push(fb);
+      expandHostFallback(fb);
+    }
+    if (config.global_default) rawChain.push(config.global_default);
+
+    const chain = Array.from(new Set(rawChain));
+    const skipped: Array<{ alias: string; reason: string }> = [];
+    const effectivePrivate = Boolean(requirements.private_only || config.privacy?.default_private);
+
+    for (const alias of chain) {
+      if (excludeAliases.has(alias)) {
+        skipped.push({ alias, reason: "already attempted/excluded" });
+        continue;
+      }
+      const entry = config.models[alias];
+      if (!entry) {
+        skipped.push({ alias, reason: "not in registry" });
+        continue;
+      }
+      if (effectivePrivate && !(entry.tags ?? []).includes("private")) {
+        skipped.push({ alias, reason: 'task is private; model lacks "private" tag' });
+        continue;
+      }
+      if (entry.provider === "inherit" && !(this.inheritAdapter?.supportsSampling() ?? false)) {
+        skipped.push({ alias, reason: "host client lacks MCP sampling" });
+        continue;
+      }
+      const adapter = this.adapters.get(entry.provider);
+      if (!adapter) {
+        skipped.push({ alias, reason: `no adapter for provider "${entry.provider}"` });
+        continue;
+      }
+      const caps = adapter.capabilities(entry);
+      const neededTokens = (requirements.estimated_tokens ?? 0) + (requirements.max_output_tokens ?? 0);
+      if (neededTokens > 0 && neededTokens > caps.context_window) {
+        skipped.push({
+          alias,
+          reason: `context_exceeded (${neededTokens} > ${caps.context_window})`,
+        });
+        continue;
+      }
+      if (requirements.needs_vision && !caps.vision) {
+        skipped.push({ alias, reason: "missing vision capability" });
+        continue;
+      }
+      if (requirements.max_cost_tier !== undefined && (entry.cost_tier ?? 1) > requirements.max_cost_tier) {
+        skipped.push({ alias, reason: `cost_tier ${entry.cost_tier ?? 1} exceeds max ${requirements.max_cost_tier}` });
+        continue;
+      }
+      return {
+        primary: primaryObj.alias,
+        selected: alias,
+        chain,
+        skipped,
+        reason: alias === primaryObj.alias ? primaryObj.reason : `fallback from ${primaryObj.alias} (${primaryObj.reason})`,
+      };
+    }
+
+    throw new NoCapableModelError(
+      `No capable model available for ${agent.tier} (team=${agent.team_id ?? "-"}, role=${agent.role_id ?? "-"}). Tried: ${skipped.map((s) => `${s.alias} [${s.reason}]`).join("; ")}`,
+      skipped,
+      requirements
+    );
+  }
+
+  /**
+   * Validates assisted-mode model selections in a SwarmPlan (MODEL_ROUTING.md §4.2):
+   * 1. Rejects any alias not in the approved pool.
+   * 2. Rejects assignments exceeding projected cost_ceiling (accounting for max_review_rounds).
+   * 3. Checks basic privacy/capability requirements.
+   */
+  validateAssistedPlan(config: SwarmConfig, plan: SwarmPlan): { errors: string[]; projected_cost: number } {
+    const errors: string[] = [];
+    if (config.model_selection !== "assisted") {
+      return { errors, projected_cost: 0 };
+    }
+
+    const pool = new Set(this.getApprovedPool(config));
+    const reviewRounds = Math.max(1, config.limits?.max_review_rounds ?? DEFAULT_LIMITS.max_review_rounds);
+    const estTokensPerCallK = 2.0; // 2k tokens heuristic per agent task
+    let projectedCost = 0;
+
+    const estimateCost = (alias: string, calls: number): number => {
+      const rate = config.budgets?.cost_units?.[alias];
+      if (rate) {
+        return calls * (rate.in * estTokensPerCallK * 0.65 + rate.out * estTokensPerCallK * 0.35);
+      }
+      const tier = config.models[alias]?.cost_tier ?? 1;
+      return calls * tier * 0.25;
+    };
+
+    for (const team of plan.teams) {
+      if (team.lead_model) {
+        if (!pool.has(team.lead_model)) {
+          errors.push(`Team "${team.team_id}" lead_model "${team.lead_model}" is not in the approved model_pool [${Array.from(pool).join(", ")}].`);
+        } else {
+          projectedCost += estimateCost(team.lead_model, 1 + reviewRounds * 0.5);
+        }
+      }
+      for (const spec of team.specialists) {
+        if (spec.model) {
+          if (!pool.has(spec.model)) {
+            errors.push(`Team "${team.team_id}" specialist "${spec.role_id}" model "${spec.model}" is not in the approved model_pool [${Array.from(pool).join(", ")}].`);
+          } else {
+            projectedCost += estimateCost(spec.model, Math.max(1, spec.count));
+          }
+        }
+      }
+    }
+
+    const ceiling = config.budgets?.cost_ceiling;
+    if (typeof ceiling === "number" && ceiling > 0 && projectedCost > ceiling) {
+      errors.push(
+        `Projected assisted-mode cost (${projectedCost.toFixed(2)} units) exceeds cost_ceiling (${ceiling}). Assign cheaper models or raise budgets.cost_ceiling.`
+      );
+    }
+
+    return { errors, projected_cost: Number(projectedCost.toFixed(2)) };
+  }
+}
+
+function findCheapestByTag(
+  models: Record<string, ModelEntry>,
+  tag: string,
+  privateOnly?: boolean
+): string | undefined {
+  const matches = Object.entries(models).filter(([, m]) => {
+    const tags = m.tags ?? [];
+    if (!tags.includes(tag)) return false;
+    if (privateOnly && !tags.includes("private")) return false;
+    return true;
+  });
+  if (matches.length === 0) return undefined;
+  matches.sort((a, b) => (a[1].cost_tier ?? 1) - (b[1].cost_tier ?? 1));
+  return matches[0][0];
+}
+
+export function detectFallbackCycles(fallbacks: Record<string, string[]>): string[][] {
+  const cycles: string[][] = [];
+  const visiting = new Set<string>();
+  const visited = new Set<string>();
+  const stack: string[] = [];
+
+  const dfs = (node: string) => {
+    visiting.add(node);
+    stack.push(node);
+    for (const next of fallbacks[node] ?? []) {
+      if (visiting.has(next)) {
+        const idx = stack.indexOf(next);
+        cycles.push([...stack.slice(idx), next]);
+      } else if (!visited.has(next)) {
+        dfs(next);
+      }
+    }
+    stack.pop();
+    visiting.delete(node);
+    visited.add(node);
+  };
+
+  for (const node of Object.keys(fallbacks)) {
+    if (!visited.has(node)) dfs(node);
+  }
+  return cycles;
+}

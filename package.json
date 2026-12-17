@@ -1,0 +1,34 @@
+{
+  "name": "building-blocks",
+  "version": "1.0.0",
+  "description": "Role-adaptive multi-agent swarm MCP server with multi-provider model routing, layered role prompts, interface contracts, and a shared blackboard.",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "building-blocks": "dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "start": "node dist/index.js",
+    "test": "tsx --test tests/*.test.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "ajv": "^8.17.1",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.3"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "license": "MIT"
+}

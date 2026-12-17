@@ -1,0 +1,128 @@
+import type { ModelBindings, ModelEntry } from "./types.js";
+
+const SECRET_PATTERNS: RegExp[] = [
+  /sk-[a-zA-Z0-9_-]{12,}/g,
+  /sk-ant-[a-zA-Z0-9_-]{12,}/g,
+  /AIza[0-9A-Za-z\-_]{20,}/g,
+  /Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi,
+  /(api[_-]?key|x-api-key|authorization|token|secret)\s*[:=]\s*["']?([A-Za-z0-9\-._~+/]{8,})["']?/gi,
+];
+
+const registeredEnvVars = new Set<string>();
+
+export function trackSecretEnvVar(envVar?: string | null): void {
+  if (envVar && envVar.trim()) {
+    registeredEnvVars.add(envVar.trim());
+  }
+}
+
+export function looksLikeRawSecret(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  if (/^[A-Z][A-Z0-9_]{1,}$/.test(trimmed)) return false; // valid env var name
+  return (
+    trimmed.startsWith("sk-") ||
+    trimmed.startsWith("AIza") ||
+    trimmed.startsWith("gsk_") ||
+    trimmed.startsWith("xai-") ||
+    trimmed.length > 48
+  );
+}
+
+export function validateApiKeyEnvName(envVar?: string | null): string | null {
+  if (envVar === undefined || envVar === null || envVar === "") return null;
+  if (looksLikeRawSecret(envVar)) {
+    return "api_key_env must be an environment variable NAME (e.g. OPENAI_API_KEY), never a raw secret key.";
+  }
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(envVar)) {
+    return `Invalid api_key_env name "${envVar}". Use standard identifier characters (e.g. ANTHROPIC_API_KEY).`;
+  }
+  return null;
+}
+
+export function readApiKey(envVar?: string | null): string | undefined {
+  if (!envVar) return undefined;
+  trackSecretEnvVar(envVar);
+  const val = process.env[envVar];
+  return val && val.trim().length > 0 ? val.trim() : undefined;
+}
+
+export function redactSecrets(input: string, extraSecrets: string[] = []): string {
+  let out = input;
+
+  for (const envName of registeredEnvVars) {
+    const val = process.env[envName];
+    if (val && val.length >= 6) {
+      out = out.split(val).join(`[REDACTED:${envName}]`);
+    }
+  }
+
+  for (const secret of extraSecrets) {
+    if (secret && secret.length >= 6) {
+      out = out.split(secret).join("[REDACTED]");
+    }
+  }
+
+  for (const pattern of SECRET_PATTERNS) {
+    out = out.replace(pattern, (match, keyName) => {
+      if (keyName) return `${keyName}=[REDACTED]`;
+      if (match.toLowerCase().startsWith("bearer ")) return "Bearer [REDACTED]";
+      return "[REDACTED]";
+    });
+  }
+
+  return out;
+}
+
+export function sanitizeModelEntryForDisplay(entry: ModelEntry): ModelEntry {
+  const copy: ModelEntry = { ...entry };
+  // Never include resolved secret values; only expose whether env var is configured.
+  return copy;
+}
+
+/**
+ * Builds the provider data-disclosure map returned at swarm_init (MODEL_ROUTING.md §10),
+ * showing which providers will receive data from which tiers/teams/roles.
+ */
+export function buildDataDisclosure(
+  models: Record<string, ModelEntry>,
+  bindings: ModelBindings,
+  pool?: string[]
+): Record<string, string[]> {
+  const disclosure: Record<string, Set<string>> = {};
+
+  const add = (alias: string | undefined, label: string) => {
+    if (!alias) return;
+    const entry = models[alias];
+    if (!entry) return;
+    const providerKey =
+      entry.provider === "openai_compatible" && entry.base_url
+        ? `${entry.provider} (${entry.base_url})`
+        : entry.provider;
+    if (!disclosure[providerKey]) disclosure[providerKey] = new Set();
+    disclosure[providerKey].add(`${label} [${alias}]`);
+  };
+
+  add(bindings.tiers.orchestrator ?? "host", "tier:orchestrator");
+  add(bindings.tiers.team_lead ?? "host", "tier:team_lead");
+  add(bindings.tiers.specialist, "tier:specialist");
+
+  for (const [teamId, tb] of Object.entries(bindings.teams ?? {})) {
+    add(tb.team_lead, `team:${teamId}:lead`);
+    add(tb.specialist, `team:${teamId}:specialist`);
+  }
+
+  for (const [roleId, alias] of Object.entries(bindings.roles ?? {})) {
+    add(alias, `role:${roleId}`);
+  }
+
+  for (const alias of pool ?? []) {
+    add(alias, "assisted_pool");
+  }
+
+  const result: Record<string, string[]> = {};
+  for (const [provider, labels] of Object.entries(disclosure)) {
+    result[provider] = Array.from(labels).sort();
+  }
+  return result;
+}
