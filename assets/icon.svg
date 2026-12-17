@@ -3,8 +3,7 @@
   <!-- Equilateral triangle (back layer) -->
   <g fill="none" stroke="#FFFFFF" stroke-width="30" stroke-linecap="round" stroke-linejoin="round">
     <line x1="650" y1="521.22" x2="790.5" y2="764.57"/>
-    <line x1="650" y1="521.22" x2="509.5" y2="764.57"/>
-    <line x1="541.5" y1="820" x2="758.5" y2="820"/>
+    <polyline points="650,521.22 477.5,820 758.5,820"/>
   </g>
   <!-- Square mask & strokes (middle layer) -->
   <rect x="349.5" y="352" width="310" height="310" fill="#000000"/>
@@ -13,10 +12,9 @@
     <line x1="349.5" y1="500" x2="349.5" y2="616.75"/>
     <polyline points="659.5,397.25 659.5,662 394.75,662"/>
   </g>
-  <!-- Circle mask & strokes (front layer) -->
+  <!-- Circle mask & stroke (front layer) -->
   <circle cx="349.5" cy="352" r="148" fill="#000000"/>
   <g fill="none" stroke="#FFFFFF" stroke-width="30" stroke-linecap="round">
-    <path d="M 269.95 227.2 A 148 148 0 0 1 474.3 431.55"/>
-    <path d="M 429.05 476.8 A 148 148 0 0 1 224.7 272.45"/>
+    <path d="M 269.95 227.2 A 148 148 0 1 1 224.7 272.45"/>
   </g>
 </svg>
