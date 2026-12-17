@@ -3,7 +3,8 @@
   <!-- Equilateral triangle (back layer) -->
   <g fill="none" stroke="#FFFFFF" stroke-width="30" stroke-linecap="round" stroke-linejoin="round">
     <line x1="650" y1="521.22" x2="790.5" y2="764.57"/>
-    <polyline points="650,521.22 477.5,820 758.5,820"/>
+    <line x1="650" y1="521.22" x2="509.5" y2="764.57"/>
+    <line x1="541.5" y1="820" x2="758.5" y2="820"/>
   </g>
   <!-- Square mask & strokes (middle layer) -->
   <rect x="349.5" y="352" width="310" height="310" fill="#000000"/>
