@@ -1,10 +1,10 @@
 # AGENTS.md
 
-Instructions and repository context for AI coding agents working on `building-blocks`.
+Instructions and repository context for AI coding agents working on `Building-Blocks-MCP`.
 
 ## What This Repo Is
 
-`building-blocks` is a TypeScript (ESM, `NodeNext`) stdio MCP server implementing a 3-tier role-adaptive multi-agent swarm (**Orchestrator → Team Leads → Specialists**) with multi-provider model routing, layered role prompts (L0–L7), written interface contracts, and a shared blackboard.
+`Building-Blocks-MCP` is a TypeScript (ESM, `NodeNext`) stdio MCP server implementing a 3-tier role-adaptive multi-agent swarm (**Orchestrator → Team Leads → Specialists**) with multi-provider model routing, layered role prompts (L0–L7), written interface contracts, and a shared blackboard.
 
 ## Essential Commands
 
@@ -20,7 +20,7 @@ Always run `npm run build` and `npm test` after modifying `src/`. If you edit `s
 
 | Path | Responsibility |
 |---|---|
-| `src/index.ts` | Stdio CLI entrypoint (`#!/usr/bin/env node`), `--config` / `BUILDING_BLOCKS_CONFIG` loader |
+| `src/index.ts` | Stdio CLI entrypoint (`#!/usr/bin/env node`), `--config` / `BUILDING_BLOCKS_MCP_CONFIG` loader |
 | `src/server.ts` | Thin MCP wiring (`McpServer`, `ResourceTemplate`, `zod` schemas) for 15 tools, 12 resources, 3 prompts |
 | `src/types.ts` | All shared TypeScript interfaces, error taxonomy, and `SwarmAdapterError` |
 | `src/security.ts` | `validateApiKeyEnvName`, `readApiKey`, `redactSecrets`, `buildDataDisclosure` |

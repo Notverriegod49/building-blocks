@@ -1,6 +1,6 @@
-# Contributing to `building-blocks`
+# Contributing to `Building-Blocks-MCP`
 
-Thank you for your interest in contributing to `building-blocks`! Whether you are fixing a bug, adding a domain role profile, implementing a new model provider adapter, strengthening tests, or improving documentation, this guide explains how to get started and how changes are reviewed.
+Thank you for your interest in contributing to `Building-Blocks-MCP`! Whether you are fixing a bug, adding a domain role profile, implementing a new model provider adapter, strengthening tests, or improving documentation, this guide explains how to get started and how changes are reviewed.
 
 ---
 
@@ -51,7 +51,7 @@ Thank you for your interest in contributing to `building-blocks`! Whether you ar
 Before opening an issue, check existing open issues to avoid duplicates. When filing a bug report, include:
 
 1. **Summary**: What happened vs. what you expected.
-2. **Environment**: OS, Node.js version (`node --version`), MCP client (e.g., Claude Desktop, Cursor, T3 Code), and `building-blocks` commit/version.
+2. **Environment**: OS, Node.js version (`node --version`), MCP client (e.g., Claude Desktop, Cursor, T3 Code), and `Building-Blocks-MCP` commit/version.
 3. **Minimal reproduction**: Exact tool call arguments (with `skip_validation_pings: true` or a mock config if possible).
 4. **Error output**: Exact JSON error or stack trace. **Never paste real API keys, bearer tokens, or private prompts.**
 
@@ -64,7 +64,7 @@ For significant changes (new MCP tools, breaking schema changes, new coordinatio
 - The problem or workflow gap you are trying to solve.
 - The proposed API/schema shape and defaults.
 - Any backward-compatibility or security implications.
-- Why the feature belongs in `building-blocks` rather than a custom profile or external tool.
+- Why the feature belongs in `Building-Blocks-MCP` rather than a custom profile or external tool.
 
 ---
 
@@ -88,8 +88,8 @@ If you discover a vulnerability (such as secret leakage in logs/errors/checkpoin
 ### Clone & install
 
 ```bash
-git clone https://github.com/Notverriegod49/building-blocks.git
-cd building-blocks
+git clone https://github.com/Notverriegod49/Building-Blocks-MCP.git
+cd Building-Blocks-MCP
 npm install
 ```
 
@@ -285,4 +285,4 @@ Before requesting review, confirm:
 
 ## License
 
-By contributing to `building-blocks`, you agree that your contributions will be licensed under the **GNU General Public License v3.0 (`GPL-3.0-only`)**. See [LICENSE](LICENSE) for the full text.
+By contributing to `Building-Blocks-MCP`, you agree that your contributions will be licensed under the **GNU General Public License v3.0 (`GPL-3.0-only`)**. See [LICENSE](LICENSE) for the full text.

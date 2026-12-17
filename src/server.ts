@@ -54,7 +54,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
   coordinator: SwarmCoordinator;
 } {
   const server = new McpServer(
-    { name: "building-blocks", version: "1.0.0" },
+    { name: "building-blocks-mcp", version: "1.0.0" },
     { capabilities: { tools: {}, resources: {}, prompts: {}, logging: {} } }
   );
 
@@ -684,7 +684,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
           content: {
             type: "text",
             text: [
-              "Start a new `building-blocks` multi-agent swarm using guided intake.",
+              "Start a new `Building-Blocks-MCP` multi-agent swarm using guided intake.",
               args.goal ? `Initial goal: ${args.goal}` : "1. Ask the user for their goal / brief if not yet provided.",
               "2. Confirm which model(s) should run specialists (e.g. a single shorthand `specialist_model` or a multi-provider registry with `api_key_env` names only — never raw keys). Orchestrator and team leads default to `host`.",
               "3. Ask whether they want `static` routing (explicit bindings) or `assisted` mode (orchestrator picks from an approved `model_pool` within budget).",

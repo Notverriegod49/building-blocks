@@ -1,16 +1,16 @@
 ---
-name: building-blocks
+name: building-blocks-mcp
 description: >-
   Orchestrate multi-layered, role-adaptive agent swarms (Orchestrator, Team Leads,
-  and Specialists) using the building-blocks MCP server. Use when a complex task
+  and Specialists) using the Building-Blocks-MCP server. Use when a complex task
   benefits from dividing work across specialized teams with written interface
   contracts, a shared blackboard, review gates, and multi-provider model routing.
 license: GPL-3.0-only
 ---
 
-# `building-blocks` Swarm Orchestration Skill
+# `Building-Blocks-MCP` Swarm Orchestration Skill
 
-Use the `building-blocks` MCP server to break a complex request into a coordinated 3-tier swarm:
+Use the `Building-Blocks-MCP` server to break a complex request into a coordinated 3-tier swarm:
 
 - **Orchestrator (Tier 1)** — Plans topology, defines cross-team interface contracts, monitors the blackboard, resolves escalations, and runs the final integration gate. Defaults to `host` (`inherit`).
 - **Team Leads (Tier 2)** — Own one department, decompose work into single-pass specialist tasks, review deliverables, and hand off clean team packages. Default to `host`.
@@ -24,7 +24,7 @@ Activate this skill when:
 - A task spans **multiple distinct disciplines** (e.g., 3D character production, full-stack software, deep research report, long-form fiction, analytics pipeline, marketing campaign, game design).
 - The user wants **tiered or mixed-provider models** (strong host/lead models planning and reviewing; faster, cheaper, specialized, or local models executing).
 - The user asks for **explicit contracts, review gates, audit trails, or budget caps** across parallel subagents.
-- The user explicitly asks to use `building-blocks` or a swarm MCP.
+- The user explicitly asks to use `Building-Blocks-MCP` or a swarm MCP.
 
 Do **not** spin up a full swarm for trivial single-file edits, quick questions, or 1–2 step tasks.
 
@@ -32,7 +32,7 @@ Do **not** spin up a full swarm for trivial single-file edits, quick questions, 
 
 ## Prerequisites & Safety Rules
 
-1. Confirm the `building-blocks` MCP server tools (`swarm_init`, `swarm_plan`, etc.) are available.
+1. Confirm the `Building-Blocks-MCP` server tools (`swarm_init`, `swarm_plan`, etc.) are available.
 2. **Never pass raw API keys** in tool calls, prompts, or blackboard entries. Always pass the environment variable **name** in `api_key_env` (e.g., `"ANTHROPIC_API_KEY"`, `"OPENAI_API_KEY"`, `"GOOGLE_API_KEY"`).
 3. If the user has not specified a specialist model yet, inspect `swarm_list_models` first; if none is configured, ask the user before calling `swarm_init` (or run the `swarm_start` prompt).
 4. For confidential/local-only data, set `privacy: { default_private: true }` or `task.private: true` and ensure at least one `"private"`-tagged model is registered.
