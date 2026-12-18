@@ -6,7 +6,7 @@
 
 A role-adaptive **Model Context Protocol (MCP)** server that turns a single request into a coordinated, multi-layered swarm of **Orchestrator → Team Leads → Specialists**.
 
-Explore a 51-agent demo or follow local swarm checkpoints with the [interactive swarm viewer](viewer/README.md).
+[Try the 51-agent demo](#swarm-viewer) or [set up the MCP server](#quickstart).
 
 Instead of using a fixed org chart or a single model for every job, Building blocks (`building-blocks`) classifies each brief into a domain role profile (or synthesizes one for unknown domains), adapts the team topology to fit complexity, coordinates parallel work through written interface contracts and a shared blackboard, and routes each agent to the right model across providers.
 
@@ -19,6 +19,7 @@ Instead of using a fixed org chart or a single model for every job, Building blo
 ## Table of Contents
 
 - [Features](#features)
+- [Swarm viewer](#swarm-viewer)
 - [Quickstart](#quickstart)
   - [Install with an AI Agent](#install-with-an-ai-agent)
 - [Installation](#installation)
@@ -51,6 +52,7 @@ Instead of using a fixed org chart or a single model for every job, Building blo
 ## Features
 
 - **3-Tier Hierarchical Swarm**: Orchestrator and Team Leads default to the client's `host` model (via MCP sampling) for planning, judging, and integration; Specialists run on any model(s) you configure for fast, narrow execution.
+- **[Interactive swarm viewer](#swarm-viewer)** — See current assignments across teams, inspect model routing, and trace messages and reviews between agents.
 - **7 Built-In Role Profiles + Unknown-Domain Meta-Prompt**: Ready-to-use org charts with complexity-scaled staffing (`S` / `M` / `L` / `XL`) for `3d_character`, `software_project`, `research_report`, `creative_writing`, `data_analysis`, `marketing_campaign`, and `game_design`. Unknown domains receive a meta-prompt to synthesize and register a custom real-world departmental profile.
 - **Adaptive Team Formation**: Automatically scales specialist counts, toggles optional teams (e.g., `rigging`, `frontend`, `modeling`, `narrative`), and adapts structure to brief signals (such as splitting clothing into `armor_plates` and `undergarments_cloth` for armored characters).
 - **Named Model Registry & Multi-Provider Routing**: Define models once by alias and bind them by tier, team, role, or single-task override. Includes built-in adapters for `inherit` (MCP sampling), `anthropic`, `openai`, `google`, and `openai_compatible` (Ollama, vLLM, LM Studio, and gateways).
@@ -58,6 +60,28 @@ Instead of using a fixed org chart or a single model for every job, Building blo
 - **Resilient Call Pipeline**: Per-provider and per-model concurrency caps, retry with backoff, automatic fallback chains (with cycle detection and `degraded_review` flagging), 4-rank structured output strategy ladder, Ajv JSON Schema validation, 1x automatic repair re-prompt on malformed JSON, server-side tool loop, and `actions` array fallback for non-tool-calling models.
 - **Contracts, Blackboard & Review Gates**: Shared blackboard, versioned interface contracts with `propose` / `approve` / `reject` updates, bounded review rounds with automatic dependency unblocking, and mechanically enforced messaging channels.
 - **Budget Tracking & Secret Hygiene**: Per-alias, per-team, and per-tier token/cost tracking with an 80% warning and 95% optional-work freeze. Credentials are referenced strictly by environment variable name and redacted from logs, errors, and blackboard messages.
+
+---
+
+## Swarm viewer
+
+[Download the standalone viewer](https://github.com/Notverriegod49/building-blocks/raw/refs/heads/main/viewer/index.html) or open `viewer/index.html` from a local checkout in Chrome or Edge. The demo runs locally without a build, MCP server, or API keys.
+
+The **Kira XL demo** simulates one orchestrator, 10 team leads, and 40 specialists building a game character. A simulated task changes status every six seconds.
+
+![Kira XL demo showing the project brief, specialist assignments, review counts, and messages between agents](assets/swarm-viewer.png)
+
+- **Work** shows each team's goal and each specialist's current or last recorded assignment. Select a team heading to focus its nodes in the graph.
+- **Graph** shows the reporting hierarchy, model assignments, and task status. Drag nodes to rearrange them or scroll to zoom.
+- **Activity** lets you search messages, tasks, reviews, and model calls. Select a message to trace its route. Pausing the viewer leaves the swarm running.
+
+### Follow your own run
+
+1. Add `"checkpoint_path": "run.json"` to your `swarm_init` arguments.
+2. In the viewer, select **Open run** and choose `.building-blocks-checkpoints/run.json` in the MCP server's working directory. If you set `BUILDING_BLOCKS_CHECKPOINT_DIR`, look there instead.
+3. **Following** checks the file every 1.5 seconds. Changes appear when the coordinator writes a checkpoint. In **Snapshot** mode, reopen the file to refresh it.
+
+Checkpoints can contain project data. Keep them private. See the [viewer guide](viewer/README.md) for navigation, build, and test instructions.
 
 ---
 
@@ -376,6 +400,7 @@ building-blocks/
 │   │   └── pipeline.ts               # BudgetTracker, ConcurrencyScheduler, CallPipeline
 │   └── swarm/
 │       └── coordinator.ts            # SwarmCoordinator lifecycle, blackboard, contracts, messaging
+├── viewer/                           # Standalone swarm viewer, demos, source, and tests
 ├── tests/
 │   ├── routing.test.ts               # Precedence, hints, privacy, cycles, assisted mode, redaction
 │   ├── pipeline.test.ts              # Repair, strategy ladder, actions fallback, budgets, concurrency
