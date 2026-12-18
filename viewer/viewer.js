@@ -1,0 +1,565 @@
+import { xl, advance } from "./xl.js";
+import { overview } from "./overview.js";
+import {
+  createElement,
+  Blocks,
+  Workflow,
+  Box,
+  Palette,
+  Layers,
+  PenTool,
+  Shirt,
+  PersonStanding,
+  Grid2X2,
+  Sun,
+  Bot,
+  FolderOpen,
+  Pause,
+  Play,
+  Minus,
+  Plus,
+  Maximize,
+  RotateCcw,
+  Activity,
+  X,
+  ArrowRight,
+  PanelRight,
+  Search,
+  ChevronDown,
+  Cpu,
+  Network,
+  Users,
+  Check,
+  FileJson,
+} from "lucide";
+import { siOpenai, siClaude, siGooglegemini } from "simple-icons";
+import { graph } from "./graph";
+import { demo, messages } from "./demo";
+const icon = (i, size = 17) =>
+  createElement(i, { width: size, height: size, "stroke-width": 1.8 })
+    .outerHTML;
+const $ = (s) => document.querySelector(s);
+const esc = (s) =>
+  String(s ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+const button = (id, i, title, label = "") =>
+  `<button id="${id}" title="${title}" aria-label="${title}">${icon(i)}${label}</button>`;
+document.body.innerHTML = `
+<header><strong>${icon(Blocks, 26)} Building Blocks</strong><span class="divider"></span><button id="run"><span></span><small></small>${icon(ChevronDown, 14)}</button>
+<div class="grow"></div>${button("pause", Pause, "Pause updates")}${button("open", FolderOpen, "Open checkpoint", "<span>Open run</span>")}${button("panel", PanelRight, "Toggle activity")}
+</header>
+<div id="menu" hidden><button id="xl">Kira · XL production</button><button id="sample">${icon(Workflow)} Kira · Character design</button><button id="file">${icon(FileJson)} Open checkpoint…</button></div>
+<input hidden type="file" accept=".json" id="input">
+<main><section><nav><button id="work">Work</button><button id="map">Graph</button></nav><div id="board"></div>
+<div id="canvas"><div id="world"><svg id="links" width="1" height="1"></svg><div id="cards"></div></div></div>
+<button id="stats" title="Find agents and providers"></button><div id="finder" hidden><label>${icon(Search)}<input id="find" placeholder="Find agent, team or provider"></label><div id="results"></div></div>
+<div id="tools">${button("minus", Minus, "Zoom out")}<button id="percent" title="Actual size"></button>${button("plus", Plus, "Zoom in")}<span class="divider"></span>${button("fit", Maximize, "Fit graph")}${button("reset", RotateCcw, "Reset layout")}</div>
+<div id="hint">Drag to pan · Scroll to zoom</div>
+</section><aside><div class="heading">${icon(Activity, 19)}<b>Activity</b><span class="grow"></span><small id="state"></small>${button("close", X, "Close activity")}</div>
+<div id="detail"></div>
+<label>${icon(Search, 16)}<input id="search" placeholder="Search activity" aria-label="Search activity"></label>
+<div id="feed"></div></aside></main><div id="notice" hidden></div>`;
+const canvas = $("#canvas"),
+  world = $("#world");
+let data,
+  run,
+  handle,
+  lastText,
+  paused = false,
+  selected,
+  current,
+  scale = 1,
+  x = 0,
+  y = 0,
+  drag,
+  index = 0,
+  manual = false,
+  version = 0;
+const byId = (id) => data.nodes.find((n) => n.id === id);
+const color = (id) => byId(id)?.color || "#adbacd";
+const name = (id) => esc(byId(id)?.title || id);
+const icons = {
+  art: Palette,
+  mesh: Box,
+  look: Layers,
+  concept: PenTool,
+  costume: Shirt,
+  body: PersonStanding,
+  cloth: Layers,
+  tex: Grid2X2,
+  shader: Sun,
+};
+function provider(n) {
+  const [logo, tint] =
+    {
+      openai: [siOpenai, "#eee"],
+      anthropic: [siClaude, "#ff966c"],
+      google: [siGooglegemini, "#86aaff"],
+    }[n.provider] || [];
+  return `<span class="model" title="${esc(n.provider)} · ${esc(n.model)}">${logo ? `<svg viewBox="0 0 24 24" fill="${tint}"><path d="${logo.path}"/></svg>` : icon(Cpu, 15)}<span>${esc(n.model)}</span></span>`;
+}
+function status(n) {
+  const good = ["done", "accepted", "completed"].includes(n.status),
+    active = ["working", "running", "active"].includes(n.status);
+  return `<span class="status ${good ? "done" : active ? "active" : ["blocked", "failed", "rejected"].includes(n.status) ? "bad" : ""}">${good ? icon(Check, 13) : "<i></i>"}${esc(n.status?.replaceAll("_", " "))}</span>`;
+}
+const W = 266,
+  H = 136;
+function showBoard(on) {
+  document.body.classList.toggle("overview", on);
+  if (!on && !manual) fit();
+}
+$("#work").onclick = () => showBoard(true);
+$("#map").onclick = () => showBoard(false);
+$("#board").onclick = (e) => {
+  const jump = e.target.closest("[data-jump]");
+  const row = e.target.closest("[data-agent]");
+  if (jump) {
+    const lead = data.nodes[jump.dataset.jump];
+    showBoard(false);
+    center(data.nodes.filter((n) => n.teamId === lead.teamId));
+  } else if (row) select(data.nodes[row.dataset.agent].id);
+};
+function drawBoard() {
+  $("#board").innerHTML = overview(
+    data,
+    esc,
+    provider,
+    status,
+    icon,
+    Workflow,
+    Network,
+  );
+}
+function cards() {
+  drawBoard();
+  $("#cards").innerHTML =
+    data.nodes
+      .map(
+        (n, i) => `
+ <button class="node" data-i="${i}" style="--c:${n.color};left:${n.x}px;top:${n.y}px" title="${esc(n.title)} · ${esc(n.work)}">
+ ${n.tier ? '<i class="port left"></i>' : ""}
+ <div class="title"><span class="avatar">${icon(n.tier === 0 ? Workflow : (run === demo && icons[n.id]) || (n.tier === 1 ? Users : Bot), 20)}</span><b>${name(n.id)}</b></div>
+ <div class="workline">${esc(n.work)}</div><div class="meta">${provider(n)}${status(n)}</div>
+ ${n.tier < 2 ? '<i class="port right"></i>' : ""}</button>`,
+      )
+      .join("") +
+    [Network, Users, Bot]
+      .map(
+        (ico, i) =>
+          `<div class="tier" style="left:${i * 398}px">${icon(ico, 16)}${["Orchestrator", "Team leads", "Specialists"][i]} <span>${data.nodes.filter((n) => n.tier === i).length}</span></div>`,
+      )
+      .join("");
+  $("#stats").innerHTML =
+    `${icon(Network)} ${data.nodes.length} agents <em>·</em> ${Object.keys(run.teams).length} teams <em>·</em> ${new Set(data.nodes.map((n) => n.provider)).size} providers ${icon(ChevronDown, 14)}`;
+  links();
+}
+
+function listing() {
+  const q = $("#find").value.toLowerCase();
+  $("#results").innerHTML =
+    data.nodes
+      .map((n, i) =>
+        [n.title, n.work, n.team, n.provider, n.model, n.id, n.role]
+          .join(" ")
+          .toLowerCase()
+          .includes(q)
+          ? `<button data-index="${i}"><b style="color:${n.color}">${name(n.id)}</b><span>${esc(n.team || "Orchestrator")} · ${esc(n.provider)} / ${esc(n.model)}</span></button>`
+          : "",
+      )
+      .join("") || "<p>No matching agents</p>";
+}
+$("#stats").onclick = () => {
+  $("#finder").hidden = !$("#finder").hidden;
+  listing();
+  $("#find").focus();
+};
+$("#find").oninput = listing;
+function center(nodes) {
+  if (!nodes.length) return;
+  const minX = Math.min(...nodes.map((n) => n.x)),
+    maxX = Math.max(...nodes.map((n) => n.x)) + W;
+  const minY = Math.min(...nodes.map((n) => n.y)),
+    maxY = Math.max(...nodes.map((n) => n.y)) + H;
+  scale = Math.min(
+    1,
+    (canvas.clientWidth - 36) / (maxX - minX),
+    (canvas.clientHeight - 100) / (maxY - minY),
+  );
+  x = (canvas.clientWidth - (minX + maxX) * scale) / 2;
+  y = (canvas.clientHeight - (minY + maxY) * scale) / 2;
+  manual = true;
+  transform();
+}
+$("#results").onclick = (e) => {
+  const btn = e.target.closest("button");
+  if (!btn) return;
+  const n = data.nodes[btn.dataset.index];
+  showBoard(false);
+  $("#finder").hidden = true;
+  select(n.id);
+  const team = data.nodes.filter((a) => a.team === n.team);
+  center(team.length <= 6 && innerWidth > 800 ? team : [n]);
+  if (innerWidth <= 800) document.body.classList.remove("show");
+};
+function links() {
+  const paths = [...data.edges];
+  if (
+    current &&
+    !paths.some(
+      (p) =>
+        [p.from, p.to].includes(current.from) &&
+        [p.from, p.to].includes(current.to),
+    )
+  )
+    paths.push(current);
+  $("#links").innerHTML = paths
+    .map((p) => {
+      let a = byId(p.from),
+        b = byId(p.to);
+      if (!a || !b || a === b) return "";
+      const hot =
+        current &&
+        [a.id, b.id].includes(current.from) &&
+        [a.id, b.id].includes(current.to);
+      if (hot && a.id !== current.from) [a, b] = [b, a];
+      const forward = a.x <= b.x,
+        same = a.x === b.x;
+      const ax = a.x + (forward ? W : 0),
+        bx = b.x + (forward && !same ? 0 : W),
+        ay = a.y + H / 2,
+        by = b.y + H / 2;
+      const bend = Math.max(54, Math.abs(ax - bx) * 0.54) * (forward ? 1 : -1);
+      const d = `M${ax} ${ay} C${ax + bend} ${ay},${bx + (same ? bend : -bend)} ${by},${bx} ${by}`;
+      const c = p.color || a.color;
+      const direction = forward && !same ? 1 : -1;
+      const arrow = hot
+        ? `<path d="M${bx - direction * 20} ${by - 5} l${direction * 10} 5 l${-direction * 10} 5Z" fill="${c}"/>`
+        : "";
+      return `${arrow}<path d="${d}" fill="none" stroke="${c}" stroke-width="${hot ? 3 : 2}" opacity="${hot ? 1 : 0.64}"/>${hot && !paused ? `<circle r="5" fill="white" style="filter:drop-shadow(0 0 5px ${c})"><animateMotion dur="1.6s" repeatCount="indefinite" path="${d}"/></circle>` : ""}`;
+    })
+    .join("");
+  document.querySelectorAll(".node").forEach((el, i) => {
+    const id = data.nodes[i].id;
+    el.classList.toggle("chosen", selected === id);
+    el.classList.toggle(
+      "sending",
+      !!current && [current.from, current.to].includes(id),
+    );
+  });
+}
+function transform() {
+  world.style.transform = `translate(${x}px,${y}px) scale(${scale})`;
+  canvas.style.backgroundPosition = x + "px " + y + "px";
+  canvas.style.backgroundSize = 24 * scale + "px " + 24 * scale + "px";
+  $("#percent").textContent = Math.round(scale * 100) + "%";
+}
+function fit() {
+  const xs = data.nodes.map((n) => n.x),
+    ys = data.nodes.map((n) => n.y);
+  const left = Math.min(...xs),
+    top = Math.min(-54, ...ys),
+    w = Math.max(796, ...xs) + W - left,
+    h = Math.max(...ys) + H - top;
+  const cw = canvas.clientWidth,
+    ch = canvas.clientHeight;
+  scale = Math.min(1.28, (cw - 64) / w, Math.max(80, ch - 154) / h);
+  x = (cw - w * scale) / 2 - left * scale;
+  y = (ch - h * scale) / 2 - top * scale;
+  manual = false;
+  transform();
+}
+function zoom(f, cx = canvas.clientWidth / 2, cy = canvas.clientHeight / 2) {
+  const next = Math.max(0.04, Math.min(2.5, scale * f));
+  x = cx - ((cx - x) * next) / scale;
+  y = cy - ((cy - y) * next) / scale;
+  scale = next;
+  manual = true;
+  transform();
+}
+function details() {
+  const n = byId(selected);
+  $("#detail").innerHTML = n
+    ? `<div class="info"><button id="clear" title="Clear selection">${icon(X)}</button><b style="color:${n.color}">${name(n.id)}</b><p>${esc(n.team || "Swarm")} · ${esc(n.provider)} / ${esc(n.model)}</p>${esc(n.detail)}${n.jobs.map((t) => `<p>${esc(t.status)} · ${esc(t.spec.objective)}</p>`).join("")}</div>`
+    : "";
+  if (n) $("#clear").onclick = () => select(null);
+}
+function feed() {
+  const query = $("#search").value.toLowerCase();
+  $("#feed").innerHTML =
+    data.events
+      .map((e, i) => {
+        if (selected && ![e.from, e.to].includes(selected)) return "";
+        if (
+          ![e.text, e.type, byId(e.from)?.title, byId(e.to)?.title, e.to]
+            .join(" ")
+            .toLowerCase()
+            .includes(query)
+        )
+          return "";
+        return `<button class="event ${e === current ? "hot" : ""}" data-event="${i}" style="--c:${color(e.from)}"><div class="time">${new Date(e.time).toLocaleTimeString("en-GB")} <span>${esc(e.type)}</span></div><div class="route"><span style="color:${color(e.from)}">${name(e.from)}</span>${icon(ArrowRight, 14)}<span style="color:${color(e.to)}">${name(e.to)}</span></div><div class="message">${esc(e.text)}</div></button>`;
+      })
+      .join("") || "<p>No matching activity</p>";
+}
+function select(id) {
+  selected = id;
+  current = id
+    ? data.events.find((e) => [e.from, e.to].includes(id))
+    : data.events[0];
+  details();
+  feed();
+  links();
+  if (id && innerWidth <= 800) document.body.classList.add("show");
+  document.body.classList.remove("hide");
+}
+$("#feed").onclick = (e) => {
+  const el = e.target.closest(".event");
+  if (!el) return;
+  current = data.events[el.dataset.event];
+  if (!paused) setPaused(true);
+  showBoard(false);
+  if (scale < 0.6 || manual)
+    center([byId(current.from), byId(current.to)].filter(Boolean));
+  feed();
+  links();
+  if (innerWidth <= 800) document.body.classList.remove("show");
+};
+$("#search").oninput = feed;
+canvas.onwheel = (e) => {
+  e.preventDefault();
+  zoom(
+    Math.exp(-e.deltaY * 0.0012),
+    e.clientX,
+    e.clientY - canvas.getBoundingClientRect().top,
+  );
+};
+canvas.onpointerdown = (e) => {
+  const el = e.target.closest(".node"),
+    n = el && data.nodes[el.dataset.i];
+  drag = {
+    el,
+    n,
+    x: e.clientX,
+    y: e.clientY,
+    left: n ? n.x : x,
+    top: n ? n.y : y,
+  };
+  canvas.setPointerCapture(e.pointerId);
+};
+canvas.onpointermove = (e) => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x,
+    dy = e.clientY - drag.y;
+  if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+  drag.moved = manual = true;
+  if (drag.n) {
+    drag.n.x = drag.left + dx / scale;
+    drag.n.y = drag.top + dy / scale;
+    drag.el.style.left = drag.n.x + "px";
+    drag.el.style.top = drag.n.y + "px";
+    links();
+  } else {
+    x = drag.left + dx;
+    y = drag.top + dy;
+    transform();
+  }
+};
+canvas.onpointerup = () => {
+  if (drag && !drag.moved) select(drag.n?.id);
+  drag = null;
+};
+canvas.onpointercancel = () => (drag = null);
+$("#cards").onclick = (e) => {
+  if (e.detail === 0)
+    select(data.nodes[e.target.closest(".node").dataset.i].id);
+};
+$("#plus").onclick = () => zoom(1.2);
+$("#minus").onclick = () => zoom(1 / 1.2);
+$("#percent").onclick = () => zoom(1 / scale);
+$("#fit").onclick = fit;
+$("#reset").onclick = () => load(run);
+$("#panel").onclick = $("#close").onclick = () =>
+  document.body.classList.toggle(innerWidth <= 800 ? "show" : "hide");
+new ResizeObserver(() => {
+  if (!manual) fit();
+}).observe(canvas);
+function setPaused(value) {
+  paused = value;
+  $("#pause").innerHTML = icon(value ? Play : Pause);
+  $("#pause").title = value ? "Resume updates" : "Pause updates";
+  $("#pause").setAttribute("aria-label", $("#pause").title);
+  $("#state").textContent = value
+    ? "Paused"
+    : run === demo || run === xl
+      ? "Simulating"
+      : handle
+        ? "Following"
+        : "Snapshot";
+  document.body.classList.toggle("paused", paused);
+  links();
+}
+$("#pause").onclick = () => setPaused(!paused);
+function showBoardOnLoad(parsed) {
+  document.body.classList.toggle("overview", parsed.nodes.length > 14);
+  $("#board").scrollTop = 0;
+}
+function load(next, update = false) {
+  const parsed = graph(next);
+  if (update) {
+    for (const n of parsed.nodes) {
+      const old = byId(n.id);
+      if (old) {
+        n.x = old.x;
+        n.y = old.y;
+      }
+    }
+  } else {
+    selected = null;
+    $("#search").value = "";
+  }
+  if (run !== next) showBoardOnLoad(parsed);
+  run = next;
+  data = parsed;
+  if (!byId(selected)) selected = null;
+  $("#run span").textContent = run.swarm_id;
+  $("#run small").textContent = run === demo || run === xl ? "Demo" : run.phase;
+  const hidden = document.body.classList.contains("hide"),
+    shown = document.body.classList.contains("show");
+  cards();
+  select(selected);
+  setPaused(false);
+  document.body.classList.toggle("hide", hidden);
+  document.body.classList.toggle("show", shown);
+  if (!$("#finder").hidden) listing();
+  if (!update || !manual) fit();
+}
+function tick() {
+  if (run === xl) {
+    advance();
+    const next = graph(run);
+    data.events = next.events;
+    data.nodes.forEach((n, i) => (n.status = next.nodes[i].status));
+    if (
+      !selected ||
+      [data.events[0].from, data.events[0].to].includes(selected)
+    )
+      current = data.events[0];
+    const scroll = $("#board").scrollTop;
+    cards();
+    $("#board").scrollTop = scroll;
+    details();
+    feed();
+    return;
+  }
+  const [from, to, body] = messages[index++ % messages.length];
+  demo.blackboard.messages.unshift({
+    from,
+    to,
+    body,
+    timestamp: new Date().toISOString(),
+  });
+  demo.blackboard.messages.length = Math.min(
+    50,
+    demo.blackboard.messages.length,
+  );
+  data.events = graph(demo).events;
+  if (!selected || [from, to].includes(selected)) current = data.events[0];
+  feed();
+  links();
+}
+function sample() {
+  version++;
+  handle = null;
+  load(demo);
+}
+for (; index < 9; index++) {
+  const [from, to, body] = messages[index];
+  demo.blackboard.messages.push({
+    from,
+    to,
+    body,
+    timestamp: new Date(Date.now() - (9 - index) * 6000).toISOString(),
+  });
+}
+function large() {
+  version++;
+  handle = null;
+  load(xl);
+}
+large();
+function warn(msg) {
+  $("#notice").textContent = msg;
+  $("#notice").hidden = false;
+  clearTimeout(warn.timer);
+  warn.timer = setTimeout(() => ($("#notice").hidden = true), 5000);
+}
+async function openFile(file, h) {
+  const text = await file.text();
+  const next = JSON.parse(text);
+  graph(next);
+  version++;
+  handle = h;
+  lastText = text;
+  load(next);
+}
+$("#input").onchange = async (e) => {
+  try {
+    await openFile(e.target.files[0]);
+  } catch (err) {
+    warn(err.message);
+  }
+  e.target.value = "";
+};
+$("#open").onclick = $("#file").onclick = async () => {
+  if (!window.showOpenFilePicker) return $("#input").click();
+  try {
+    const [h] = await showOpenFilePicker({
+      types: [
+        {
+          description: "Checkpoint",
+          accept: { "application/json": [".json"] },
+        },
+      ],
+    });
+    await openFile(await h.getFile(), h);
+  } catch (err) {
+    if (err.name === "SecurityError") $("#input").click();
+    else if (err.name !== "AbortError") warn(err.message);
+  }
+};
+$("#sample").onclick = sample;
+$("#xl").onclick = large;
+document.onclick = (e) => {
+  $("#menu").hidden = e.target.closest("#run") ? !$("#menu").hidden : true;
+  if (!e.target.closest("#finder,#stats")) $("#finder").hidden = true;
+};
+document.onkeydown = (e) => {
+  if (e.key === "Escape") {
+    $("#menu").hidden = $("#finder").hidden = true;
+    select(null);
+  }
+};
+let busy = false;
+setInterval(async () => {
+  if (paused || busy || drag || !handle) return;
+  busy = true;
+  const v = version;
+  try {
+    const text = await (await handle.getFile()).text();
+    if (v === version && !paused && !drag && text !== lastText) {
+      load(JSON.parse(text), true);
+      lastText = text;
+    }
+    if (v === version && !paused) $("#state").textContent = "Following";
+  } catch {
+    if (v === version) $("#state").textContent = "Retrying";
+  } finally {
+    busy = false;
+  }
+}, 1500);
+setInterval(() => {
+  if ((run === demo || run === xl) && !paused && !drag) tick();
+}, 6000);
