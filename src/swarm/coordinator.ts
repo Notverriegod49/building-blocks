@@ -1464,7 +1464,11 @@ export class SwarmCoordinator {
     this.unblockReady(sw);
     for (;;) {
       const hasWork = Object.values(sw.tasks).some((t) => t.status === "queued" || t.status === "running");
-      if (!hasWork) break;
+      if (!hasWork) {
+        const pendingPump = this.pumps.get(sw.swarm_id);
+        if (pendingPump) await pendingPump.catch(() => {});
+        break;
+      }
       this.kickPump(sw);
       const p = this.pumps.get(sw.swarm_id);
       if (p) await p.catch(() => {});

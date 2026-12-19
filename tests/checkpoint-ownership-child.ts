@@ -114,6 +114,9 @@ async function setupCommitted(checkpointName: string): Promise<{ c: SwarmCoordin
   });
   if (a.status !== "awaiting_review") throw new Error(`task A did not settle: ${a.status}`);
   await c.reviewTask({ swarm_id: init.swarm_id, task_id: OWN_A_ID, verdict: "accept" });
+  // Ensure the scheduler pump from dispatchTask finishes its trailing checkpoint
+  // before the child signals READY and goes idle.
+  await c.runQueued(init.swarm_id);
   return { c, swarm_id: init.swarm_id };
 }
 
