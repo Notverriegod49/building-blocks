@@ -11,8 +11,9 @@ import type {
 import { SwarmAdapterError } from "../types.js";
 import {
   contentToPlainText,
+  effectiveMaxOutputTokens,
+  estimateOutputTokens,
   estimateRequestTokens,
-  estimateTextTokens,
   mapHttpError,
   mergeCapabilities,
 } from "./base.js";
@@ -88,6 +89,9 @@ export class InheritAdapter implements ProviderAdapter {
   }
 
   async complete(req: NormalizedRequest, entry: ModelEntry, ctx: CallContext): Promise<NormalizedResponse> {
+    if (ctx.abort.aborted) {
+      throw new SwarmAdapterError({ code: "timeout", message: "Call aborted.", retryable: false });
+    }
     if (!this.bridge || !this.bridge.supportsSampling()) {
       throw new SwarmAdapterError({
         code: "capability_missing",
@@ -102,7 +106,7 @@ export class InheritAdapter implements ProviderAdapter {
       content: { type: "text" as const, text: contentToPlainText(m.content) },
     }));
 
-    const maxTokens = req.params?.max_tokens ?? entry.params?.max_tokens ?? 4096;
+    const maxTokens = effectiveMaxOutputTokens(req, entry, this.capabilities(entry), 4096);
     const temperature = req.params?.temperature ?? entry.params?.temperature;
 
     const modelPreferences =
@@ -134,7 +138,7 @@ export class InheritAdapter implements ProviderAdapter {
         stop_reason: stopReason,
         usage: {
           input_tokens: estimateRequestTokens(req),
-          output_tokens: estimateTextTokens(text),
+          output_tokens: estimateOutputTokens(text),
           estimated: true,
         },
         model_used: result.model || "host-sampled",

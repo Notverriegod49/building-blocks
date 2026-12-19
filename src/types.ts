@@ -216,6 +216,22 @@ export interface BudgetConfig {
   cost_ceiling: number;
   per_provider?: Record<string, RateLimits>;
   cost_units?: Record<string, CostUnitRate>;
+  /**
+   * Opt-in conservative budget admission (default false). When true, every
+   * provider call reserves its full worst case (prompt estimate +
+   * worst_case_output_tokens) and is rejected unless that worst case fits
+   * entirely in the remaining headroom; reservations never shrink. Requires
+   * worst_case_output_tokens. Persisted in checkpoints and restored on resume.
+   */
+  conservative?: boolean;
+  /**
+   * Operator-declared per-call worst-case output tokens. Required when
+   * conservative is true; must be a finite number >= 1 (fractional values are
+   * rounded up). Only valid together with conservative: true. Usage beyond
+   * this bound is still recorded truthfully and stops further spend, but
+   * cannot be prevented a priori.
+   */
+  worst_case_output_tokens?: number;
 }
 
 export interface PromptAdapterConfig {
@@ -469,6 +485,24 @@ export interface ReviewRecord {
   timestamp: string;
 }
 
+/**
+ * A versioned, accepted deliverable registered in the artifact registry.
+ * Keyed by task_id; re-acceptance after revision bumps `version` while
+ * preserving `artifact_id` and task identity.
+ */
+export interface ArtifactRecord {
+  artifact_id: string;
+  task_id: string;
+  swarm_id: string;
+  team_id: string;
+  role_id: string;
+  version: number;
+  deliverable: unknown;
+  produced_by?: ProducedBy;
+  objective: string;
+  accepted_at: string;
+}
+
 export interface TaskRecord {
   task_id: string;
   swarm_id: string;
@@ -487,6 +521,21 @@ export interface TaskRecord {
   prompt_used?: string;
   created_at: string;
   updated_at: string;
+  /** Version of the accepted artifact in the registry (set on acceptance). */
+  artifact_version?: number;
+  /** Number of provider executions started for this task (across revisions). */
+  execution_attempts?: number;
+  /** Latest lead revision feedback, replayed on the next execution. */
+  revision_feedback?: string[];
+  started_at?: string;
+  completed_at?: string;
+  /**
+   * Set when restart recovery marks a task that was caught mid-execution
+   * ("running") as failed-interrupted. The outcome of the interrupted call is
+   * unknown, so retrying requires explicit consent (retry_interrupted) and
+   * always preserves this task's identity.
+   */
+  interrupted_at?: string;
 }
 
 export interface TeamState {
@@ -506,13 +555,31 @@ export interface TeamState {
   deliverable?: TeamDeliverable;
 }
 
+/**
+ * How a message's sender identity was established at the trust boundary.
+ * - "runtime": sent in-process by the coordinator/autonomy runtime, with
+ *   `from` bound to the actual executing agent (never caller-declared).
+ * - "host_asserted": an external MCP caller claimed an agent identity on a
+ *   host-driven swarm. Allowed for manual delegation, but NOT authenticated.
+ * - "user": an external MCP caller sent as the user principal.
+ */
+export type SenderProvenance = "runtime" | "host_asserted" | "user";
+
+/**
+ * External (MCP) sender policy for host-driven swarms. "host_asserted"
+ * (default) lets the host relay messages on behalf of agents (marked
+ * host_asserted); "user_only" restricts external senders to `from: "user"`.
+ * Autonomous swarms always refuse external agent impersonation regardless.
+ */
+export type ExternalMessagePolicy = "host_asserted" | "user_only";
+
 export interface SwarmMessage {
   message_id: string;
   swarm_id: string;
   from: string; // agent_id or "orchestrator" or "user"
   from_tier: Tier | "user" | "system";
   from_team?: string;
-  to: string; // agent_id, "orchestrator", "lead", or "team:<id>"
+  to: string; // agent_id, "orchestrator", "lead", "team:<id>" (lead), or "team:<id>:all" (explicit fanout)
   to_tier?: Tier | "team";
   to_team?: string;
   channel: "intra_team" | "lead_orchestrator" | "contract" | "system";
@@ -520,6 +587,15 @@ export interface SwarmMessage {
   subject?: string;
   body: string;
   timestamp: string;
+  /** Trust-boundary evidence for the sender identity (absent on legacy records). */
+  sender_provenance?: SenderProvenance;
+  /** Links the per-recipient direct records of one explicit team broadcast. */
+  broadcast_id?: string;
+  /** Team scope of an explicit broadcast fanout. */
+  broadcast_team?: string;
+  /** Set when the addressed recipient consumes the message (scoped mailbox). */
+  consumed_by?: string;
+  consumed_at?: string;
 }
 
 export interface DecisionEntry {
@@ -657,4 +733,13 @@ export interface SwarmRecord {
   created_at: string;
   updated_at: string;
   checkpoint_path?: string;
+  /** Versioned registry of accepted deliverables, keyed by task_id. */
+  artifacts?: Record<string, ArtifactRecord>;
+  /** Last persisted budget snapshot, used to restore accounting on recovery. */
+  budget_snapshot?: BudgetSnapshot;
+  /** Checkpoint schema version for validated restart recovery. */
+  schema_version?: number;
+  recovered_at?: string;
+  /** External (MCP) sender policy; undefined behaves as "host_asserted". */
+  message_policy?: ExternalMessagePolicy;
 }

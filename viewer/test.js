@@ -1,7 +1,22 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { graph } from "./graph.js";
 import { demo } from "./demo.js";
+import { derive, lifecycle, timeline } from "./observability.js";
+import { runView, evidenceLine } from "./render.js";
+import { overview } from "./overview.js";
+const here = dirname(fileURLToPath(import.meta.url));
+const fixture = (name) => JSON.parse(readFileSync(resolve(here, "fixtures", name), "utf8"));
+const esc = (s) =>
+  String(s ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+const renderHelpers = { esc, icon: () => "", icons: {} };
 test("connects every agent to its parent and shows all routed providers", () => {
   const g = graph(demo);
   assert.equal(g.nodes.length, 10);
@@ -83,4 +98,350 @@ test("running work takes precedence over a newer queued assignment", () => {
     graph(run).nodes.find((n) => n.id === "body").work,
     run.tasks.body.spec.objective,
   );
+});
+
+test("lifecycle distinguishes planned, spawned, queued, executing, blocked, review and done", () => {
+  assert.equal(lifecycle("planned").label, "Planned");
+  assert.equal(lifecycle("spawned").tone, "idle");
+  assert.equal(lifecycle("queued").tone, "wait");
+  assert.equal(lifecycle("pending_deps").label, "Waiting on deps");
+  assert.equal(lifecycle("running").label, "Executing");
+  assert.equal(lifecycle("working").tone, "active");
+  assert.equal(lifecycle("blocked").tone, "bad");
+  assert.equal(lifecycle("awaiting_review").tone, "review");
+  assert.equal(lifecycle("revision_requested").tone, "review");
+  assert.equal(lifecycle("accepted").label, "Done");
+  assert.equal(lifecycle("frozen_budget").tone, "wait");
+  assert.equal(lifecycle("rejected").tone, "bad");
+  assert.equal(lifecycle("something_new").label, "something new");
+});
+
+test("real checkpoint: only specialist tier has recorded calls, usage matches call logs", () => {
+  const run = fixture("checkpoint-run.json");
+  const obs = derive(run);
+  const specialist = obs.tiers.find((t) => t.key === "specialist");
+  assert.equal(specialist.calls, run.call_logs.length);
+  assert.ok(specialist.calls > 0);
+  for (const key of ["orchestrator", "team_lead"]) {
+    const tier = obs.tiers.find((t) => t.key === key);
+    assert.equal(tier.calls, 0, `${key} must show no recorded calls`);
+    assert.equal(tier.boundAlias, "specialist_default");
+  }
+  const tokens = run.call_logs.reduce(
+    (n, c) => n + c.usage.input_tokens + c.usage.output_tokens,
+    0,
+  );
+  assert.equal(obs.usage.total_tokens, tokens);
+  assert.equal(obs.usage.snapshotSource, "checkpoint");
+  assert.equal(obs.usage.snapshot.total_tokens, run.budget_snapshot.total_tokens);
+  assert.equal(obs.simulated, false);
+  assert.equal(obs.hasRuntimeEvidence, true);
+});
+
+test("real checkpoint: timeline covers runtime events, consumption and gate outcomes without duplicates", () => {
+  const run = fixture("checkpoint-run.json");
+  const g = graph(run);
+  const types = new Set(g.events.map((e) => e.type));
+  for (const t of [
+    "Task dispatched",
+    "Task started",
+    "State changed",
+    "Message",
+    "Message consumed",
+    "Review",
+    "Review failed",
+    "Model call",
+    "Artifact registered",
+    "Deps unblocked",
+    "Gate failed",
+    "Merge blocked",
+    "Gate",
+    "Swarm delivered",
+  ])
+    assert.ok(types.has(t), `timeline missing ${t}`);
+  // task_dispatched events replace synthetic Task entries (no double rows)
+  const dispatchedIds = new Set(
+    run.events.filter((e) => e.type === "task_dispatched").map((e) => e.payload.task_id),
+  );
+  assert.ok(dispatchedIds.size > 0);
+  assert.equal(g.events.filter((e) => e.type === "Task").length, 0);
+  // completed calls appear once (from call_logs), not again as started/succeeded events
+  const callRows = g.events.filter((e) => e.type === "Model call");
+  assert.equal(callRows.length, run.call_logs.length);
+  assert.equal(g.events.filter((e) => e.evidence?.in_flight).length, 0);
+  // delivery evidence: the lead->specialist message was consumed, the reply was not
+  const messages = g.events.filter((e) => e.type === "Message");
+  const consumed = messages.filter((e) => e.evidence.consumed_by);
+  assert.equal(consumed.length, 1);
+  assert.equal(consumed[0].evidence.delivery, "consumed");
+  assert.ok(messages.some((e) => e.evidence.delivery === "unconsumed"));
+  // the started event carries mailbox consumption evidence
+  const started = g.events.find(
+    (e) => e.type === "Task started" && e.evidence.messages_consumed > 0,
+  );
+  assert.ok(started);
+  // gate outcomes: a failed gate blocked one merge, final gates passed
+  assert.ok(g.events.some((e) => e.type === "Gate failed" && e.evidence.passed === false));
+  assert.ok(g.events.some((e) => e.type === "Merge blocked" && e.evidence.problems.length > 0));
+  const finalGates = g.events.filter((e) => e.type === "Gate");
+  assert.ok(finalGates.length > 0 && finalGates.every((e) => e.evidence.passed));
+});
+
+test("real checkpoint: reviews, escalations, artifacts and clean integrity", () => {
+  const run = fixture("checkpoint-run.json");
+  const obs = derive(run);
+  assert.ok(obs.reviews.verdicts.revise >= 3);
+  assert.ok(obs.reviews.verdicts.accept > 0);
+  assert.equal(obs.reviews.escalations, 1);
+  assert.equal(obs.artifacts.count, Object.keys(run.artifacts).length);
+  assert.equal(obs.messages.consumed, 1);
+  assert.deepEqual(obs.flags.filter((f) => f.severity === "error"), []);
+  const rejected = Object.values(run.tasks).find((t) => t.status === "rejected");
+  assert.equal(rejected.execution_attempts, 3);
+  assert.ok(Object.values(run.tasks).some((t) => t.status === "blocked"));
+});
+
+test("executing checkpoint: running task and in-flight call are shown from recorded evidence", () => {
+  const run = fixture("checkpoint-executing.json");
+  const g = graph(run);
+  const obs = derive(run);
+  assert.equal(obs.census.tasks.Executing, 1);
+  assert.ok(g.nodes.some((n) => n.state.label === "Executing"));
+  const inflight = g.events.filter((e) => e.evidence?.in_flight);
+  assert.equal(inflight.length, 1);
+  assert.equal(inflight[0].kind, "call");
+  assert.match(inflight[0].text, /no completion recorded/);
+  const started = run.events.filter((e) => e.type === "model_call_started");
+  assert.ok(started.length > run.call_logs.length);
+});
+
+test("healthy checkpoint: delivered with passing gates and no integrity flags", () => {
+  const run = fixture("checkpoint-healthy.json");
+  const obs = derive(run);
+  assert.equal(obs.gates.finalStatus, "delivered");
+  assert.ok(obs.gates.results.every((g) => g.passed));
+  assert.deepEqual(obs.flags, []);
+  assert.equal(obs.tiers.find((t) => t.key === "specialist").calls, run.call_logs.length);
+});
+
+test("autonomy checkpoint: all three tiers record real calls, usage matches call logs", () => {
+  const run = fixture("checkpoint-autonomy.json");
+  const obs = derive(run);
+  const counted = (tier) => run.call_logs.filter((c) => c.tier === tier).length;
+  // Compact fixture: 2 tasks, 12 recorded calls (3 orchestrator, 6 lead, 3 specialist).
+  assert.equal(Object.keys(run.tasks).length, 2);
+  assert.equal(run.call_logs.length, 12);
+  for (const key of ["orchestrator", "team_lead", "specialist"]) {
+    const tier = obs.tiers.find((t) => t.key === key);
+    assert.ok(counted(key) > 0, `${key} must have recorded calls`);
+    assert.equal(tier.calls, counted(key));
+    assert.equal(tier.boundAlias, "mock-fast");
+    assert.equal(tier.errors, 0);
+  }
+  assert.equal(obs.tiers.find((t) => t.key === "orchestrator").calls, 3);
+  assert.equal(obs.tiers.find((t) => t.key === "team_lead").calls, 6);
+  assert.equal(obs.tiers.find((t) => t.key === "specialist").calls, 3);
+  assert.equal(obs.tiers.find((t) => t.key === "orchestrator").agents, 1);
+  assert.equal(obs.tiers.find((t) => t.key === "team_lead").agents, 2);
+  assert.equal(obs.tiers.find((t) => t.key === "specialist").agents, 2);
+  const tokens = run.call_logs.reduce(
+    (n, c) => n + c.usage.input_tokens + c.usage.output_tokens,
+    0,
+  );
+  assert.equal(obs.usage.total_tokens, tokens);
+  assert.equal(obs.usage.snapshotSource, "checkpoint");
+  assert.equal(obs.usage.snapshot.total_tokens, run.budget_snapshot.total_tokens);
+  assert.equal(obs.simulated, false);
+  assert.equal(obs.hasRuntimeEvidence, true);
+  // Reasoning-tier receipts are attributed to the orchestrator and each lead.
+  assert.equal(obs.byAgent[run.orchestrator.agent_id].calls, counted("orchestrator"));
+  for (const team of Object.values(run.teams)) {
+    assert.equal(
+      obs.byAgent[team.lead.agent_id].calls,
+      run.call_logs.filter((c) => c.agent_id === team.lead.agent_id).length,
+    );
+    assert.ok(obs.byAgent[team.lead.agent_id].calls > 0);
+  }
+});
+
+test("autonomy checkpoint: timeline shows tier receipts, consumption and gate evidence without duplicates", () => {
+  const run = fixture("checkpoint-autonomy.json");
+  const g = graph(run);
+  const types = new Set(g.events.map((e) => e.type));
+  for (const t of [
+    "Autonomy started",
+    "Plan decision",
+    "Lead decomposed",
+    "Lead follow-up",
+    "Integration decision",
+    "Delivery refused",
+    "Task dispatched",
+    "Task started",
+    "Message",
+    "Message consumed",
+    "Review",
+    "Review failed",
+    "Model call",
+    "Artifact registered",
+    "Gate passed",
+    "Swarm delivered",
+    "Gate",
+  ])
+    assert.ok(types.has(t), `timeline missing ${t}`);
+  // One row per recorded call, with the tier receipt on each row.
+  const callRows = g.events.filter((e) => e.type === "Model call");
+  assert.equal(callRows.length, run.call_logs.length);
+  for (const tier of ["orchestrator", "team_lead", "specialist"]) {
+    assert.equal(
+      callRows.filter((e) => e.evidence.tier === tier).length,
+      run.call_logs.filter((c) => c.tier === tier).length,
+      `${tier} call rows must match recorded logs`,
+    );
+  }
+  assert.equal(g.events.filter((e) => e.evidence?.in_flight).length, 0);
+  // autonomy_task_dispatched must not double the coordinator's dispatch rows.
+  assert.equal(
+    g.events.filter((e) => e.type === "Task dispatched").length,
+    Object.keys(run.tasks).length,
+  );
+  assert.equal(g.events.filter((e) => e.type === "Task").length, 0);
+  // autonomy_lead_review must not double the recorded task reviews.
+  const recordedReviews = Object.values(run.tasks).flatMap((t) => t.reviews || []);
+  assert.equal(g.events.filter((e) => e.type === "Review").length, recordedReviews.length);
+  assert.ok(!types.has("Lead review"), "recorded reviews must not be duplicated");
+  assert.ok(g.events.some((e) => e.type === "Review" && e.evidence.verdict === "revise"));
+  // Consumption receipts at all three tiers: orchestrator, lead and specialist.
+  const consumed = g.events.filter((e) => e.type === "Message consumed");
+  assert.equal(
+    consumed.length,
+    run.events.filter((e) => e.type === "message_consumed").length,
+  );
+  const consumers = new Set(consumed.map((e) => e.evidence.agent_id));
+  assert.ok(consumers.has(run.orchestrator.agent_id));
+  assert.ok(consumers.has(Object.values(run.teams)[0].lead.agent_id));
+  assert.ok(consumers.has(Object.values(run.teams)[0].specialists[0].agent_id));
+  const messages = g.events.filter((e) => e.type === "Message");
+  assert.equal(messages.length, run.blackboard.messages.length);
+  assert.ok(messages.every((e) => e.evidence.delivery === "consumed"));
+  // The specialist mailbox receipt is on the task_started event.
+  assert.ok(
+    g.events.some((e) => e.type === "Task started" && e.evidence.messages_consumed > 0),
+  );
+  // Gate evidence: a refused round with the failed gate, then passing final gates.
+  const refused = g.events.find((e) => e.type === "Delivery refused");
+  assert.deepEqual(refused.evidence.failed_gates, ["gate_shape_lock"]);
+  assert.equal(refused.evidence.round, 1);
+  const integration = g.events.filter((e) => e.type === "Integration decision");
+  assert.equal(integration.length, 2);
+  const finalGates = g.events.filter((e) => e.type === "Gate");
+  assert.ok(finalGates.length > 0 && finalGates.every((e) => e.evidence.passed));
+  assert.ok(g.events.some((e) => e.type === "Swarm delivered"));
+});
+
+test("autonomy checkpoint: revision cycle, refused delivery and clean integrity", () => {
+  const run = fixture("checkpoint-autonomy.json");
+  const obs = derive(run);
+  assert.equal(obs.reviews.verdicts.revise, 1);
+  assert.equal(obs.reviews.verdicts.accept, 2);
+  assert.equal(obs.reviews.escalations, 0);
+  assert.equal(obs.artifacts.count, Object.keys(run.artifacts).length);
+  assert.equal(obs.artifacts.count, 2);
+  assert.equal(obs.messages.consumed, run.blackboard.messages.length);
+  assert.equal(obs.gates.finalStatus, "delivered");
+  assert.ok(obs.gates.results.every((g) => g.passed));
+  assert.equal(obs.gates.refusals.length, 1);
+  assert.deepEqual(obs.gates.refusals[0].failed_gates, ["gate_shape_lock"]);
+  assert.deepEqual(obs.gates.mergeBlocked, []);
+  assert.deepEqual(obs.flags, []);
+  assert.equal(obs.counts.openIssues, 1); // the refused-delivery warning
+  const revised = Object.values(run.tasks).find((t) =>
+    t.spec.objective.includes("[REVISION_TARGET]"),
+  );
+  assert.equal(revised.execution_attempts, 2);
+  assert.equal(revised.review_rounds, 2);
+  assert.equal(revised.reviews[0].verdict, "revise");
+  assert.equal(revised.reviews[1].verdict, "accept");
+  assert.equal(revised.envelope.deliverable.fixed, "REVISION_FIXED");
+  // The persisted autonomy state records the consumption cursors and rounds.
+  const state = run.blackboard.kv.autonomy;
+  assert.equal(state.status, "delivered");
+  assert.equal(state.integration_rounds, 2);
+  assert.equal(state.mailbox_cursors[run.orchestrator.agent_id], run.blackboard.messages.length);
+});
+
+test("legacy snapshot without events, calls or consumption fields degrades honestly", () => {
+  const run = fixture("checkpoint-legacy.json");
+  const g = graph(run);
+  assert.equal(g.nodes.length, 3);
+  assert.ok(g.nodes.filter((n) => n.tier === 1).every((n) => n.state.label === "Planned"));
+  assert.equal(g.nodes[0].state.label, "Idle");
+  const obs = derive(run);
+  assert.equal(obs.usage.recorded, false);
+  assert.equal(obs.usage.snapshot, null);
+  assert.equal(obs.messages.consumptionTracked, false);
+  assert.equal(obs.gates.finalStatus, null);
+  assert.deepEqual(obs.flags, []);
+  const msg = g.events.find((e) => e.type === "Message");
+  assert.equal(msg.evidence.delivery, "untracked");
+  assert.equal(msg.evidence.channel, null);
+  assert.ok(g.events.length >= 1);
+});
+
+test("legacy delivered snapshot surfaces the documented integrity failures", () => {
+  const run = fixture("checkpoint-legacy-integrity.json");
+  const obs = derive(run);
+  const ids = obs.flags.map((f) => f.id);
+  assert.ok(ids.includes("gate-failed-delivered"));
+  assert.ok(ids.includes("unreviewed-merged"));
+  assert.ok(ids.includes("accepted-without-deliverable"));
+  assert.ok(ids.includes("review-without-artifact"));
+  assert.equal(obs.usage.snapshotSource, "merge");
+  assert.equal(obs.usage.total_tokens, 3850);
+  const gate = graph(run).events.find((e) => e.type === "Gate" && !e.evidence.passed);
+  assert.equal(gate.evidence.gate_id, "gate_concept_lock");
+});
+
+test("hostile checkpoint text is escaped in every rendered surface", () => {
+  const run = fixture("checkpoint-xss.json");
+  const g = graph(run);
+  const obs = derive(run);
+  const surfaces = [
+    runView(obs, renderHelpers),
+    ...g.events.map((e) => evidenceLine(e, esc)),
+    overview(
+      g,
+      esc,
+      () => "",
+      () => "",
+      () => "",
+      null,
+      null,
+    ),
+    ...g.nodes.map((n) => esc(n.title) + esc(n.work) + esc(n.detail)),
+  ];
+  for (const html of surfaces) {
+    // Escaped payload text (e.g. &lt;img ... onerror=...&gt;) is inert; only
+    // raw tags or attribute breakouts would be dangerous.
+    assert.ok(!html.includes("<script"), "raw <script> in output");
+    assert.ok(!html.includes("<img"), "raw <img> in output");
+    assert.ok(!html.includes("<svg"), "raw <svg> in output");
+    assert.ok(!html.includes("</div><script>"), "closing-tag breakout in output");
+    assert.ok(!html.includes("</button><script>"), "closing-tag breakout in output");
+    assert.ok(!html.includes('" onmouseover="'), "attribute breakout in output");
+    assert.ok(!/style="[^"]*</.test(html), "markup inside style attribute");
+  }
+  const view = runView(obs, renderHelpers);
+  assert.ok(view.includes("&lt;script&gt;"), "hostile text should appear escaped");
+  assert.ok(view.includes("gate-failed-delivered") || obs.flags.length > 0);
+});
+
+test("demo runs are flagged simulated and record no tier calls", () => {
+  const obs = derive(demo, { simulated: true });
+  assert.equal(obs.simulated, true);
+  assert.equal(obs.hasRuntimeEvidence, false);
+  assert.ok(obs.tiers.every((t) => t.calls === 0));
+  assert.equal(obs.usage.recorded, false);
+  const view = runView(obs, renderHelpers);
+  assert.match(view, /Simulated demo/);
+  assert.match(view, /No recorded model calls/);
 });

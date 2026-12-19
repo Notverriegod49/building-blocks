@@ -7,6 +7,7 @@ import type {
   NormalizedError,
   NormalizedRequest,
   ProviderAdapter,
+  ToolCall,
 } from "../types.js";
 import { SwarmAdapterError } from "../types.js";
 import { redactSecrets } from "../security.js";
@@ -49,6 +50,37 @@ export function estimateRequestTokens(req: NormalizedRequest): number {
   if (req.tools) chars += JSON.stringify(req.tools).length;
   if (req.response_format?.schema) chars += JSON.stringify(req.response_format.schema).length;
   return Math.max(1, Math.ceil(chars / 4));
+}
+
+/**
+ * Local output-token estimate including tool-call overhead: tool-only
+ * responses carry their payload in tool arguments, not in text, so estimating
+ * text alone would account zero output for them.
+ */
+export function estimateOutputTokens(text: string, toolCalls: ToolCall[] = []): number {
+  let chars = text.length;
+  for (const tc of toolCalls) {
+    chars += tc.name.length + JSON.stringify(tc.input ?? {}).length;
+  }
+  return chars > 0 ? Math.max(1, Math.ceil(chars / 4)) : 0;
+}
+
+/**
+ * Explicit output cap for the wire request: the requested limit (request
+ * params > entry params > provider default), clamped to the model's
+ * max_output_tokens capability. Always returns a positive integer so adapters
+ * never leave the provider's own (unreserved) default in effect.
+ */
+export function effectiveMaxOutputTokens(
+  req: NormalizedRequest,
+  entry: ModelEntry,
+  caps: Capabilities,
+  providerDefault: number
+): number {
+  const cap = Math.max(1, Math.floor(caps.max_output_tokens));
+  const requested = req.params?.max_tokens ?? entry.params?.max_tokens ?? providerDefault;
+  if (!Number.isFinite(requested) || requested <= 0) return cap;
+  return Math.max(1, Math.min(Math.floor(requested), cap));
 }
 
 export function contentToPlainText(content: Content[]): string {
@@ -108,11 +140,14 @@ export async function httpJsonPost(
     ctx.abort.addEventListener("abort", onParentAbort, { once: true });
   }
 
+  // A non-finite or non-positive timeout (bad limits config) must not turn
+  // into setTimeout(NaN) => immediate spurious timeout; fall back to 120s.
+  const timeoutMs = Number.isFinite(ctx.timeout_ms) && ctx.timeout_ms > 0 ? ctx.timeout_ms : 120_000;
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
-    controller.abort(new Error(`Request timed out after ${ctx.timeout_ms}ms`));
-  }, Math.max(50, ctx.timeout_ms));
+    controller.abort(new Error(`Request timed out after ${timeoutMs}ms`));
+  }, Math.max(50, timeoutMs));
 
   try {
     const res = await fetch(url, {
@@ -161,7 +196,7 @@ export async function httpJsonPost(
     }
   } catch (e) {
     if (timedOut) {
-      const err = new Error(`Timed out after ${ctx.timeout_ms}ms`);
+      const err = new Error(`Timed out after ${timeoutMs}ms`);
       err.name = "TimeoutError";
       throw err;
     }
@@ -214,6 +249,18 @@ export function mapHttpError(err: unknown, secretsToRedact: string[] = []): Norm
   if (status === 400 || status === 422) {
     const code: ErrorCode = "invalid_request";
     return { code, message: msg, retryable: false, provider_status: status };
+  }
+  // Transport-level connection failures (no HTTP status) are transient provider
+  // availability problems, not unclassifiable errors.
+  if (
+    lower.includes("fetch failed") ||
+    lower.includes("econnrefused") ||
+    lower.includes("econnreset") ||
+    lower.includes("enotfound") ||
+    lower.includes("eai_again") ||
+    lower.includes("socket hang up")
+  ) {
+    return { code: "server_error", message: msg, retryable: true, provider_status: status };
   }
   return { code: "unknown", message: msg, retryable: true, provider_status: status };
 }

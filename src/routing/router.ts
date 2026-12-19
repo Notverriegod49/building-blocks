@@ -37,6 +37,11 @@ export interface ResolutionResult {
 }
 
 export class NoCapableModelError extends Error {
+  // Normalized-error shape so a fail-closed routing refusal surfaced through the
+  // coordinator is recorded as a distinct, non-retryable capability failure
+  // rather than a generic "unknown" exception.
+  public readonly code = "capability_missing" as const;
+  public readonly retryable = false;
   public readonly skipped: Array<{ alias: string; reason: string }>;
   public readonly requirements: ResolutionRequirements;
 
@@ -300,6 +305,7 @@ export class ModelRouter {
   ): ResolutionResult {
     const candidates: Array<{ alias: string; reason: string }> = [];
     const bindings = config.model_bindings;
+    let hintIsPrimary = false;
 
     if (taskModelOverride) {
       candidates.push({ alias: taskModelOverride, reason: "task override" });
@@ -327,6 +333,7 @@ export class ModelRouter {
       const hinted = findCheapestByTag(config.models, agent.model_hint, requirements.private_only);
       if (hinted) {
         candidates.push({ alias: hinted, reason: `profile model_hint (${agent.model_hint})` });
+        hintIsPrimary = true;
       }
     }
     const tierAlias =
@@ -347,77 +354,105 @@ export class ModelRouter {
       throw new NoCapableModelError(`No model binding found for tier=${agent.tier}`, [], requirements);
     }
 
-    // Build deduplicated chain: primary -> host_model_fallback (if inherit unsupported) -> fallbacks -> global_default
-    const rawChain: string[] = [primaryObj.alias];
-    const expandHostFallback = (alias: string) => {
-      const entry = config.models[alias];
-      if (
-        entry?.provider === "inherit" &&
-        !(this.inheritAdapter?.supportsSampling() ?? false) &&
-        config.host_model_fallback
-      ) {
-        rawChain.push(config.host_model_fallback);
-      }
-    };
-    expandHostFallback(primaryObj.alias);
-
-    for (const fb of config.fallbacks?.[primaryObj.alias] ?? []) {
-      rawChain.push(fb);
-      expandHostFallback(fb);
-    }
-    if (config.global_default) rawChain.push(config.global_default);
-
-    const chain = Array.from(new Set(rawChain));
     const skipped: Array<{ alias: string; reason: string }> = [];
     const effectivePrivate = Boolean(requirements.private_only || config.privacy?.default_private);
 
-    for (const alias of chain) {
-      if (excludeAliases.has(alias)) {
-        skipped.push({ alias, reason: "already attempted/excluded" });
-        continue;
-      }
-      const entry = config.models[alias];
-      if (!entry) {
-        skipped.push({ alias, reason: "not in registry" });
-        continue;
-      }
-      if (effectivePrivate && !(entry.tags ?? []).includes("private")) {
-        skipped.push({ alias, reason: 'task is private; model lacks "private" tag' });
-        continue;
-      }
-      if (entry.provider === "inherit" && !(this.inheritAdapter?.supportsSampling() ?? false)) {
-        skipped.push({ alias, reason: "host client lacks MCP sampling" });
-        continue;
-      }
-      const adapter = this.adapters.get(entry.provider);
-      if (!adapter) {
-        skipped.push({ alias, reason: `no adapter for provider "${entry.provider}"` });
-        continue;
-      }
-      const caps = adapter.capabilities(entry);
-      const neededTokens = (requirements.estimated_tokens ?? 0) + (requirements.max_output_tokens ?? 0);
-      if (neededTokens > 0 && neededTokens > caps.context_window) {
-        skipped.push({
-          alias,
-          reason: `context_exceeded (${neededTokens} > ${caps.context_window})`,
-        });
-        continue;
-      }
-      if (requirements.needs_vision && !caps.vision) {
-        skipped.push({ alias, reason: "missing vision capability" });
-        continue;
-      }
-      if (requirements.max_cost_tier !== undefined && (entry.cost_tier ?? 1) > requirements.max_cost_tier) {
-        skipped.push({ alias, reason: `cost_tier ${entry.cost_tier ?? 1} exceeds max ${requirements.max_cost_tier}` });
-        continue;
-      }
-      return {
-        primary: primaryObj.alias,
-        selected: alias,
-        chain,
-        skipped,
-        reason: alias === primaryObj.alias ? primaryObj.reason : `fallback from ${primaryObj.alias} (${primaryObj.reason})`,
+    // Evaluate one primary candidate through its full fallback chain, returning
+    // the first capable model or null when the chain is exhausted. Every alias
+    // still passes the same fail-closed registry/privacy/sampling/capability/
+    // cost checks; skips are accumulated for auditing and error reporting.
+    const attempt = (primary: { alias: string; reason: string }): ResolutionResult | null => {
+      // Build deduplicated chain: primary -> host_model_fallback (if inherit unsupported) -> fallbacks -> global_default
+      const rawChain: string[] = [primary.alias];
+      const expandHostFallback = (alias: string) => {
+        const entry = config.models[alias];
+        if (
+          entry?.provider === "inherit" &&
+          !(this.inheritAdapter?.supportsSampling() ?? false) &&
+          config.host_model_fallback
+        ) {
+          rawChain.push(config.host_model_fallback);
+        }
       };
+      expandHostFallback(primary.alias);
+
+      for (const fb of config.fallbacks?.[primary.alias] ?? []) {
+        rawChain.push(fb);
+        expandHostFallback(fb);
+      }
+      if (config.global_default) rawChain.push(config.global_default);
+
+      const chain = Array.from(new Set(rawChain));
+
+      for (const alias of chain) {
+        if (excludeAliases.has(alias)) {
+          skipped.push({ alias, reason: "already attempted/excluded" });
+          continue;
+        }
+        const entry = config.models[alias];
+        if (!entry) {
+          skipped.push({ alias, reason: "not in registry" });
+          continue;
+        }
+        if (effectivePrivate && !(entry.tags ?? []).includes("private")) {
+          skipped.push({ alias, reason: 'task is private; model lacks "private" tag' });
+          continue;
+        }
+        if (entry.provider === "inherit" && !(this.inheritAdapter?.supportsSampling() ?? false)) {
+          skipped.push({ alias, reason: "host client lacks MCP sampling" });
+          continue;
+        }
+        const adapter = this.adapters.get(entry.provider);
+        if (!adapter) {
+          skipped.push({ alias, reason: `no adapter for provider "${entry.provider}"` });
+          continue;
+        }
+        const caps = adapter.capabilities(entry);
+        const neededTokens = (requirements.estimated_tokens ?? 0) + (requirements.max_output_tokens ?? 0);
+        if (neededTokens > 0 && neededTokens > caps.context_window) {
+          skipped.push({
+            alias,
+            reason: `context_exceeded (${neededTokens} > ${caps.context_window})`,
+          });
+          continue;
+        }
+        if (requirements.needs_vision && !caps.vision) {
+          skipped.push({ alias, reason: "missing vision capability" });
+          continue;
+        }
+        if (requirements.needs_tools && !caps.tool_calling) {
+          skipped.push({ alias, reason: "missing tool_calling capability" });
+          continue;
+        }
+        if (requirements.max_cost_tier !== undefined && (entry.cost_tier ?? 1) > requirements.max_cost_tier) {
+          skipped.push({ alias, reason: `cost_tier ${entry.cost_tier ?? 1} exceeds max ${requirements.max_cost_tier}` });
+          continue;
+        }
+        return {
+          primary: primary.alias,
+          selected: alias,
+          chain,
+          skipped,
+          reason: alias === primary.alias ? primary.reason : `fallback from ${primary.alias} (${primary.reason})`,
+        };
+      }
+      return null;
+    };
+
+    const first = attempt(primaryObj);
+    if (first) return first;
+
+    // A profile model_hint is a soft preference, not a binding: when the hinted
+    // model and its fallback chain cannot run (e.g. it matched the unavailable
+    // host), fall through to the next candidate (tier default / global default)
+    // so a capable bound model still executes and preview agrees with execution.
+    // Explicit bindings (task override, role, team, assisted assignment) remain
+    // fail-closed and never fall through to lower-precedence candidates.
+    if (hintIsPrimary) {
+      for (let i = 1; i < candidates.length; i++) {
+        const next = attempt(candidates[i]);
+        if (next) return next;
+      }
     }
 
     throw new NoCapableModelError(
@@ -431,7 +466,9 @@ export class ModelRouter {
    * Validates assisted-mode model selections in a SwarmPlan (MODEL_ROUTING.md §4.2):
    * 1. Rejects any alias not in the approved pool.
    * 2. Rejects assignments exceeding projected cost_ceiling (accounting for max_review_rounds).
-   * 3. Checks basic privacy/capability requirements.
+   * Privacy/capability eligibility is not checked here; it is enforced fail-closed
+   * by resolve() at preview/execution time so an ineligible assignment can never
+   * silently fall through to a lower-precedence model.
    */
   validateAssistedPlan(config: SwarmConfig, plan: SwarmPlan): { errors: string[]; projected_cost: number } {
     const errors: string[] = [];

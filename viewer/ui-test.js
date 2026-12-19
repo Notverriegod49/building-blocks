@@ -1,8 +1,11 @@
 import { chromium } from "playwright-core";
-import { pathToFileURL } from "node:url";
+import { pathToFileURL, fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { demo } from "./demo.js";
+const here = dirname(fileURLToPath(import.meta.url));
+const fixture = (name) => JSON.parse(readFileSync(resolve(here, "fixtures", name), "utf8"));
 const browser = await chromium.launch({
   channel: process.env.BROWSER_CHANNEL || "msedge",
 });
@@ -20,6 +23,13 @@ try {
   await page.goto(pathToFileURL("index.html").href);
   assert.equal(await page.locator(".node").count(), 51);
   assert.equal(await page.locator(".assignment").count(), 40);
+  // XL demo Run view is explicitly simulated and records no tier calls.
+  await page.click("#obs");
+  await page.locator("#runview .banner").waitFor();
+  const xlRunText = await page.locator("#runview").textContent();
+  assert.match(xlRunText, /Simulated demo/);
+  assert.match(xlRunText, /No recorded model calls/);
+  await page.click("#work");
   const before = await page.locator(".counts").textContent();
   await page.waitForFunction(
     (text) => document.querySelector(".counts").textContent !== text,
@@ -68,6 +78,187 @@ try {
     null,
     { timeout: 5000 },
   );
+
+  // Real coordinator checkpoint: tier evidence, budget, gates, delivery.
+  const openFixture = async (data) => {
+    await page.evaluate((r) => (window.source = JSON.stringify(r)), data);
+    await page.click("#open");
+    await page.waitForFunction(
+      () => document.querySelector("#state").textContent === "Following",
+    );
+  };
+  const real = fixture("checkpoint-run.json");
+  await openFixture(real);
+  await page.waitForFunction(
+    (id) => document.querySelector("#run span").textContent === id,
+    real.swarm_id,
+  );
+  await page.click("#obs");
+  await page.locator("#runview .tierrow").first().waitFor();
+  const runText = await page.locator("#runview").textContent();
+  assert.match(runText, /No recorded model calls/);
+  assert.match(runText, /Recorded budget snapshot/);
+  assert.match(runText, /Merge blocked/);
+  assert.match(runText, /Consumed by recipient/);
+  assert.match(
+    await page.locator(".tierrow", { hasText: "Specialists" }).textContent(),
+    /\d+ calls/,
+  );
+  assert.ok((await page.locator(".gaterow .badge.done").count()) > 0);
+  assert.ok((await page.locator(".problems li").count()) > 0);
+  // Timeline filters and delivery evidence badges.
+  await page.click('#filters button[data-kind="call"]');
+  await page.locator(".event").first().waitFor();
+  assert.equal(
+    await page.locator(".event .time span").first().textContent(),
+    "Model call",
+  );
+  await page.click('#filters button[data-kind="message"]');
+  await page.locator(".badge", { hasText: "consumed by" }).first().waitFor();
+  await page.locator(".badge", { hasText: "not consumed" }).first().waitFor();
+  await page.click('#filters button[data-kind="gate"]');
+  await page.locator(".event").first().waitFor();
+  await page.click('#filters button[data-kind="all"]');
+
+  // Autonomous-run checkpoint: real three-tier calls, receipts and gate evidence.
+  const autonomy = fixture("checkpoint-autonomy.json");
+  const tierCount = (tier) =>
+    autonomy.call_logs.filter((c) => c.tier === tier).length;
+  await openFixture(autonomy);
+  await page.waitForFunction(
+    (id) => document.querySelector("#run span").textContent === id,
+    autonomy.swarm_id,
+  );
+  await page.click("#obs");
+  await page.locator("#runview .tierrow").first().waitFor();
+  for (const [label, tier] of [
+    ["Orchestrator", "orchestrator"],
+    ["Team leads", "team_lead"],
+    ["Specialists", "specialist"],
+  ]) {
+    const rowText = await page
+      .locator(".tierrow", { hasText: label })
+      .textContent();
+    assert.ok(
+      rowText.includes(`${tierCount(tier)} call`),
+      `${label} row must render ${tierCount(tier)} recorded calls, got: ${rowText}`,
+    );
+    assert.ok(!rowText.includes("No recorded model calls"));
+  }
+  const autonomyRunText = await page.locator("#runview").textContent();
+  assert.ok(!autonomyRunText.includes("No recorded model calls"));
+  assert.match(autonomyRunText, /Recorded budget snapshot/);
+  assert.match(autonomyRunText, /Delivery refused before merge/);
+  assert.match(autonomyRunText, /gate gate_shape_lock failed/);
+  assert.equal(
+    await page.locator(".gaterow .badge.done").count(),
+    autonomy.final.gate_results.length,
+  );
+  const consumedCount = await page.evaluate(() => {
+    const span = [...document.querySelectorAll("#runview .kvgrid span")].find(
+      (s) => s.textContent === "Consumed by recipient",
+    );
+    return span?.nextElementSibling?.textContent;
+  });
+  assert.equal(
+    consumedCount,
+    String(autonomy.blackboard.messages.filter((m) => m.consumed_by).length),
+  );
+  assert.match(
+    await page.locator("#stats").textContent(),
+    new RegExp(`${autonomy.call_logs.length} recorded calls`),
+  );
+  // Timeline: tier receipts on call rows, review verdicts, refused gate round.
+  await page.click('#filters button[data-kind="call"]');
+  await page.locator(".event").first().waitFor();
+  assert.equal(
+    await page.locator(".event .time span").first().textContent(),
+    "Model call",
+  );
+  await page.locator(".badge", { hasText: "orchestrator" }).first().waitFor();
+  await page.locator(".badge", { hasText: "team lead" }).first().waitFor();
+  await page.click('#filters button[data-kind="review"]');
+  await page.locator(".badge", { hasText: "revise" }).first().waitFor();
+  await page.locator(".badge", { hasText: "accept" }).first().waitFor();
+  await page.click('#filters button[data-kind="gate"]');
+  await page
+    .locator(".event .time span", { hasText: "Delivery refused" })
+    .first()
+    .waitFor();
+  await page
+    .locator(".badge", { hasText: "failed gates: gate_shape_lock" })
+    .first()
+    .waitFor();
+  await page
+    .locator(".event .time span", { hasText: "Integration decision" })
+    .first()
+    .waitFor();
+  await page.click('#filters button[data-kind="message"]');
+  await page
+    .locator(".badge", { hasText: `consumed by ${autonomy.orchestrator.agent_id}` })
+    .first()
+    .waitFor();
+  await page.click('#filters button[data-kind="all"]');
+  // Graph node receipts: orchestrator and lead show their recorded call counts.
+  await page.click("#map");
+  await page.locator(".node").first().click();
+  assert.match(
+    await page.locator("#detail").textContent(),
+    new RegExp(`${tierCount("orchestrator")} recorded model calls`),
+  );
+  const firstLead = Object.values(autonomy.teams)[0].lead;
+  const leadCalls = autonomy.call_logs.filter(
+    (c) => c.agent_id === firstLead.agent_id,
+  ).length;
+  await page.locator(".node").nth(1).click();
+  assert.match(
+    await page.locator("#detail").textContent(),
+    new RegExp(`${leadCalls} recorded model calls`),
+  );
+
+  // Executing checkpoint: running state and in-flight call from real evidence.
+  await openFixture(fixture("checkpoint-executing.json"));
+  await page.click("#map");
+  await page.locator("#cards .status.active", { hasText: "Executing" }).first().waitFor();
+  await page.click('#filters button[data-kind="call"]');
+  await page.locator(".badge", { hasText: "in flight" }).first().waitFor();
+  await page.click('#filters button[data-kind="all"]');
+
+  // Legacy snapshot: honest degradation, no invented telemetry.
+  await openFixture(fixture("checkpoint-legacy.json"));
+  await page.click("#obs");
+  assert.match(await page.locator("#runview").textContent(), /No usage recorded/);
+  await page.click('#filters button[data-kind="message"]');
+  await page.locator(".badge", { hasText: "delivery not recorded" }).first().waitFor();
+  await page.click('#filters button[data-kind="all"]');
+
+  // Legacy delivered snapshot: integrity flags surface the old failures.
+  await openFixture(fixture("checkpoint-legacy-integrity.json"));
+  await page.click("#obs");
+  await page.locator(".flagrow").first().waitFor();
+  assert.match(
+    await page.locator("#runview").textContent(),
+    /delivered even though/,
+  );
+
+  // Hostile checkpoint: text renders escaped, nothing executes.
+  await openFixture(fixture("checkpoint-xss.json"));
+  await page.click("#map");
+  await page.locator(".node").first().click();
+  await page.locator(".event").first().click();
+  await page.click("#obs");
+  await page.locator("#runview .runcard").first().waitFor();
+  assert.ok(
+    (await page.locator("#runview").textContent()).includes("<script>"),
+    "hostile text should be visible as literal text",
+  );
+  assert.equal(await page.evaluate(() => window.__xss), undefined);
+  assert.equal(await page.locator("img").count(), 0);
+  // The bundle script removes itself via body.innerHTML; any injected
+  // <script> element would raise this count above zero.
+  assert.equal(await page.locator("script").count(), 0);
+
+  await page.click("#map");
   await page.setViewportSize({ width: 390, height: 844 });
   await page.click("#reset");
   await page.click("#panel");

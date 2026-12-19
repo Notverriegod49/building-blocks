@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import AjvModule from "ajv";
 import type {
+  BudgetConfig,
   BudgetSnapshot,
   CallContext,
   CallLogEntry,
@@ -21,7 +22,7 @@ import type {
 } from "../types.js";
 import { SwarmAdapterError } from "../types.js";
 import type { AdapterRegistry } from "../adapters/base.js";
-import { estimateRequestTokens, stripCodeFencesAndExtractJson } from "../adapters/base.js";
+import { estimateOutputTokens, estimateRequestTokens, stripCodeFencesAndExtractJson } from "../adapters/base.js";
 import { applyPromptAdapter } from "../prompts/assembler.js";
 import { DEFAULT_LIMITS, ModelRouter, NoCapableModelError, type AgentTarget, type ResolutionRequirements } from "./router.js";
 
@@ -46,46 +47,89 @@ export const DEFAULT_RETRY_POLICY: RetryPolicy = {
   switch_on: ["auth_error", "model_not_found", "context_exceeded", "capability_missing"],
 };
 
+function abortedError(message = "Call aborted."): SwarmAdapterError {
+  return new SwarmAdapterError({ code: "timeout", message, retryable: false });
+}
+
+interface SemaphoreWaiter {
+  resolve: () => void;
+  reject: (err: Error) => void;
+  cleanup: () => void;
+}
+
+/**
+ * Counting semaphore with direct slot handoff: release() transfers the slot to
+ * the next waiter synchronously, so a concurrent acquire() can never steal a
+ * slot that was already promised (the old decrement-then-wake pattern allowed
+ * active > max under burst). Waiters can be cancelled via AbortSignal.
+ */
 class Semaphore {
   private active = 0;
-  private queue: Array<() => void> = [];
+  private queue: SemaphoreWaiter[] = [];
 
   constructor(private readonly max: number) {}
 
-  async acquire(): Promise<void> {
+  acquire(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) {
+      return Promise.reject(abortedError("Aborted before acquiring a concurrency slot."));
+    }
     if (this.active < this.max) {
       this.active += 1;
-      return;
+      return Promise.resolve();
     }
-    await new Promise<void>((resolve) => this.queue.push(resolve));
-    this.active += 1;
+    return new Promise<void>((resolve, reject) => {
+      const waiter: SemaphoreWaiter = { resolve, reject, cleanup: () => {} };
+      if (signal) {
+        const onAbort = () => {
+          const idx = this.queue.indexOf(waiter);
+          if (idx >= 0) this.queue.splice(idx, 1);
+          reject(abortedError("Aborted while waiting for a concurrency slot."));
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        waiter.cleanup = () => signal.removeEventListener("abort", onAbort);
+      }
+      this.queue.push(waiter);
+    });
   }
 
   release(): void {
-    this.active = Math.max(0, this.active - 1);
     const next = this.queue.shift();
-    if (next) next();
+    if (next) {
+      // Slot transfers directly to the waiter; active stays unchanged.
+      next.cleanup();
+      next.resolve();
+    } else {
+      this.active = Math.max(0, this.active - 1);
+    }
   }
 }
 
 export class ConcurrencyScheduler {
   private locks = new Map<string, Semaphore>();
 
-  async runWithLocks<T>(keysAndCaps: Array<{ key: string; max?: number }>, fn: () => Promise<T>): Promise<T> {
+  async runWithLocks<T>(
+    keysAndCaps: Array<{ key: string; max?: number }>,
+    fn: () => Promise<T>,
+    opts?: { abort?: AbortSignal }
+  ): Promise<T> {
     const acquired: Semaphore[] = [];
-    // Sort keys to prevent deadlock
+    // Sort keys to prevent deadlock; dedupe repeated keys.
     const sorted = [...keysAndCaps]
       .filter((k) => typeof k.max === "number" && k.max > 0)
       .sort((a, b) => a.key.localeCompare(b.key));
+    const seen = new Set<string>();
 
     try {
       for (const item of sorted) {
+        if (seen.has(item.key)) continue;
+        seen.add(item.key);
         let sem = this.locks.get(item.key);
         if (!sem) {
+          // First use fixes the capacity for this key's lifetime.
           sem = new Semaphore(item.max!);
           this.locks.set(item.key, sem);
         }
-        await sem.acquire();
+        await sem.acquire(opts?.abort);
         acquired.push(sem);
       }
       return await fn();
@@ -97,20 +141,134 @@ export class ConcurrencyScheduler {
   }
 }
 
+export interface BudgetReservation {
+  id: string;
+  alias: string;
+  tier: Tier;
+  team_id?: string;
+  tokens: number;
+  cost: number;
+}
+
+interface BudgetWaiter {
+  notify: () => void;
+}
+
+const DEFAULT_BUDGET_WAIT_MS = 30_000;
+
+export interface BudgetTrackerOptions {
+  /**
+   * Opt-in conservative admission. Reservations never shrink: every call
+   * reserves its full worst case (prompt estimate + worst_case_output_tokens)
+   * and is rejected unless that worst case fits entirely in the remaining
+   * headroom. The reservation-derived wire cap then clamps output to the
+   * configured worst case, so providers whose actual usage stays within it
+   * can never push settled totals past the configured limits — even when
+   * they ignore the wire cap. Default (false) keeps shrink-to-headroom
+   * admission with bounded, non-stacking overshoot exposure.
+   */
+  conservative?: boolean;
+  /**
+   * Explicit per-call worst-case output tokens. Required when conservative
+   * is true; must be a finite number >= 1 (fractional values are rounded up).
+   * The operator declares this bound: usage beyond it is still recorded
+   * truthfully and stops further spend, but cannot be prevented a priori.
+   */
+  worst_case_output_tokens?: number;
+}
+
+/**
+ * Validate config-level budget options and map them to BudgetTrackerOptions.
+ * Callers run this BEFORE any provider contact (validation pings included) so
+ * an invalid conservative configuration is rejected up front:
+ * - conservative must be a boolean when present;
+ * - worst_case_output_tokens must be a finite number >= 1 when present;
+ * - conservative: true requires worst_case_output_tokens;
+ * - worst_case_output_tokens is only valid with conservative: true (a declared
+ *   worst case the runtime would silently ignore is a misconfiguration).
+ * Absent fields map to the default (shrink-to-headroom) tracker options.
+ */
+export function budgetTrackerOptionsFromConfig(budgets?: Partial<BudgetConfig>): BudgetTrackerOptions {
+  const conservative = budgets?.conservative;
+  const worst = budgets?.worst_case_output_tokens;
+  if (conservative !== undefined && typeof conservative !== "boolean") {
+    throw new Error("budgets.conservative must be a boolean.");
+  }
+  if (worst !== undefined && (typeof worst !== "number" || !Number.isFinite(worst) || worst < 1)) {
+    throw new Error("budgets.worst_case_output_tokens must be a finite number >= 1.");
+  }
+  if (conservative === true && worst === undefined) {
+    throw new Error("budgets.conservative: true requires budgets.worst_case_output_tokens (a finite number >= 1).");
+  }
+  if (worst !== undefined && conservative !== true) {
+    throw new Error(
+      "budgets.worst_case_output_tokens is only valid with budgets.conservative: true; set conservative or remove the field."
+    );
+  }
+  return conservative === true ? { conservative: true, worst_case_output_tokens: worst } : {};
+}
+
+/**
+ * Race-free budget admission and truthful settlement for tokens AND cost.
+ *
+ * Guarantee boundary — default mode: committed + reserved never exceeds the
+ * configured limits at admission time (synchronous check-and-mutate). A
+ * shrunk reservation consumes ALL remaining headroom on its axis, so no
+ * second call can be admitted while it is in flight: overshoot exposure
+ * cannot stack across parallel calls. Providers honoring the
+ * reservation-derived wire cap never overshoot; a provider that ignores the
+ * cap may settle up to its full estimate, which is recorded truthfully
+ * (never truncated), surfaced via budget_overspend/getOverspend, quantified
+ * while in flight via getExposure, and blocks every further admission,
+ * retry, fallback, tool iteration and repair once settled.
+ *
+ * Guarantee boundary — conservative mode (opt-in): reservations cover the
+ * configured per-call worst case and never shrink, so settled totals stay
+ * within the limits for any provider whose actual usage stays within that
+ * worst case. Neither mode assumes control over provider billing: usage
+ * beyond the reserved worst case is always recorded as-is and stops further
+ * spend; it is never hidden or clamped.
+ */
 export class BudgetTracker {
   private byAlias: Record<string, UsageBucket> = {};
   private byTeam: Record<string, UsageBucket> = {};
   private byTier: Record<string, UsageBucket> = {};
   private totalTokens = 0;
   private totalCost = 0;
+  private reservedTokens = 0;
+  private reservedCost = 0;
+  private reservations = new Map<string, BudgetReservation>();
+  private exposureByReservation = new Map<string, { tokens: number; cost: number }>();
+  private budgetWaiters: BudgetWaiter[] = [];
+  private overspendTokens = 0;
+  private overspendCost = 0;
+  private overspendCalls = 0;
   public warning80Triggered = false;
   public freeze95Triggered = false;
+
+  constructor(private readonly options: BudgetTrackerOptions = {}) {
+    if (options.conservative) {
+      const worst = options.worst_case_output_tokens;
+      if (typeof worst !== "number" || !Number.isFinite(worst) || worst < 1) {
+        throw new Error(
+          "BudgetTracker: conservative mode requires worst_case_output_tokens to be a finite number >= 1."
+        );
+      }
+    }
+  }
 
   private ensure(map: Record<string, UsageBucket>, key: string): UsageBucket {
     if (!map[key]) {
       map[key] = { input_tokens: 0, output_tokens: 0, total_tokens: 0, cost_units: 0, calls: 0, errors: 0, fallbacks: 0 };
     }
     return map[key];
+  }
+
+  private limits(config: SwarmConfig): { tokenLimit: number; costLimit: number } {
+    return {
+      tokenLimit: config.budgets?.token_budget_total ?? config.limits?.token_budget_total ?? DEFAULT_LIMITS.token_budget_total,
+      costLimit: config.budgets?.cost_ceiling ?? 0,
+    };
   }
 
   computeCost(config: SwarmConfig, alias: string, usage: Usage): number {
@@ -120,6 +278,381 @@ export class BudgetTracker {
     }
     const tier = config.models[alias]?.cost_tier ?? 1;
     return ((usage.input_tokens + usage.output_tokens) / 1000) * tier * 0.2;
+  }
+
+  /**
+   * Atomically reserve estimated tokens and cost for one model call BEFORE it
+   * is admitted. Synchronous (no await between check and mutation), so parallel
+   * callers can never oversubscribe the budget: committed + reserved is always
+   * <= the configured limits at admission time. Reservations shrink to the
+   * remaining headroom when the worst-case estimate does not fit, but a call is
+   * rejected outright when even its prompt estimate cannot be afforded.
+   * A shrunk reservation may still settle up to its full estimate, so its
+   * overshoot exposure (desired - reserved) is counted against later admissions
+   * until it settles or releases; parallel under-reserved calls cannot stack
+   * (a shrunk reservation holds all remaining headroom, blocking further
+   * admissions until it settles or releases).
+   * In conservative mode (constructor opt-in) the output estimate is the
+   * configured per-call worst case and shrinking is refused outright: a call
+   * is admitted only if its full worst case fits the remaining headroom.
+   * Throws SwarmAdapterError(budget_exceeded) on rejection.
+   */
+  tryReserve(
+    config: SwarmConfig,
+    alias: string,
+    tier: Tier,
+    teamId: string | undefined,
+    estimate: { input_tokens: number; output_tokens: number },
+    opts?: { optional?: boolean }
+  ): BudgetReservation {
+    const { tokenLimit, costLimit } = this.limits(config);
+    const heldTokens = this.totalTokens + this.reservedTokens;
+    const heldCost = this.totalCost + this.reservedCost;
+
+    if (opts?.optional) {
+      const tokenPct = tokenLimit > 0 ? (heldTokens / tokenLimit) * 100 : 0;
+      const costPct = costLimit > 0 ? (heldCost / costLimit) * 100 : 0;
+      if (Math.max(tokenPct, costPct) >= 95) {
+        throw new SwarmAdapterError({
+          code: "budget_exceeded",
+          message: "Budget is at >=95%; optional work is frozen.",
+          retryable: false,
+        });
+      }
+    }
+
+    const availTokens = tokenLimit > 0 ? tokenLimit - heldTokens : Number.POSITIVE_INFINITY;
+    const availCost = costLimit > 0 ? costLimit - heldCost : Number.POSITIVE_INFINITY;
+
+    if (availTokens <= 0 || availCost <= 0) {
+      throw new SwarmAdapterError({
+        code: "budget_exceeded",
+        message: `Swarm budget exhausted (tokens ${heldTokens}/${tokenLimit}, cost ${Number(heldCost.toFixed(4))}/${costLimit}).`,
+        retryable: false,
+      });
+    }
+
+    const estIn = Math.max(0, Math.ceil(estimate.input_tokens));
+    // Conservative mode reserves the operator-configured per-call worst case
+    // instead of the request's output estimate; the reservation-derived wire
+    // cap then clamps the provider to that worst case.
+    const estOut = this.options.conservative
+      ? Math.ceil(this.options.worst_case_output_tokens!)
+      : Math.max(0, Math.ceil(estimate.output_tokens));
+    const minCost = this.computeCost(config, alias, { input_tokens: estIn, output_tokens: 0 });
+    if (availTokens < estIn || availCost < minCost) {
+      throw new SwarmAdapterError({
+        code: "budget_exceeded",
+        message: `Insufficient remaining budget for prompt (needs ${estIn} tokens / ${Number(minCost.toFixed(4))} cost units; available ${Math.floor(availTokens)} tokens / ${Number(availCost.toFixed(4))} cost units).`,
+        retryable: false,
+      });
+    }
+
+    const desiredTokens = estIn + estOut;
+    const desiredCost = this.computeCost(config, alias, { input_tokens: estIn, output_tokens: estOut });
+    if (this.options.conservative && (desiredTokens > availTokens || desiredCost > availCost)) {
+      throw new SwarmAdapterError({
+        code: "budget_exceeded",
+        message: `Conservative admission never shrinks: per-call worst case needs ${desiredTokens} tokens / ${Number(desiredCost.toFixed(4))} cost units; available ${Math.floor(availTokens)} tokens / ${Number(availCost.toFixed(4))} cost units.`,
+        retryable: false,
+      });
+    }
+    const exposure = this.outstandingExposure();
+    if (
+      (tokenLimit > 0 && heldTokens + exposure.tokens + estIn > tokenLimit) ||
+      (costLimit > 0 && heldCost + exposure.cost + minCost > costLimit)
+    ) {
+      throw new SwarmAdapterError({
+        code: "budget_exceeded",
+        message: `Budget headroom is exposed to in-flight calls that may settle up to their estimates (exposure ${exposure.tokens} tokens / ${Number(exposure.cost.toFixed(4))} cost units; available ${Math.floor(availTokens)} tokens / ${Number(availCost.toFixed(4))} cost units).`,
+        retryable: false,
+      });
+    }
+    const reservation: BudgetReservation = {
+      id: `rsv_${crypto.randomUUID().slice(0, 8)}`,
+      alias,
+      tier,
+      team_id: teamId,
+      tokens: Math.min(desiredTokens, availTokens),
+      cost: Math.min(desiredCost, availCost),
+    };
+    this.reservations.set(reservation.id, reservation);
+    this.exposureByReservation.set(reservation.id, {
+      tokens: desiredTokens - reservation.tokens,
+      cost: desiredCost - reservation.cost,
+    });
+    this.reservedTokens += reservation.tokens;
+    this.reservedCost += reservation.cost;
+    return reservation;
+  }
+
+  /** Total amount in-flight calls could still overshoot their reservations by. */
+  private outstandingExposure(): { tokens: number; cost: number } {
+    let tokens = 0;
+    let cost = 0;
+    for (const e of this.exposureByReservation.values()) {
+      tokens += e.tokens;
+      cost += e.cost;
+    }
+    return { tokens, cost };
+  }
+
+  /**
+   * Admission with bounded waiting on transient contention. When committed +
+   * reserved cannot afford the call but in-flight reservations could still
+   * settle below their worst-case estimates and free headroom, wait for a
+   * settlement/release and re-check instead of fail-fasting. The synchronous
+   * tryReserve check remains the single race-free admission gate, so
+   * committed + reserved never exceeds the limits at admission time.
+   *
+   * Guarantees: waiters re-check in FIFO enqueue order (fairness); waiting is
+   * bounded by wait_ms and cancellable via abort (bounded cancellation); a
+   * waiter holds no reservation of its own, and every outstanding reservation
+   * belongs to an actively executing call that will settle or release it, so
+   * waiting can never deadlock the calls it waits on. Optional work and calls
+   * that committed usage alone already rules out still fail fast.
+   */
+  async reserve(
+    config: SwarmConfig,
+    alias: string,
+    tier: Tier,
+    teamId: string | undefined,
+    estimate: { input_tokens: number; output_tokens: number },
+    opts?: { optional?: boolean; abort?: AbortSignal; wait_ms?: number }
+  ): Promise<BudgetReservation> {
+    const abort = opts?.abort;
+    const deadline = Date.now() + Math.max(0, opts?.wait_ms ?? DEFAULT_BUDGET_WAIT_MS);
+    const estIn = Math.max(0, Math.ceil(estimate.input_tokens));
+    const minCost = this.computeCost(config, alias, { input_tokens: estIn, output_tokens: 0 });
+    let lastError: SwarmAdapterError | null = null;
+    let boosted = false;
+    let woken = false;
+
+    for (;;) {
+      if (abort?.aborted) throw abortedError("Aborted while waiting for budget headroom.");
+
+      const queueAhead = this.budgetWaiters.length > 0;
+      const attempted = woken || !queueAhead;
+      if (attempted) {
+        woken = false;
+        try {
+          const reservation = this.tryReserve(config, alias, tier, teamId, estimate, { optional: opts?.optional });
+          if (this.affordableOutput(config, reservation, estIn) >= 1) return reservation;
+          this.release(reservation);
+          lastError = new SwarmAdapterError({
+            code: "budget_exceeded",
+            message: "Remaining budget covers the prompt but cannot afford any output tokens.",
+            retryable: false,
+          });
+        } catch (e) {
+          if (!(e instanceof SwarmAdapterError) || e.code !== "budget_exceeded") throw e;
+          lastError = e;
+        }
+        if (opts?.optional || !this.couldSettlementHelp(config, estIn, minCost)) throw lastError;
+      }
+
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        throw lastError ?? new SwarmAdapterError({
+          code: "budget_exceeded",
+          message: "Timed out waiting for budget headroom from pending settlements.",
+          retryable: false,
+        });
+      }
+      const wait = this.waitForBudgetChange(abort, remaining);
+      if (!attempted && !boosted) {
+        // Arrived behind queued waiters without a fresh check: guarantee one
+        // recheck so headroom that is already free (but too small for the
+        // queued estimates) is not missed while no further settlement comes.
+        boosted = true;
+        queueMicrotask(() => wait.notify());
+      }
+      await wait.promise;
+      woken = true;
+    }
+  }
+
+  /**
+   * Whether waiting could still make the call affordable: some reservation is
+   * in flight (its holder will settle or release it) and committed usage alone
+   * still leaves room for the prompt plus at least a sliver of output.
+   * Committed usage only grows, so once it rules the call out, no settlement
+   * can help and admission must fail fast instead of waiting.
+   */
+  private couldSettlementHelp(config: SwarmConfig, estIn: number, minCost: number): boolean {
+    if (this.reservations.size === 0) return false;
+    const { tokenLimit, costLimit } = this.limits(config);
+    if (tokenLimit > 0 && this.totalTokens + estIn >= tokenLimit) return false;
+    if (costLimit > 0 && this.totalCost + minCost >= costLimit) return false;
+    return true;
+  }
+
+  /** Wake queued admission waiters in FIFO order so they re-check in arrival order. */
+  private notifyBudgetChange(): void {
+    const waiters = this.budgetWaiters;
+    this.budgetWaiters = [];
+    for (const waiter of waiters) waiter.notify();
+  }
+
+  private waitForBudgetChange(
+    signal: AbortSignal | undefined,
+    ms: number
+  ): { promise: Promise<void>; notify: () => void } {
+    let resolveFn!: () => void;
+    let rejectFn!: (err: Error) => void;
+    const promise = new Promise<void>((resolve, reject) => {
+      resolveFn = resolve;
+      rejectFn = reject;
+    });
+    let done = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cleanup = () => {
+      const idx = this.budgetWaiters.indexOf(waiter);
+      if (idx >= 0) this.budgetWaiters.splice(idx, 1);
+      if (timer !== undefined) clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const finish = () => {
+      if (done) return;
+      done = true;
+      cleanup();
+      resolveFn();
+    };
+    const onAbort = () => {
+      if (done) return;
+      done = true;
+      cleanup();
+      rejectFn(abortedError("Aborted while waiting for budget headroom."));
+    };
+    const waiter: BudgetWaiter = { notify: finish };
+    if (signal?.aborted) {
+      done = true;
+      rejectFn(abortedError("Aborted while waiting for budget headroom."));
+      return { promise, notify: () => {} };
+    }
+    timer = setTimeout(finish, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    this.budgetWaiters.push(waiter);
+    return { promise, notify: finish };
+  }
+
+  /**
+   * Release a reservation without recording usage (failed or cancelled call).
+   * Idempotent. Wakes admission waiters so they can re-check the freed headroom.
+   */
+  release(reservation: BudgetReservation): void {
+    if (!this.reservations.delete(reservation.id)) return;
+    this.exposureByReservation.delete(reservation.id);
+    this.reservedTokens = Math.max(0, this.reservedTokens - reservation.tokens);
+    this.reservedCost = Math.max(0, this.reservedCost - reservation.cost);
+    this.notifyBudgetChange();
+  }
+
+  /**
+   * Max output tokens a reservation can still afford after covering the
+   * prompt: the smaller of its token headroom and its cost headroom. Used to
+   * clamp the wire max_tokens so a shrunk reservation cannot be overrun by
+   * provider output.
+   */
+  affordableOutput(config: SwarmConfig, reservation: BudgetReservation, inputTokens: number): number {
+    const estIn = Math.max(0, Math.ceil(inputTokens));
+    const tokenHeadroom = Math.max(0, reservation.tokens - estIn);
+    const inputCost = this.computeCost(config, reservation.alias, { input_tokens: estIn, output_tokens: 0 });
+    const outputBudget = Math.max(0, reservation.cost - inputCost);
+    const rate = config.budgets?.cost_units?.[reservation.alias];
+    const outPer1k = rate ? rate.out : (config.models[reservation.alias]?.cost_tier ?? 1) * 0.2;
+    const costHeadroom = outPer1k > 0 ? (outputBudget / outPer1k) * 1000 : Number.POSITIVE_INFINITY;
+    return Math.max(0, Math.floor(Math.min(tokenHeadroom, costHeadroom)));
+  }
+
+  /**
+   * Release the reservation and record the actual usage of the finished call.
+   * Any overshoot beyond the reservation (provider ignored the cap, or the
+   * estimate was low) is recorded truthfully and accumulated for overspend
+   * visibility instead of being hidden by the reservation size.
+   */
+  settle(
+    config: SwarmConfig,
+    reservation: BudgetReservation,
+    usage: Usage,
+    isError: boolean,
+    isFallback: boolean
+  ): { cost: number; crossed80: boolean; crossed95: boolean; overshoot_tokens: number; overshoot_cost: number } {
+    const actualTokens = usage.input_tokens + usage.output_tokens;
+    const actualCost = this.computeCost(config, reservation.alias, usage);
+    const overshootTokens = Math.max(0, actualTokens - reservation.tokens);
+    const overshootCost = Math.max(0, actualCost - reservation.cost);
+    if (overshootTokens > 0 || overshootCost > 0) {
+      this.overspendTokens += overshootTokens;
+      this.overspendCost = Number((this.overspendCost + overshootCost).toFixed(4));
+      this.overspendCalls += 1;
+    }
+    this.release(reservation);
+    const recorded = this.record(config, reservation.alias, reservation.tier, reservation.team_id, usage, isError, isFallback);
+    return { ...recorded, overshoot_tokens: overshootTokens, overshoot_cost: Number(overshootCost.toFixed(4)) };
+  }
+
+  /** Outstanding (in-flight) reservations, for observability. */
+  getReserved(): { tokens: number; cost: number } {
+    return { tokens: this.reservedTokens, cost: Number(this.reservedCost.toFixed(4)) };
+  }
+
+  /** Cumulative settled usage beyond reservations, for overspend visibility. */
+  getOverspend(): { tokens: number; cost: number; calls: number } {
+    return { tokens: this.overspendTokens, cost: Number(this.overspendCost.toFixed(4)), calls: this.overspendCalls };
+  }
+
+  /**
+   * Outstanding overshoot exposure: how much in-flight calls could still
+   * settle beyond their reservations if they consume their full estimates
+   * (sum of desired - reserved over outstanding reservations). Admission
+   * counts this against later calls, so it quantifies the worst-case
+   * overshoot still possible at this instant. Always zero in conservative
+   * mode (reservations never shrink) and after every call settles/releases.
+   */
+  getExposure(): { tokens: number; cost: number } {
+    const exposure = this.outstandingExposure();
+    return { tokens: exposure.tokens, cost: Number(exposure.cost.toFixed(4)) };
+  }
+
+  /**
+   * Restore committed accounting from a previously taken snapshot (checkpoint
+   * recovery). Replaces totals, buckets and threshold flags; reserved state is
+   * reset to zero. Refuses to run while reservations are in flight, because
+   * settling them afterwards would double-count usage already in the snapshot.
+   */
+  restore(snapshot: BudgetSnapshot): void {
+    if (this.reservations.size > 0) {
+      throw new Error("BudgetTracker.restore: cannot restore while reservations are in flight; settle or release them first.");
+    }
+    const finiteNonNegative = (n: unknown): boolean => typeof n === "number" && Number.isFinite(n) && n >= 0;
+    const scalars = [snapshot.total_tokens, snapshot.total_cost, snapshot.token_budget_total, snapshot.cost_ceiling];
+    if (!scalars.every(finiteNonNegative)) {
+      throw new Error("BudgetTracker.restore: snapshot contains invalid numeric fields.");
+    }
+    for (const map of [snapshot.by_alias, snapshot.by_team, snapshot.by_tier]) {
+      for (const bucket of Object.values(map ?? {})) {
+        const fields = [bucket.input_tokens, bucket.output_tokens, bucket.total_tokens, bucket.cost_units, bucket.calls, bucket.errors, bucket.fallbacks];
+        if (!fields.every(finiteNonNegative)) {
+          throw new Error("BudgetTracker.restore: snapshot contains an invalid usage bucket.");
+        }
+      }
+    }
+    this.byAlias = structuredClone(snapshot.by_alias ?? {});
+    this.byTeam = structuredClone(snapshot.by_team ?? {});
+    this.byTier = structuredClone(snapshot.by_tier ?? {});
+    this.totalTokens = snapshot.total_tokens;
+    this.totalCost = snapshot.total_cost;
+    this.warning80Triggered = Boolean(snapshot.warning_80_triggered);
+    this.freeze95Triggered = Boolean(snapshot.freeze_95_triggered);
+    this.reservedTokens = 0;
+    this.reservedCost = 0;
+    this.exposureByReservation.clear();
+    // Snapshots carry committed usage only; overspend diagnostics restart fresh.
+    this.overspendTokens = 0;
+    this.overspendCost = 0;
+    this.overspendCalls = 0;
+    this.notifyBudgetChange();
   }
 
   record(
@@ -166,8 +699,7 @@ export class BudgetTracker {
   }
 
   snapshot(config: SwarmConfig): BudgetSnapshot {
-    const tokenLimit = config.budgets?.token_budget_total ?? config.limits?.token_budget_total ?? DEFAULT_LIMITS.token_budget_total;
-    const costLimit = config.budgets?.cost_ceiling ?? 0;
+    const { tokenLimit, costLimit } = this.limits(config);
     const tokenPct = tokenLimit > 0 ? Number(((this.totalTokens / tokenLimit) * 100).toFixed(2)) : 0;
     const costPct = costLimit > 0 ? Number(((this.totalCost / costLimit) * 100).toFixed(2)) : 0;
     return {
@@ -201,6 +733,48 @@ export interface PipelineResult {
   produced_by: ProducedBy;
   parsed_json?: unknown;
   strategy_used?: string;
+}
+
+interface AttemptAccounting {
+  budget: BudgetTracker;
+  config: SwarmConfig;
+  alias: string;
+  tier: Tier;
+  teamId?: string;
+  isFallback: boolean;
+  optional?: boolean;
+  callbacks?: PipelineCallbacks;
+  traceId: string;
+}
+
+interface AttemptOutcome {
+  response: NormalizedResponse;
+  parsed_json?: unknown;
+  strategy?: string;
+  repaired?: boolean;
+  usage: Usage;
+  cost: number;
+  model_calls: number;
+}
+
+/**
+ * Explicit handling of unknown usage: when a provider omits usage or reports
+ * non-finite/negative token counts, substitute local estimates and mark the
+ * result estimated instead of silently recording zero.
+ */
+function normalizeUsage(
+  usage: Usage | undefined,
+  req: NormalizedRequest,
+  text: string,
+  toolCalls: ToolCall[]
+): { usage: Usage; substituted: boolean } {
+  const valid = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0;
+  if (usage && valid(usage.input_tokens) && valid(usage.output_tokens)) {
+    return { usage, substituted: false };
+  }
+  const input = usage && valid(usage.input_tokens) ? usage.input_tokens : estimateRequestTokens(req);
+  const output = usage && valid(usage.output_tokens) ? usage.output_tokens : estimateOutputTokens(text, toolCalls);
+  return { usage: { input_tokens: input, output_tokens: output, estimated: true }, substituted: true };
 }
 
 export class CallPipeline {
@@ -246,8 +820,12 @@ export class CallPipeline {
     const { config, limits, budget, agent, callbacks } = opts;
     const retryPolicy: RetryPolicy = { ...DEFAULT_RETRY_POLICY, ...(config.retry ?? {}) };
     const traceId = `tr_${crypto.randomUUID().slice(0, 8)}`;
+    const abortSignal = opts.abort ?? new AbortController().signal;
 
-    // Check 95% freeze for optional work and 100% hard cap
+    // Fast-fail on committed budget before doing any routing work. The
+    // authoritative, race-free admission check (committed + reserved) happens
+    // in BudgetTracker.reserve immediately before each model call; transient
+    // reservation contention there waits for pending settlements.
     const preSnap = budget.snapshot(config);
     if (opts.optional_work && preSnap.freeze_95_triggered) {
       throw new SwarmAdapterError({
@@ -278,218 +856,273 @@ export class CallPipeline {
         opts.request.messages.some((m) => m.content.some((c) => c.type === "image")),
       ...(opts.requirements ?? {}),
     };
+    // Privacy is enforced here regardless of what the caller passed: private
+    // tasks (explicit or default_private) must never route to untagged models.
+    reqs.private_only = Boolean(opts.requirements?.private_only || config.privacy?.default_private);
 
-    const excluded = new Set<string>();
-    let firstAlias: string | null = null;
-    let firstCostTier: number | null = null;
-    let lastError: NormalizedError | null = null;
+    // Outer capacity holds for the whole call lifecycle (including retries and
+    // fallbacks): one in-flight call per agent identity, and a global per-swarm
+    // specialist cap. Provider/model slots are acquired per attempt inside.
+    const outerLocks: Array<{ key: string; max?: number }> = [
+      { key: `agent:${opts.swarm_id}:${agent.agent_id}`, max: 1 },
+    ];
+    if (agent.tier === "specialist") {
+      outerLocks.push({ key: `swarm:${opts.swarm_id}:specialists`, max: limits.max_concurrent_specialists });
+    }
 
-    while (true) {
-      let resolution;
-      try {
-        resolution = this.router.resolve(config, agent, opts.task_model_override, reqs, excluded);
-      } catch (e) {
-        if (e instanceof NoCapableModelError && lastError) {
-          throw new SwarmAdapterError({
-            code: lastError.code,
-            message: `Fallback chain exhausted. Last error: ${lastError.message}`,
-            retryable: false,
-          });
-        }
-        throw e;
-      }
+    return this.scheduler.runWithLocks(
+      outerLocks,
+      async () => {
+        const excluded = new Set<string>();
+        let firstAlias: string | null = null;
+        let firstCostTier: number | null = null;
+        let lastError: NormalizedError | null = null;
 
-      const alias = resolution.selected;
-      const entry = config.models[alias]!;
-      const adapter = this.adapters.get(entry.provider)!;
-      const caps = adapter.capabilities(entry);
+        while (true) {
+          if (abortSignal.aborted) throw abortedError();
+          let resolution;
+          try {
+            resolution = this.router.resolve(config, agent, opts.task_model_override, reqs, excluded);
+          } catch (e) {
+            if (e instanceof NoCapableModelError && lastError) {
+              throw new SwarmAdapterError({
+                code: lastError.code,
+                message: `Fallback chain exhausted. Last error: ${lastError.message}`,
+                retryable: false,
+              });
+            }
+            throw e;
+          }
 
-      if (firstAlias === null) {
-        firstAlias = resolution.primary;
-        firstCostTier = config.models[firstAlias]?.cost_tier ?? 1;
-      }
-      const isFallback = alias !== firstAlias;
-      if (isFallback && excluded.size > 0) {
-        callbacks?.onFallback?.({
-          from: firstAlias,
-          to: alias,
-          reason: lastError?.code ?? "capability_or_error",
-          agent_id: agent.agent_id,
-          task_id: opts.task_id,
-        });
-        callbacks?.onEvent?.("fallback_taken", {
-          trace_id: traceId,
-          agent_id: agent.agent_id,
-          task_id: opts.task_id,
-          from: firstAlias,
-          to: alias,
-          reason: lastError?.code ?? "capability_or_error",
-        });
-      }
+          const alias = resolution.selected;
+          const entry = config.models[alias]!;
+          const adapter = this.adapters.get(entry.provider)!;
+          const caps = adapter.capabilities(entry);
 
-      // Apply per-alias prompt adapter
-      const adaptedReq: NormalizedRequest = {
-        ...structuredClone(opts.request),
-        system: applyPromptAdapter(opts.request.system, config.prompt_adapters?.[alias]),
-        params: {
-          ...(entry.params ?? {}),
-          ...(opts.request.params ?? {}),
-        },
-      };
+          // Defense in depth: never send a private task to an untagged model,
+          // even if a resolver implementation regressed.
+          if (reqs.private_only && !(entry.tags ?? []).includes("private")) {
+            throw new SwarmAdapterError({
+              code: "capability_missing",
+              message: `Refusing to route private task to model "${alias}" without the "private" tag.`,
+              retryable: false,
+            });
+          }
 
-      let switchToNext = false;
-      for (let attempt = 1; attempt <= retryPolicy.max_attempts_per_model; attempt++) {
-        const ctx: CallContext = {
-          swarm_id: opts.swarm_id,
-          agent_id: agent.agent_id,
-          tier: agent.tier,
-          team_id: agent.team_id,
-          task_id: opts.task_id,
-          timeout_ms: limits.timeout_seconds_per_task * 1000,
-          abort: opts.abort ?? new AbortController().signal,
-          trace_id: traceId,
-        };
+          if (firstAlias === null) {
+            firstAlias = resolution.primary;
+            firstCostTier = config.models[firstAlias]?.cost_tier ?? 1;
+          }
+          const isFallback = alias !== firstAlias;
+          if (isFallback && excluded.size > 0) {
+            callbacks?.onFallback?.({
+              from: firstAlias,
+              to: alias,
+              reason: lastError?.code ?? "capability_or_error",
+              agent_id: agent.agent_id,
+              task_id: opts.task_id,
+            });
+            callbacks?.onEvent?.("fallback_taken", {
+              trace_id: traceId,
+              agent_id: agent.agent_id,
+              task_id: opts.task_id,
+              from: firstAlias,
+              to: alias,
+              reason: lastError?.code ?? "capability_or_error",
+            });
+          }
 
-        callbacks?.onEvent?.("model_call_started", {
-          trace_id: traceId,
-          agent_id: agent.agent_id,
-          task_id: opts.task_id,
-          alias,
-          provider: entry.provider,
-          attempt,
-        });
-
-        try {
-          const outcome = await this.scheduler.runWithLocks(
-            [
-              { key: `provider:${entry.provider}`, max: config.budgets?.per_provider?.[entry.provider]?.max_concurrent },
-              { key: `model:${alias}`, max: entry.limits?.max_concurrent },
-            ],
-            async () =>
-              this.runWithStrategiesAndTools(adaptedReq, entry, caps, adapter.complete.bind(adapter), ctx, limits, callbacks)
-          );
-
-          const recorded = budget.record(config, alias, agent.tier, agent.team_id, outcome.response.usage, false, isFallback);
-          if (recorded.crossed80) callbacks?.onBudgetThreshold?.(80, budget.snapshot(config));
-          if (recorded.crossed95) callbacks?.onBudgetThreshold?.(95, budget.snapshot(config));
-
-          callbacks?.onLog?.({
-            trace_id: traceId,
-            swarm_id: opts.swarm_id,
-            agent_id: agent.agent_id,
-            tier: agent.tier,
-            team_id: agent.team_id,
-            task_id: opts.task_id,
-            alias,
-            provider: entry.provider,
-            model_used: outcome.response.model_used,
-            attempt,
-            fallback_from: isFallback ? firstAlias : null,
-            usage: outcome.response.usage,
-            latency_ms: outcome.response.latency_ms,
-            stop_reason: outcome.response.stop_reason,
-            error: null,
-            cost_units: recorded.cost,
-            timestamp: new Date().toISOString(),
-          });
-
-          callbacks?.onEvent?.("model_call_succeeded", {
-            trace_id: traceId,
-            agent_id: agent.agent_id,
-            task_id: opts.task_id,
-            alias,
-            provider: entry.provider,
-            latency_ms: outcome.response.latency_ms,
-          });
-
-          const degradedReview =
-            isFallback &&
-            firstCostTier !== null &&
-            (entry.cost_tier ?? 1) < firstCostTier &&
-            (agent.tier === "team_lead" || agent.role_id?.includes("review"));
-
-          return {
-            response: outcome.response,
-            parsed_json: outcome.parsed_json,
-            strategy_used: outcome.strategy,
-            produced_by: {
-              alias,
-              provider: entry.provider,
-              model_used: outcome.response.model_used,
-              fallback_from: isFallback ? firstAlias : null,
-              degraded_review: degradedReview || undefined,
-              repaired: outcome.repaired || undefined,
+          // Apply per-alias prompt adapter
+          const adaptedReq: NormalizedRequest = {
+            ...structuredClone(opts.request),
+            system: applyPromptAdapter(opts.request.system, config.prompt_adapters?.[alias]),
+            params: {
+              ...(entry.params ?? {}),
+              ...(opts.request.params ?? {}),
             },
           };
-        } catch (err) {
-          const norm = err instanceof SwarmAdapterError ? err : adapter.mapError(err);
-          lastError = norm;
 
-          budget.record(config, alias, agent.tier, agent.team_id, { input_tokens: 0, output_tokens: 0 }, true, isFallback);
-
-          callbacks?.onLog?.({
-            trace_id: traceId,
-            swarm_id: opts.swarm_id,
-            agent_id: agent.agent_id,
+          const accounting: AttemptAccounting = {
+            budget,
+            config,
+            alias,
             tier: agent.tier,
-            team_id: agent.team_id,
-            task_id: opts.task_id,
-            alias,
-            provider: entry.provider,
-            model_used: entry.model ?? "unknown",
-            attempt,
-            fallback_from: isFallback ? firstAlias : null,
-            usage: { input_tokens: 0, output_tokens: 0 },
-            latency_ms: 0,
-            stop_reason: "error",
-            error: {
-              code: norm.code,
-              message: norm.message,
-              retryable: norm.retryable,
-              provider_status: norm.provider_status,
-            },
-            cost_units: 0,
-            timestamp: new Date().toISOString(),
-          });
+            teamId: agent.team_id,
+            isFallback,
+            optional: opts.optional_work,
+            callbacks,
+            traceId,
+          };
 
-          if (norm.code === "rate_limit") {
-            callbacks?.onEvent?.("rate_limit_hit", { alias, provider: entry.provider, attempt });
+          let switchToNext = false;
+          for (let attempt = 1; attempt <= retryPolicy.max_attempts_per_model; attempt++) {
+            if (abortSignal.aborted) throw abortedError();
+            const ctx: CallContext = {
+              swarm_id: opts.swarm_id,
+              agent_id: agent.agent_id,
+              tier: agent.tier,
+              team_id: agent.team_id,
+              task_id: opts.task_id,
+              timeout_ms: limits.timeout_seconds_per_task * 1000,
+              abort: abortSignal,
+              trace_id: traceId,
+            };
+
+            callbacks?.onEvent?.("model_call_started", {
+              trace_id: traceId,
+              agent_id: agent.agent_id,
+              task_id: opts.task_id,
+              alias,
+              provider: entry.provider,
+              attempt,
+            });
+
+            try {
+              // Provider/model caps come from per-swarm config, so the locks
+              // are swarm-scoped: one shared pipeline serves many swarms, and
+              // unscoped keys would let the first swarm's cap permanently
+              // override every other swarm's different cap for the same
+              // provider/alias (first-use-fixes-capacity collision).
+              const outcome = await this.scheduler.runWithLocks(
+                [
+                  { key: `provider:${opts.swarm_id}:${entry.provider}`, max: config.budgets?.per_provider?.[entry.provider]?.max_concurrent },
+                  { key: `model:${opts.swarm_id}:${alias}`, max: entry.limits?.max_concurrent },
+                ],
+                async () =>
+                  this.runWithStrategiesAndTools(adaptedReq, entry, caps, adapter.complete.bind(adapter), ctx, limits, accounting),
+                { abort: abortSignal }
+              );
+
+              // Usage was reserved and settled per model call inside the
+              // attempt (including tool iterations and repairs); the log entry
+              // carries the reconciled aggregate.
+              callbacks?.onLog?.({
+                trace_id: traceId,
+                swarm_id: opts.swarm_id,
+                agent_id: agent.agent_id,
+                tier: agent.tier,
+                team_id: agent.team_id,
+                task_id: opts.task_id,
+                alias,
+                provider: entry.provider,
+                model_used: outcome.response.model_used,
+                attempt,
+                fallback_from: isFallback ? firstAlias : null,
+                usage: outcome.usage,
+                latency_ms: outcome.response.latency_ms,
+                stop_reason: outcome.response.stop_reason,
+                error: null,
+                cost_units: outcome.cost,
+                timestamp: new Date().toISOString(),
+              });
+
+              callbacks?.onEvent?.("model_call_succeeded", {
+                trace_id: traceId,
+                agent_id: agent.agent_id,
+                task_id: opts.task_id,
+                alias,
+                provider: entry.provider,
+                latency_ms: outcome.response.latency_ms,
+                usage: outcome.usage,
+                model_calls: outcome.model_calls,
+              });
+
+              const degradedReview =
+                isFallback &&
+                firstCostTier !== null &&
+                (entry.cost_tier ?? 1) < firstCostTier &&
+                (agent.tier === "team_lead" || agent.role_id?.includes("review"));
+
+              return {
+                response: outcome.response,
+                parsed_json: outcome.parsed_json,
+                strategy_used: outcome.strategy,
+                produced_by: {
+                  alias,
+                  provider: entry.provider,
+                  model_used: outcome.response.model_used,
+                  fallback_from: isFallback ? firstAlias : null,
+                  degraded_review: degradedReview || undefined,
+                  repaired: outcome.repaired || undefined,
+                },
+              };
+            } catch (err) {
+              const norm = err instanceof SwarmAdapterError ? err : adapter.mapError(err);
+              lastError = norm;
+
+              // Failed attempts release their reservation inside the call
+              // wrapper; record the error itself with zero usage.
+              budget.record(config, alias, agent.tier, agent.team_id, { input_tokens: 0, output_tokens: 0 }, true, isFallback);
+
+              callbacks?.onLog?.({
+                trace_id: traceId,
+                swarm_id: opts.swarm_id,
+                agent_id: agent.agent_id,
+                tier: agent.tier,
+                team_id: agent.team_id,
+                task_id: opts.task_id,
+                alias,
+                provider: entry.provider,
+                model_used: entry.model ?? "unknown",
+                attempt,
+                fallback_from: isFallback ? firstAlias : null,
+                usage: { input_tokens: 0, output_tokens: 0 },
+                latency_ms: 0,
+                stop_reason: "error",
+                error: {
+                  code: norm.code,
+                  message: norm.message,
+                  retryable: norm.retryable,
+                  provider_status: norm.provider_status,
+                },
+                cost_units: 0,
+                timestamp: new Date().toISOString(),
+              });
+
+              if (norm.code === "rate_limit") {
+                callbacks?.onEvent?.("rate_limit_hit", { alias, provider: entry.provider, attempt });
+              }
+
+              callbacks?.onEvent?.("model_call_failed", {
+                trace_id: traceId,
+                agent_id: agent.agent_id,
+                task_id: opts.task_id,
+                alias,
+                code: norm.code,
+                attempt,
+              });
+
+              if (abortSignal.aborted) throw abortedError();
+
+              // Never retry blindly on content_filtered or invalid_request;
+              // budget exhaustion is swarm-wide, so fallback cannot help.
+              if (norm.code === "content_filtered" || norm.code === "invalid_request" || norm.code === "budget_exceeded") {
+                throw new SwarmAdapterError(norm);
+              }
+
+              if (retryPolicy.switch_on.includes(norm.code) || norm.code === "output_malformed") {
+                switchToNext = true;
+                break;
+              }
+
+              if (attempt < retryPolicy.max_attempts_per_model && retryPolicy.retry_on.includes(norm.code) && !ctx.abort.aborted) {
+                const delay = norm.retry_after_ms ?? retryPolicy.backoff_ms[attempt - 1] ?? 500;
+                await sleep(Math.min(delay, 10000), ctx.abort);
+                continue;
+              }
+
+              switchToNext = true;
+            }
           }
 
-          callbacks?.onEvent?.("model_call_failed", {
-            trace_id: traceId,
-            agent_id: agent.agent_id,
-            task_id: opts.task_id,
-            alias,
-            code: norm.code,
-            attempt,
-          });
-
-          // Never retry blindly on content_filtered or invalid_request
-          if (norm.code === "content_filtered" || norm.code === "invalid_request") {
-            throw new SwarmAdapterError(norm);
-          }
-
-          if (retryPolicy.switch_on.includes(norm.code) || norm.code === "output_malformed") {
-            switchToNext = true;
-            break;
-          }
-
-          if (attempt < retryPolicy.max_attempts_per_model && retryPolicy.retry_on.includes(norm.code) && !ctx.abort.aborted) {
-            const delay = norm.retry_after_ms ?? retryPolicy.backoff_ms[attempt - 1] ?? 500;
-            await sleep(Math.min(delay, 10000), ctx.abort);
+          if (switchToNext) {
+            excluded.add(alias);
             continue;
           }
-
-          switchToNext = true;
         }
-      }
-
-      if (switchToNext) {
-        excluded.add(alias);
-        continue;
-      }
-    }
+      },
+      { abort: abortSignal }
+    );
   }
 
   private async runWithStrategiesAndTools(
@@ -499,8 +1132,88 @@ export class CallPipeline {
     completeFn: (req: NormalizedRequest, entry: ModelEntry, ctx: CallContext) => Promise<NormalizedResponse>,
     ctx: CallContext,
     limits: SwarmLimits,
-    callbacks?: PipelineCallbacks
-  ): Promise<{ response: NormalizedResponse; parsed_json?: unknown; strategy?: string; repaired?: boolean }> {
+    acct: AttemptAccounting
+  ): Promise<AttemptOutcome> {
+    const callbacks = acct.callbacks;
+    const totals = { input_tokens: 0, output_tokens: 0, cost: 0, calls: 0, estimated: false };
+
+    // Every provider call (initial, tool iteration, repair) reserves budget
+    // atomically before admission and reconciles actual usage afterwards.
+    const callModel = async (req: NormalizedRequest): Promise<NormalizedResponse> => {
+      if (ctx.abort.aborted) throw abortedError();
+      const estIn = estimateRequestTokens(req);
+      const requestedOut = req.params?.max_tokens ?? entry.params?.max_tokens ?? caps.max_output_tokens;
+      const maxOut = Number.isFinite(requestedOut) && requestedOut > 0 ? requestedOut : caps.max_output_tokens;
+      const estOut = Math.max(1, Math.min(Math.floor(maxOut), Math.floor(caps.max_output_tokens)));
+      // Transient contention (committed + reserved temporarily over the line
+      // while in-flight calls are about to settle below their estimates) waits
+      // for pending settlements instead of fail-fasting. The wait is bounded
+      // by the task timeout and the caller's abort signal.
+      const reservation = await acct.budget.reserve(
+        acct.config,
+        acct.alias,
+        acct.tier,
+        acct.teamId,
+        { input_tokens: estIn, output_tokens: estOut },
+        { optional: acct.optional, abort: ctx.abort, wait_ms: ctx.timeout_ms }
+      );
+      // Enforce the reservation-derived output cap on the wire: when the
+      // reservation shrank to remaining headroom, the provider must not be
+      // allowed to generate beyond it. No affordable output => refuse the call
+      // instead of sending max_tokens=0 (invalid) or an unaffordable cap.
+      const allowedOut = acct.budget.affordableOutput(acct.config, reservation, estIn);
+      if (allowedOut < 1) {
+        acct.budget.release(reservation);
+        throw new SwarmAdapterError({
+          code: "budget_exceeded",
+          message: "Remaining budget covers the prompt but cannot afford any output tokens.",
+          retryable: false,
+        });
+      }
+      const cappedReq: NormalizedRequest = {
+        ...req,
+        params: { ...(req.params ?? {}), max_tokens: Math.min(estOut, allowedOut) },
+      };
+      let resp: NormalizedResponse;
+      try {
+        resp = await completeFn(cappedReq, entry, ctx);
+      } catch (e) {
+        acct.budget.release(reservation);
+        throw e;
+      }
+      const { usage, substituted } = normalizeUsage(resp.usage, cappedReq, resp.text, resp.tool_calls);
+      resp.usage = usage;
+      if (substituted) {
+        callbacks?.onEvent?.("usage_estimated", {
+          trace_id: acct.traceId,
+          agent_id: ctx.agent_id,
+          task_id: ctx.task_id,
+          alias: acct.alias,
+        });
+      }
+      const recorded = acct.budget.settle(acct.config, reservation, usage, false, acct.isFallback);
+      if (recorded.overshoot_tokens > 0 || recorded.overshoot_cost > 0) {
+        callbacks?.onEvent?.("budget_overspend", {
+          trace_id: acct.traceId,
+          agent_id: ctx.agent_id,
+          task_id: ctx.task_id,
+          alias: acct.alias,
+          reserved_tokens: reservation.tokens,
+          actual_tokens: usage.input_tokens + usage.output_tokens,
+          overshoot_tokens: recorded.overshoot_tokens,
+          overshoot_cost: recorded.overshoot_cost,
+        });
+      }
+      if (recorded.crossed80) callbacks?.onBudgetThreshold?.(80, acct.budget.snapshot(acct.config));
+      if (recorded.crossed95) callbacks?.onBudgetThreshold?.(95, acct.budget.snapshot(acct.config));
+      totals.input_tokens += usage.input_tokens;
+      totals.output_tokens += usage.output_tokens;
+      totals.cost = Number((totals.cost + recorded.cost).toFixed(4));
+      totals.calls += 1;
+      if (usage.estimated) totals.estimated = true;
+      return resp;
+    };
+
     const wantsJson = baseReq.response_format?.type === "json";
     const schema = baseReq.response_format?.schema;
 
@@ -528,7 +1241,7 @@ export class CallPipeline {
     }
 
     // Server-side tool loop (capped at max_tool_iterations)
-    let response = await completeFn(req, entry, ctx);
+    let response = await callModel(req);
     let iterations = 0;
 
     while (
@@ -544,6 +1257,7 @@ export class CallPipeline {
           retryable: false,
         });
       }
+      if (ctx.abort.aborted) throw abortedError();
 
       req.messages.push({
         role: "assistant",
@@ -567,11 +1281,11 @@ export class CallPipeline {
         });
       }
 
-      response = await completeFn(req, entry, ctx);
+      response = await callModel(req);
     }
 
     if (!wantsJson) {
-      return { response, strategy };
+      return { response, strategy, usage: aggregateUsage(totals), cost: totals.cost, model_calls: totals.calls };
     }
 
     // Extract & validate JSON; repair once on the same model if malformed
@@ -582,15 +1296,25 @@ export class CallPipeline {
         if (forced) candidate = forced.input;
       }
       if (candidate === undefined) {
-        if (resp.json !== undefined) {
-          candidate = resp.json;
-        } else {
-          const cleaned = stripCodeFencesAndExtractJson(resp.text);
+        if (typeof resp.json === "string") {
           try {
-            candidate = JSON.parse(cleaned);
-          } catch (e) {
-            return { ok: false, err: `JSON parse error: ${(e as Error).message}` };
+            candidate = JSON.parse(stripCodeFencesAndExtractJson(resp.json));
+          } catch {
+            candidate = undefined;
           }
+        } else if (resp.json !== undefined) {
+          candidate = resp.json;
+        }
+      }
+      if (candidate === undefined) {
+        const cleaned = stripCodeFencesAndExtractJson(resp.text);
+        if (!cleaned) {
+          return { ok: false, err: "Empty response; no JSON content found." };
+        }
+        try {
+          candidate = JSON.parse(cleaned);
+        } catch (e) {
+          return { ok: false, err: `JSON parse error: ${(e as Error).message}` };
         }
       }
       if (schema) {
@@ -613,11 +1337,22 @@ export class CallPipeline {
         }
       }
       response.json = firstCheck.data;
-      return { response, parsed_json: firstCheck.data, strategy };
+      return {
+        response,
+        parsed_json: firstCheck.data,
+        strategy,
+        usage: aggregateUsage(totals),
+        cost: totals.cost,
+        model_calls: totals.calls,
+      };
     }
 
     // Re-prompt once on the same model with the exact parse/validation error
     const repairReq = structuredClone(req);
+    const truncationNote =
+      response.stop_reason === "max_tokens"
+        ? " Your previous output was truncated at the token limit; respond concisely so the JSON fits."
+        : "";
     repairReq.messages.push(
       { role: "assistant", content: [{ type: "text", text: response.text || JSON.stringify(response.tool_calls) }] },
       {
@@ -625,12 +1360,12 @@ export class CallPipeline {
         content: [
           {
             type: "text",
-            text: `Your previous output failed validation:\n${firstCheck.err}\nReturn ONLY corrected valid JSON matching the required schema. No markdown fences or prose.`,
+            text: `Your previous output failed validation:\n${firstCheck.err}\nReturn ONLY corrected valid JSON matching the required schema. No markdown fences or prose.${truncationNote}`,
           },
         ],
       }
     );
-    const repairedResp = await completeFn(repairReq, entry, ctx);
+    const repairedResp = await callModel(repairReq);
     const secondCheck = extractAndCheck(repairedResp);
     if (secondCheck.ok) {
       repairedResp.json = secondCheck.data;
@@ -640,7 +1375,15 @@ export class CallPipeline {
         alias: entry.alias,
         first_error: firstCheck.err,
       });
-      return { response: repairedResp, parsed_json: secondCheck.data, strategy, repaired: true };
+      return {
+        response: repairedResp,
+        parsed_json: secondCheck.data,
+        strategy,
+        repaired: true,
+        usage: aggregateUsage(totals),
+        cost: totals.cost,
+        model_calls: totals.calls,
+      };
     }
 
     throw new SwarmAdapterError({
@@ -649,6 +1392,14 @@ export class CallPipeline {
       retryable: false,
     });
   }
+}
+
+function aggregateUsage(totals: { input_tokens: number; output_tokens: number; estimated: boolean }): Usage {
+  return {
+    input_tokens: totals.input_tokens,
+    output_tokens: totals.output_tokens,
+    ...(totals.estimated ? { estimated: true } : {}),
+  };
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {

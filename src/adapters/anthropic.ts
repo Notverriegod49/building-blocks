@@ -13,8 +13,9 @@ import { SwarmAdapterError } from "../types.js";
 import { readApiKey } from "../security.js";
 import {
   contentToPlainText,
+  effectiveMaxOutputTokens,
+  estimateOutputTokens,
   estimateRequestTokens,
-  estimateTextTokens,
   httpJsonPost,
   mapHttpError,
   mergeCapabilities,
@@ -27,7 +28,9 @@ const DEFAULT_ANTHROPIC_CAPS: Capabilities = {
   parallel_tool_calls: true,
   structured_output: "tool_forced",
   vision: true,
-  streaming: true,
+  // Flags describe this adapter, not the provider API: only complete() is
+  // implemented (no stream()), so streaming must not be claimed.
+  streaming: false,
   system_prompt: "native",
   supports_stop_sequences: true,
   token_counting: "local_estimate",
@@ -61,6 +64,7 @@ export class AnthropicAdapter implements ProviderAdapter {
 
     const baseUrl = (entry.base_url ?? "https://api.anthropic.com").replace(/\/+$/, "");
     const started = Date.now();
+    const caps = this.capabilities(entry);
 
     const messages = req.messages.map((m) => {
       if (m.role === "tool") {
@@ -92,7 +96,7 @@ export class AnthropicAdapter implements ProviderAdapter {
 
     const body: Record<string, unknown> = {
       model: entry.model,
-      max_tokens: req.params?.max_tokens ?? entry.params?.max_tokens ?? 4096,
+      max_tokens: effectiveMaxOutputTokens(req, entry, caps, 4096),
       messages,
     };
 
@@ -145,7 +149,15 @@ export class AnthropicAdapter implements ProviderAdapter {
       const usage =
         rawUsage && typeof rawUsage.input_tokens === "number" && typeof rawUsage.output_tokens === "number"
           ? { input_tokens: rawUsage.input_tokens, output_tokens: rawUsage.output_tokens }
-          : { input_tokens: estimateRequestTokens(req), output_tokens: estimateTextTokens(text), estimated: true };
+          : { input_tokens: estimateRequestTokens(req), output_tokens: estimateOutputTokens(text, toolCalls), estimated: true };
+
+      if (String(raw.stop_reason ?? "") === "refusal") {
+        throw new SwarmAdapterError({
+          code: "content_filtered",
+          message: "Provider refused the request (stop_reason=refusal).",
+          retryable: false,
+        });
+      }
 
       const stopMap: Record<string, NormalizedResponse["stop_reason"]> = {
         end_turn: "end",

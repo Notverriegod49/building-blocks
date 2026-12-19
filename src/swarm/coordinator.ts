@@ -3,14 +3,17 @@ import fs from "node:fs";
 import path from "node:path";
 import type {
   AgentInstance,
+  ArtifactRecord,
   BudgetSnapshot,
   Complexity,
   ContractChangeRequest,
+  ExternalMessagePolicy,
   FinalDeliverable,
   InterfaceContract,
   ModelEntry,
   PlannedTeam,
   RoleProfile,
+  SenderProvenance,
   SpecialistEnvelope,
   SwarmConfig,
   SwarmLimits,
@@ -19,6 +22,7 @@ import type {
   SwarmRecord,
   TaskRecord,
   TaskSpec,
+  TaskStatus,
   TeamDeliverable,
   TeamState,
   Tier,
@@ -33,10 +37,14 @@ import {
   assembleTeamLeadPrompt,
   buildModelCatalogText,
   buildUnknownDomainMetaPrompt,
+  type MailboxMessageView,
+  type UpstreamArtifactView,
 } from "../prompts/assembler.js";
 import { buildDataDisclosure, redactSecrets, trackSecretEnvVar, validateApiKeyEnvName, validateBaseUrl, validateSafeIdentifier } from "../security.js";
-import { BudgetTracker, CallPipeline } from "../routing/pipeline.js";
+import { BudgetTracker, CallPipeline, budgetTrackerOptionsFromConfig } from "../routing/pipeline.js";
 import { DEFAULT_LIMITS, ModelRouter, normalizeSwarmConfig } from "../routing/router.js";
+import { getAutonomyState } from "./autonomy-runtime.js";
+import { acquireCheckpointLock, cleanupOrphanCheckpointTemps, readCheckpointLock, releaseCheckpointLock } from "./checkpoint-store.js";
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -44,6 +52,45 @@ function nowIso(): string {
 
 function shortId(prefix: string): string {
   return `${prefix}_${crypto.randomUUID().slice(0, 8)}`;
+}
+
+/** Bumped when the persisted SwarmRecord shape changes incompatibly. */
+export const CHECKPOINT_SCHEMA_VERSION = 2;
+
+/**
+ * Strict task lifecycle. Only the edges listed here are legal; any other
+ * transition is a programming error and throws. Terminal states have no edges.
+ */
+const TASK_TRANSITIONS: Record<TaskStatus, TaskStatus[]> = {
+  pending_deps: ["queued", "blocked", "failed"],
+  queued: ["running", "frozen_budget", "failed", "pending_deps"],
+  running: ["awaiting_review", "blocked", "failed"],
+  awaiting_review: ["accepted", "revision_requested", "rejected"],
+  revision_requested: ["queued", "running", "rejected", "failed"],
+  accepted: [],
+  rejected: [],
+  blocked: ["queued", "failed"],
+  failed: ["queued"],
+  frozen_budget: ["queued"],
+};
+
+/**
+ * Hard bound on provider executions per task across explicit interrupted-task
+ * retries (the interrupted attempt counts). Beyond this, recovery refuses to
+ * replay the task and reports it for manual resolution.
+ */
+export const MAX_INTERRUPTED_TASK_ATTEMPTS = 3;
+
+/**
+ * A failed task whose execution was interrupted by a restart. The durable
+ * `interrupted_at` marker is authoritative; the message match also recognizes
+ * checkpoints written before the marker existed.
+ */
+export function isInterruptedTask(task: TaskRecord): boolean {
+  return (
+    task.status === "failed" &&
+    (task.interrupted_at != null || /interrupted by restart/i.test(task.error?.message ?? ""))
+  );
 }
 
 export class SwarmCoordinator {
@@ -54,6 +101,14 @@ export class SwarmCoordinator {
 
   private swarms = new Map<string, SwarmRecord>();
   private budgets = new Map<string, BudgetTracker>();
+  /** swarm_id -> task_id -> in-flight execution promise (running tasks). */
+  private inflight = new Map<string, Map<string, Promise<void>>>();
+  /** swarm_id -> active scheduler pump promise (continuous queue drain). */
+  private pumps = new Map<string, Promise<void>>();
+  /** swarm_id -> task_id -> completion deferred, resolved when the task settles. */
+  private completions = new Map<string, Map<string, { promise: Promise<void>; resolve: () => void }>>();
+  /** checkpoint safePath -> ownership token from this coordinator's latest acquire. */
+  private checkpointTokens = new Map<string, string>();
   private globalModels: Record<string, ModelEntry> = {
     host: { provider: "inherit", alias: "host", cost_tier: 3, tags: ["general", "reasoning", "host"] },
   };
@@ -247,6 +302,7 @@ export class SwarmCoordinator {
     reference_material?: string[];
     skip_validation_pings?: boolean;
     checkpoint_path?: string;
+    message_policy?: ExternalMessagePolicy;
   }): Promise<{
     swarm_id: string;
     phase: string;
@@ -282,6 +338,12 @@ export class SwarmCoordinator {
     });
 
     const limits: SwarmLimits = { ...DEFAULT_LIMITS, ...(config.limits ?? {}) };
+
+    // Reject invalid conservative-budget config before the validation checklist
+    // (which may issue adapter validation pings) or any provider call. The
+    // options live in config.budgets, so checkpoints persist them and resume
+    // reconstructs the same tracker mode.
+    const trackerOptions = budgetTrackerOptionsFromConfig(config.budgets);
 
     // Run 7-point validation checklist and report ALL failures together
     const { errors, warnings } = await this.router.validateConfig(config);
@@ -326,6 +388,21 @@ export class SwarmCoordinator {
     let safeCheckpointPath: string | undefined;
     if (input.checkpoint_path) {
       safeCheckpointPath = resolveSafeCheckpointPath(input.checkpoint_path);
+      fs.mkdirSync(path.dirname(safeCheckpointPath), { recursive: true });
+      // The same single-owner lock resumeSwarm uses: an active initializer
+      // excludes competing resumers (and vice versa) before the first write.
+      const token = acquireCheckpointLock(safeCheckpointPath);
+      // No destructive overwrite: an existing checkpoint belongs to a prior
+      // run (valid or not); recover it with resumeSwarm or pick a new path.
+      if (fs.existsSync(safeCheckpointPath)) {
+        releaseCheckpointLock(safeCheckpointPath, token);
+        throw new Error(
+          `Checkpoint "${safeCheckpointPath}" already exists; initSwarm will not overwrite a prior run. ` +
+            `Use resumeSwarm to recover it or choose a different checkpoint_path.`
+        );
+      }
+      cleanupOrphanCheckpointTemps(safeCheckpointPath);
+      this.checkpointTokens.set(safeCheckpointPath, token);
     }
 
     const record: SwarmRecord = {
@@ -355,10 +432,13 @@ export class SwarmCoordinator {
       created_at: nowIso(),
       updated_at: nowIso(),
       checkpoint_path: safeCheckpointPath,
+      artifacts: {},
+      schema_version: CHECKPOINT_SCHEMA_VERSION,
+      message_policy: input.message_policy,
     };
 
     this.swarms.set(swarmId, record);
-    this.budgets.set(swarmId, new BudgetTracker());
+    this.budgets.set(swarmId, new BudgetTracker(trackerOptions));
 
     this.logDecision(record, "orchestrator", "classification", `Classified as ${classification.profile_id} (${classification.complexity})`, classification.rationale);
     this.emit(record, "swarm_initialized", { classification, data_disclosure: disclosure });
@@ -466,19 +546,32 @@ export class SwarmCoordinator {
     const assistedCheck = this.router.validateAssistedPlan(sw.config, plan);
     errors.push(...assistedCheck.errors);
 
-    // Check staffing adequacy against profile minimum staffing floors
+    // Check staffing adequacy against profile minimum staffing floors.
+    // Strict staffing enforces the PUBLISHED floor, never a clamp: a caller
+    // cap below the floor makes the floor impossible and must be rejected,
+    // not silently satisfied by lowering the bar to the cap. Non-strict
+    // planning keeps the advisory clamped comparison (compatible manual
+    // workflow) but surfaces an impossible floor as a warning.
     const profile = plan.profile_id ? this.profiles.get(plan.profile_id) : this.profiles.get(sw.classification.profile_id);
     const minFloor = profile?.min_staffing?.[plan.complexity];
     if (minFloor) {
-      const effectiveMinTeams = Math.min(minFloor.min_teams, sw.limits.max_teams);
+      const strict = opts?.strict_staffing === true;
+      if (sw.limits.max_teams < minFloor.min_teams) {
+        const msg =
+          `max_teams (${sw.limits.max_teams}) is below the published ${plan.complexity} minimum of ${minFloor.min_teams} teams for "${profile!.profile_id}"; ` +
+          `the full staffing floor is impossible under these limits (floors are never clamped to limits).`;
+        if (strict) errors.push(msg);
+        else warnings.push(msg);
+      }
+      const effectiveMinTeams = strict ? minFloor.min_teams : Math.min(minFloor.min_teams, sw.limits.max_teams);
       if (plan.teams.length < effectiveMinTeams) {
         const msg = `Plan has ${plan.teams.length} team(s), below recommended minimum (${effectiveMinTeams}) for ${plan.complexity} complexity in "${profile!.profile_id}".`;
-        if (opts?.strict_staffing) errors.push(msg);
+        if (strict) errors.push(msg);
         else warnings.push(msg);
       }
       if (totalSpecialists < minFloor.min_specialists) {
         const msg = `Plan has ${totalSpecialists} specialist(s), below recommended minimum (${minFloor.min_specialists}) for ${plan.complexity} complexity in "${profile!.profile_id}".`;
-        if (opts?.strict_staffing) errors.push(msg);
+        if (strict) errors.push(msg);
         else warnings.push(msg);
       }
     }
@@ -671,10 +764,54 @@ export class SwarmCoordinator {
     task: TaskSpec;
     agent_id?: string;
     execute?: boolean; // default true
+    /**
+     * Caller-preallocated task ID. Makes dispatch idempotent across restarts:
+     * if a task with this ID already exists it is adopted (never duplicated or
+     * silently re-executed), so a crash between persisting the dispatch mapping
+     * and creating the task cannot produce a second task for the same work.
+     */
+    task_id?: string;
   }): Promise<TaskRecord> {
     const sw = this.getSwarm(params.swarm_id);
     const team = sw.teams[params.team_id];
     if (!team) throw new Error(`Unknown team_id "${params.team_id}".`);
+
+    if (params.task_id !== undefined) {
+      const idErr = validateSafeIdentifier(params.task_id, "task_id");
+      if (idErr) throw new Error(idErr);
+      const existing = sw.tasks[params.task_id];
+      if (existing) {
+        if (existing.team_id !== team.team_id) {
+          throw new Error(`task_id "${params.task_id}" belongs to team "${existing.team_id}", not "${team.team_id}".`);
+        }
+        // Idempotent adoption: recorded work is never duplicated. Accepted or
+        // reviewable tasks are returned as-is; live work settles through the
+        // normal pump. A revision_requested task resumes its revision with the
+        // same identity. Failed tasks are NOT auto-retried here — interrupted
+        // work requires the explicit retryInterruptedTask path.
+        if (params.execute !== false) {
+          if (existing.status === "revision_requested") {
+            this.transition(sw, existing, "queued");
+          }
+          // Explicit re-dispatch is the consent to resume a blocked task whose
+          // dependencies are satisfied (e.g. its blocker was answered). Same
+          // identity; a blocked task with unmet deps stays blocked.
+          if (existing.status === "blocked" && this.depsMet(sw, existing)) {
+            this.transition(sw, existing, "queued");
+          }
+          if (existing.status === "queued" && !this.depsMet(sw, existing)) {
+            this.transition(sw, existing, "pending_deps");
+          }
+          if (existing.status === "queued" || existing.status === "running") {
+            const deferred = this.completionFor(sw, existing.task_id);
+            this.kickPump(sw);
+            await deferred.promise;
+          }
+        }
+        return existing;
+      }
+    }
+
     if (team.specialists.length === 0) {
       throw new Error(`Team "${params.team_id}" has not been spawned yet. Call swarm_spawn_team first.`);
     }
@@ -685,7 +822,7 @@ export class SwarmCoordinator {
       agent = team.specialists.find((s) => s.agent_id === params.agent_id);
     } else {
       const roleMatches = team.specialists.filter((s) => s.role_id === params.specialist_role);
-      agent = roleMatches.find((s) => s.status === "idle") ?? roleMatches[0];
+      agent = roleMatches.find((s) => s.status === "idle" && !this.isAgentBusy(sw, s.agent_id)) ?? roleMatches[0];
     }
     if (!agent) {
       throw new Error(
@@ -693,14 +830,11 @@ export class SwarmCoordinator {
       );
     }
 
-    const taskId = shortId("task");
+    const taskId = params.task_id ?? shortId("task");
     const taskSpec: TaskSpec = { ...structuredClone(params.task) };
+    this.validateDependencies(sw, taskSpec, taskId);
 
-    // Check dependencies
-    const unmetDeps = (taskSpec.depends_on ?? []).filter((depId) => {
-      const dep = sw.tasks[depId];
-      return !dep || dep.status !== "accepted";
-    });
+    const unmetDeps = (taskSpec.depends_on ?? []).filter((depId) => sw.tasks[depId]?.status !== "accepted");
 
     const record: TaskRecord = {
       task_id: taskId,
@@ -712,6 +846,7 @@ export class SwarmCoordinator {
       status: unmetDeps.length > 0 ? "pending_deps" : "queued",
       review_rounds: 0,
       reviews: [],
+      execution_attempts: 0,
       created_at: nowIso(),
       updated_at: nowIso(),
     };
@@ -728,50 +863,181 @@ export class SwarmCoordinator {
       agent_id: agent.agent_id,
       role_id: params.specialist_role,
       status: record.status,
+      depends_on: taskSpec.depends_on ?? [],
     });
 
-    // If caller wants queued/prompt-only execution or dependencies aren't met yet
+    // Prompt-only / queued path, or dependencies not yet met.
     if (params.execute === false || unmetDeps.length > 0) {
-      const resolved = this.safeResolvePreview(sw.config, agent, taskSpec.model);
-      record.resolved_alias = resolved;
-      const relevantContracts = Object.values(sw.blackboard.contracts).filter(
-        (c) => c.from_team === team.team_id || c.to_team === team.team_id
-      );
-      const assembled = assembleSpecialistPrompt({
-        agent,
-        teamName: team.name,
-        missionOneLiner: sw.request,
-        task: taskSpec,
-        conventions: sw.blackboard.style_guide,
-        outOfScope: team.does_not_own,
-        relevantContracts,
-      });
-      record.prompt_used = `${assembled.system}\n\n---\n\n${assembled.user}`;
+      record.resolved_alias = this.safeResolvePreview(sw.config, agent, taskSpec.model);
+      record.prompt_used = this.assemblePreviewPrompt(sw, team, agent, record);
       this.checkpoint(sw);
       return record;
     }
 
-    await this.runTaskNow(sw, team, agent, record);
+    // Enqueue for the scheduler and await this task's execution. The pump
+    // respects per-agent serialization, the global concurrency cap, and budget
+    // admission, and automatically drains overflow as slots/agents free up, so a
+    // fulfilled dispatch always settles in a reviewable/terminal state.
+    const deferred = this.completionFor(sw, record.task_id);
+    this.kickPump(sw);
+    await deferred.promise;
     return record;
   }
 
-  private async runTaskNow(
-    sw: SwarmRecord,
-    team: TeamState,
-    agent: AgentInstance,
-    record: TaskRecord,
-    priorFeedback?: string[]
-  ): Promise<void> {
-    const budget = this.budgets.get(sw.swarm_id)!;
-    const snap = budget.snapshot(sw.config);
+  /** Validate depends_on references and reject cycles so the task graph stays a DAG. */
+  private validateDependencies(sw: SwarmRecord, spec: TaskSpec, newTaskId: string): void {
+    const deps = spec.depends_on ?? [];
+    if (deps.includes(newTaskId)) {
+      throw new Error(`Task "${newTaskId}" cannot depend on itself.`);
+    }
+    const seen = new Set<string>();
+    for (const depId of deps) {
+      if (seen.has(depId)) {
+        throw new Error(`Task "${newTaskId}" declares duplicate dependency "${depId}".`);
+      }
+      seen.add(depId);
+      // hasOwn: inherited keys ("__proto__", "constructor") are not tasks.
+      if (!Object.hasOwn(sw.tasks, depId)) {
+        throw new Error(`Task depends_on unknown task_id "${depId}". Dependencies must reference existing tasks.`);
+      }
+    }
+    if (deps.length === 0) return;
 
+    // A brand-new task cannot be an ancestor of any existing task, so declaring
+    // dependencies on existing tasks preserves the DAG as long as the existing
+    // graph is acyclic. Verify that with a three-color DFS reachable from the deps.
+    const state = new Map<string, 0 | 1>(); // 0 = visiting, 1 = done
+    const hasCycle = (id: string): boolean => {
+      if (state.get(id) === 1) return false;
+      if (state.get(id) === 0) return true;
+      state.set(id, 0);
+      for (const next of sw.tasks[id]?.spec.depends_on ?? []) {
+        if (hasCycle(next)) return true;
+      }
+      state.set(id, 1);
+      return false;
+    };
+    for (const depId of deps) {
+      if (hasCycle(depId)) {
+        throw new Error(`Dependency cycle detected involving task "${depId}".`);
+      }
+    }
+  }
+
+  private isAgentBusy(sw: SwarmRecord, agentId: string): boolean {
+    return Object.values(sw.tasks).some((t) => t.agent_id === agentId && t.status === "running");
+  }
+
+  private runningCount(sw: SwarmRecord): number {
+    return Object.values(sw.tasks).filter((t) => t.status === "running").length;
+  }
+
+  private depsMet(sw: SwarmRecord, task: TaskRecord): boolean {
+    return (task.spec.depends_on ?? []).every((id) => sw.tasks[id]?.status === "accepted");
+  }
+
+  private canRun(sw: SwarmRecord, task: TaskRecord): { ok: boolean; reason?: string } {
+    if (task.status !== "queued") return { ok: false, reason: "not_queued" };
+    if (!this.depsMet(sw, task)) return { ok: false, reason: "pending_deps" };
+    if (this.isAgentBusy(sw, task.agent_id)) return { ok: false, reason: "agent_busy" };
+    if (this.runningCount(sw) >= sw.limits.max_concurrent_specialists) return { ok: false, reason: "concurrency_cap" };
+    const snap = this.budgets.get(sw.swarm_id)!.snapshot(sw.config);
+    if (task.spec.optional && snap.freeze_95_triggered) return { ok: false, reason: "frozen_budget" };
+    // Hard budget admission is enforced atomically by the call pipeline
+    // (reservation/reconciliation); an unfunded task fails there and settles.
+    return { ok: true };
+  }
+
+  /** Enforce the strict task state machine and emit an auditable transition event. */
+  private transition(sw: SwarmRecord, task: TaskRecord, to: TaskStatus): void {
+    const from = task.status;
+    const allowed = TASK_TRANSITIONS[from] ?? [];
+    if (!allowed.includes(to)) {
+      throw new Error(`Illegal task transition "${from}" -> "${to}" for task ${task.task_id}.`);
+    }
+    task.status = to;
+    task.updated_at = nowIso();
+    this.emit(sw, "task_state_changed", { task_id: task.task_id, from, to });
+  }
+
+  private assemblePreviewPrompt(sw: SwarmRecord, team: TeamState, agent: AgentInstance, record: TaskRecord): string {
+    const relevantContracts = Object.values(sw.blackboard.contracts).filter(
+      (c) => c.from_team === team.team_id || c.to_team === team.team_id
+    );
+    const assembled = assembleSpecialistPrompt({
+      agent,
+      teamName: team.name,
+      missionOneLiner: sw.request,
+      task: record.spec,
+      conventions: sw.blackboard.style_guide,
+      outOfScope: team.does_not_own,
+      relevantContracts,
+      upstreamArtifacts: this.collectUpstreamArtifacts(sw, record),
+    });
+    return `${assembled.system}\n\n---\n\n${assembled.user}`;
+  }
+
+  private collectUpstreamArtifacts(sw: SwarmRecord, task: TaskRecord): UpstreamArtifactView[] {
+    const out: UpstreamArtifactView[] = [];
+    for (const depId of task.spec.depends_on ?? []) {
+      const dep = sw.tasks[depId];
+      const art = sw.artifacts?.[depId];
+      if (dep?.status === "accepted" && art) {
+        out.push({
+          task_id: depId,
+          role_id: dep.specialist_role,
+          objective: dep.spec.objective,
+          version: art.version,
+          deliverable: art.deliverable,
+        });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Scoped mailbox consumption: return and mark consumed only the unconsumed
+   * messages addressed directly to this agent. Broadcasts are left for the
+   * team/orchestrator runtimes. Consumed messages are never re-delivered.
+   */
+  consumeMessages(swarmId: string, agentId: string): SwarmMessage[] {
+    const sw = this.getSwarm(swarmId);
+    const out: SwarmMessage[] = [];
+    for (const m of sw.blackboard.messages) {
+      if (m.consumed_by) continue;
+      if (m.to === agentId) {
+        m.consumed_by = agentId;
+        m.consumed_at = nowIso();
+        out.push(m);
+        this.emit(sw, "message_consumed", { message_id: m.message_id, agent_id: agentId, from: m.from });
+      }
+    }
+    if (out.length > 0) {
+      sw.updated_at = nowIso();
+      this.checkpoint(sw);
+    }
+    return out;
+  }
+
+  private async executeTask(sw: SwarmRecord, record: TaskRecord, priorFeedback?: string[]): Promise<void> {
+    const team = sw.teams[record.team_id];
+    const agent = team.specialists.find((s) => s.agent_id === record.agent_id) ?? team.specialists[0];
+    const budget = this.budgets.get(sw.swarm_id)!;
+
+    const snap = budget.snapshot(sw.config);
     if (record.spec.optional && snap.freeze_95_triggered) {
-      record.status = "frozen_budget";
-      record.updated_at = nowIso();
+      this.transition(sw, record, "frozen_budget");
       this.addIssue(sw, "warning", team.team_id, `Optional task ${record.task_id} frozen due to >=95% budget usage.`);
       this.checkpoint(sw);
       return;
     }
+
+    // Consume the scoped mailbox and gather accepted upstream artifacts BEFORE
+    // assembling the prompt, so both reach the provider request.
+    const mailbox = this.consumeMessages(sw.swarm_id, agent.agent_id);
+    const messages: MailboxMessageView[] = mailbox.map((m) => ({ from: m.from, subject: m.subject, body: m.body }));
+    const upstreamArtifacts = this.collectUpstreamArtifacts(sw, record);
+    const feedback = priorFeedback ?? record.revision_feedback;
 
     const relevantContracts = Object.values(sw.blackboard.contracts).filter(
       (c) => c.from_team === team.team_id || c.to_team === team.team_id
@@ -791,14 +1057,30 @@ export class SwarmCoordinator {
       conventions: sw.blackboard.style_guide,
       outOfScope: team.does_not_own,
       relevantContracts,
-      priorFeedback,
+      priorFeedback: feedback,
       includeActionsConvention: previewCaps ? !previewCaps.tool_calling : false,
+      upstreamArtifacts,
+      messages,
     });
 
     record.prompt_used = `${assembled.system}\n\n---\n\n${assembled.user}`;
-    record.status = "running";
+    record.resolved_alias = previewAlias;
+    record.execution_attempts = (record.execution_attempts ?? 0) + 1;
+    record.started_at = nowIso();
+
+    // Mark running synchronously (before any await) so concurrent dispatch/drain
+    // observes the agent as busy and the global slot as taken.
+    this.transition(sw, record, "running");
     agent.status = "working";
-    record.updated_at = nowIso();
+    this.emit(sw, "task_started", {
+      task_id: record.task_id,
+      agent_id: agent.agent_id,
+      attempt: record.execution_attempts,
+      upstream_artifacts: upstreamArtifacts.map((a) => `${a.task_id}@v${a.version}`),
+      messages_consumed: mailbox.length,
+    });
+    // Durable checkpoint BEFORE the provider call so a crash mid-execution is recoverable.
+    this.checkpoint(sw);
 
     const userContent: Array<{ type: "text"; text: string } | { type: "image"; media_type: string; data_base64: string }> = [
       { type: "text", text: assembled.user },
@@ -879,26 +1161,90 @@ export class SwarmCoordinator {
       record.envelope = env;
       record.raw_text = redactSecrets(result.response.text);
       record.error = undefined;
+      record.completed_at = nowIso();
 
       if (env.status === "blocked") {
-        record.status = "blocked";
+        this.transition(sw, record, "blocked");
         agent.status = "blocked";
         this.addIssue(sw, "blocker", agent.agent_id, `Task ${record.task_id} blocked`, `Needs: ${(env.needs ?? []).join("; ")}`);
+        this.emit(sw, "task_blocked", { task_id: record.task_id, needs: env.needs ?? [] });
       } else {
-        record.status = "awaiting_review";
+        this.transition(sw, record, "awaiting_review");
         agent.status = "idle";
+        this.emit(sw, "task_completed", { task_id: record.task_id, status: "awaiting_review" });
       }
-      record.updated_at = nowIso();
     } catch (e) {
-      const msg = redactSecrets((e as Error).message);
-      record.status = "failed";
-      record.error = { code: "unknown", message: msg, retryable: false };
-      agent.status = "failed";
-      record.updated_at = nowIso();
+      const err = e as Error & { code?: string; retryable?: boolean };
+      const msg = redactSecrets(err.message);
+      record.error = { code: (err.code as never) ?? "unknown", message: msg, retryable: Boolean(err.retryable) };
+      record.completed_at = nowIso();
+      this.transition(sw, record, "failed");
+      agent.status = "idle";
       this.addIssue(sw, "error", agent.agent_id, `Task ${record.task_id} failed`, msg);
+      this.emit(sw, "task_failed", { task_id: record.task_id, code: record.error.code, message: msg });
     }
 
+    record.updated_at = nowIso();
     this.checkpoint(sw);
+  }
+
+  /** Transition every pending_deps task whose dependencies are all accepted to queued. */
+  private unblockReady(sw: SwarmRecord): string[] {
+    const unblocked: string[] = [];
+    for (const task of Object.values(sw.tasks)) {
+      if (task.status !== "pending_deps") continue;
+      if (this.depsMet(sw, task)) {
+        this.transition(sw, task, "queued");
+        unblocked.push(task.task_id);
+        this.emit(sw, "deps_unblocked", { task_id: task.task_id, depends_on: task.spec.depends_on ?? [] });
+      }
+    }
+    return unblocked;
+  }
+
+  /**
+   * Dependents of a rejected task can never run; mark the whole transitive
+   * pending_deps chain blocked so no task is left waiting on an upstream that
+   * can never be accepted.
+   */
+  private blockDependents(sw: SwarmRecord, rejectedId: string): void {
+    const poisoned = new Set<string>([rejectedId]);
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const task of Object.values(sw.tasks)) {
+        if (task.status !== "pending_deps") continue;
+        const via = (task.spec.depends_on ?? []).find((id) => poisoned.has(id));
+        if (via === undefined) continue;
+        this.transition(sw, task, "blocked");
+        poisoned.add(task.task_id);
+        this.addIssue(sw, "blocker", task.team_id, `Task ${task.task_id} blocked: upstream ${rejectedId} rejected.`);
+        this.emit(sw, "task_blocked", { task_id: task.task_id, reason: "upstream_rejected", upstream: rejectedId, via });
+        changed = true;
+      }
+    }
+  }
+
+  private registerArtifact(sw: SwarmRecord, task: TaskRecord): number {
+    sw.artifacts = sw.artifacts ?? {};
+    const existing = sw.artifacts[task.task_id];
+    const version = (existing?.version ?? 0) + 1;
+    const artifact: ArtifactRecord = {
+      artifact_id: existing?.artifact_id ?? shortId("art"),
+      task_id: task.task_id,
+      swarm_id: sw.swarm_id,
+      team_id: task.team_id,
+      role_id: task.specialist_role,
+      version,
+      deliverable: task.envelope?.deliverable ?? null,
+      produced_by: task.produced_by,
+      objective: task.spec.objective,
+      accepted_at: nowIso(),
+    };
+    sw.artifacts[task.task_id] = artifact;
+    task.artifact_version = version;
+    this.emit(sw, "artifact_registered", { task_id: task.task_id, artifact_id: artifact.artifact_id, version });
+    return version;
   }
 
   async reviewTask(params: {
@@ -920,6 +1266,18 @@ export class SwarmCoordinator {
     if (!task) throw new Error(`Unknown task_id "${params.task_id}".`);
     const team = sw.teams[task.team_id];
 
+    // Strict review gate: only a task that actually executed and produced a
+    // deliverable (awaiting_review) can be reviewed. This prevents accepting
+    // nonexistent work and treating unreviewed output as accepted.
+    if (task.status !== "awaiting_review") {
+      throw new Error(
+        `Task ${task.task_id} is not reviewable (status="${task.status}"). Only tasks in "awaiting_review" with a deliverable can be reviewed.`
+      );
+    }
+    if (!task.envelope || task.envelope.deliverable == null) {
+      throw new Error(`Task ${task.task_id} has no reviewable deliverable.`);
+    }
+
     task.review_rounds += 1;
     task.reviews.push({
       round: task.review_rounds,
@@ -932,44 +1290,45 @@ export class SwarmCoordinator {
 
     let escalated = false;
     let message = "";
-    const unblocked: string[] = [];
+    let unblocked: string[] = [];
 
     if (params.verdict === "accept") {
-      task.status = "accepted";
-      message = `Task ${task.task_id} accepted on round ${task.review_rounds}.`;
-      // Unblock dependent tasks
-      for (const other of Object.values(sw.tasks)) {
-        if (other.status === "pending_deps" && (other.spec.depends_on ?? []).includes(task.task_id)) {
-          const stillWaiting = (other.spec.depends_on ?? []).some((id) => sw.tasks[id]?.status !== "accepted");
-          if (!stillWaiting) {
-            other.status = "queued";
-            other.updated_at = nowIso();
-            unblocked.push(other.task_id);
-          }
-        }
+      this.transition(sw, task, "accepted");
+      const version = this.registerArtifact(sw, task);
+      message = `Task ${task.task_id} accepted on round ${task.review_rounds} (artifact v${version}).`;
+      this.emit(sw, "task_accepted", { task_id: task.task_id, round: task.review_rounds, artifact_version: version });
+      unblocked = this.unblockReady(sw);
+      // Automatically execute newly unblocked requested tasks in the background.
+      if (unblocked.length > 0) {
+        this.kickPump(sw);
       }
     } else if (params.verdict === "revise") {
       if (task.review_rounds >= sw.limits.max_review_rounds) {
-        task.status = "rejected";
+        this.transition(sw, task, "rejected");
         escalated = true;
         message = `Task ${task.task_id} hit max_review_rounds (${sw.limits.max_review_rounds}). Escalated to lead for reassignment or takeover.`;
         this.addIssue(sw, "warning", team.team_id, message, (params.feedback ?? []).join("; "));
         this.emit(sw, "review_failed", { task_id: task.task_id, rounds: task.review_rounds, escalated: true });
+        this.blockDependents(sw, task.task_id);
       } else {
-        task.status = "revision_requested";
+        this.transition(sw, task, "revision_requested");
+        task.revision_feedback = params.feedback ?? [];
         message = `Task ${task.task_id} returned for revision (round ${task.review_rounds}/${sw.limits.max_review_rounds}).`;
         this.emit(sw, "review_failed", { task_id: task.task_id, rounds: task.review_rounds, escalated: false });
         if (params.auto_redispatch) {
-          const agent = team.specialists.find((s) => s.agent_id === task.agent_id) ?? team.specialists[0];
-          await this.runTaskNow(sw, team, agent, task, params.feedback);
+          this.transition(sw, task, "queued");
+          const deferred = this.completionFor(sw, task.task_id);
+          this.kickPump(sw);
+          await deferred.promise;
         }
       }
     } else {
-      task.status = "rejected";
+      this.transition(sw, task, "rejected");
       escalated = true;
       message = `Task ${task.task_id} rejected. Reassign to a different specialist or take over.`;
       this.addIssue(sw, "error", team.team_id, message, (params.feedback ?? []).join("; "));
       this.emit(sw, "review_failed", { task_id: task.task_id, rounds: task.review_rounds, escalated: true });
+      this.blockDependents(sw, task.task_id);
     }
 
     task.updated_at = nowIso();
@@ -991,11 +1350,210 @@ export class SwarmCoordinator {
     };
   }
 
+  private completionFor(sw: SwarmRecord, taskId: string): { promise: Promise<void>; resolve: () => void } {
+    let m = this.completions.get(sw.swarm_id);
+    if (!m) {
+      m = new Map();
+      this.completions.set(sw.swarm_id, m);
+    }
+    let d = m.get(taskId);
+    if (!d) {
+      let resolve!: () => void;
+      const promise = new Promise<void>((r) => {
+        resolve = r;
+      });
+      d = { promise, resolve };
+      m.set(taskId, d);
+    }
+    return d;
+  }
+
+  private settleCompletion(sw: SwarmRecord, taskId: string): void {
+    const m = this.completions.get(sw.swarm_id);
+    const d = m?.get(taskId);
+    if (d) {
+      d.resolve();
+      m!.delete(taskId);
+    }
+  }
+
+  /** Start a task through the pipeline; settle its completion when it finishes. */
+  private startTask(sw: SwarmRecord, task: TaskRecord): void {
+    let inflight = this.inflight.get(sw.swarm_id);
+    if (!inflight) {
+      inflight = new Map();
+      this.inflight.set(sw.swarm_id, inflight);
+    }
+    const p = this.executeTask(sw, task)
+      .catch((e) => {
+        // executeTask handles provider errors internally; this guards against an
+        // unexpected failure so a dispatched task never hangs or retries forever.
+        if (task.status === "running" || task.status === "queued") {
+          task.error = { code: "unknown", message: redactSecrets((e as Error).message), retryable: false };
+          task.completed_at = nowIso();
+          this.transition(sw, task, "failed");
+          this.addIssue(sw, "error", task.agent_id, `Task ${task.task_id} failed unexpectedly`, task.error.message);
+          this.checkpoint(sw);
+        }
+      })
+      .finally(() => {
+        inflight!.delete(task.task_id);
+        this.settleCompletion(sw, task.task_id);
+      });
+    inflight.set(task.task_id, p);
+  }
+
+  /**
+   * Kick the per-swarm scheduler pump. A single pump drains eligible queued tasks
+   * up to the concurrency cap; when it winds down it re-kicks if work arrived in
+   * the meantime, so no dispatched task is left waiting (closes the exit race).
+   */
+  private kickPump(sw: SwarmRecord): void {
+    if (this.pumps.has(sw.swarm_id)) return;
+    const p = this.pumpLoop(sw).catch((e) => {
+      this.addIssue(sw, "error", "scheduler", `Scheduler pump failed: ${redactSecrets((e as Error).message)}`);
+    });
+    this.pumps.set(sw.swarm_id, p);
+    void p.finally(() => {
+      if (this.pumps.get(sw.swarm_id) === p) this.pumps.delete(sw.swarm_id);
+      // Close the exit race: re-kick only if eligible work arrived while the pump
+      // was winding down. Re-kicking on merely-queued (ineligible) work would spin.
+      if (Object.values(sw.tasks).some((t) => t.status === "queued" && this.canRun(sw, t).ok)) this.kickPump(sw);
+    });
+  }
+
+  private async pumpLoop(sw: SwarmRecord): Promise<void> {
+    let inflight = this.inflight.get(sw.swarm_id);
+    if (!inflight) {
+      inflight = new Map();
+      this.inflight.set(sw.swarm_id, inflight);
+    }
+
+    for (;;) {
+      const queued = Object.values(sw.tasks).filter((t) => t.status === "queued");
+      for (const task of queued) {
+        const eligibility = this.canRun(sw, task);
+        if (!eligibility.ok) {
+          if (eligibility.reason === "frozen_budget") {
+            this.transition(sw, task, "frozen_budget");
+            this.addIssue(sw, "warning", task.team_id, `Optional task ${task.task_id} frozen due to >=95% budget usage.`);
+            this.settleCompletion(sw, task.task_id);
+            this.checkpoint(sw);
+          }
+          continue;
+        }
+        // executeTask marks the task running synchronously before its first await,
+        // so later canRun checks in this loop observe the taken slot/agent.
+        this.startTask(sw, task);
+      }
+
+      if (inflight.size === 0) break;
+      await Promise.all(Array.from(inflight.values()));
+    }
+
+    this.checkpoint(sw);
+    this.emit(sw, "queue_drained", {
+      remaining_queued: Object.values(sw.tasks).filter((t) => t.status === "queued").length,
+      pending_deps: Object.values(sw.tasks).filter((t) => t.status === "pending_deps").length,
+    });
+  }
+
+  /** Integration contract: drain all eligible queued tasks and return the swarm record. */
+  async runQueued(swarmId: string): Promise<SwarmRecord> {
+    const sw = this.getSwarm(swarmId);
+    this.unblockReady(sw);
+    for (;;) {
+      const hasWork = Object.values(sw.tasks).some((t) => t.status === "queued" || t.status === "running");
+      if (!hasWork) break;
+      this.kickPump(sw);
+      const p = this.pumps.get(sw.swarm_id);
+      if (p) await p.catch(() => {});
+    }
+    return sw;
+  }
+
+  /**
+   * Explicitly retry a task whose execution was interrupted by a restart.
+   * Preserves task identity: the same task_id, spec, review history and
+   * artifact lineage are reused (failed -> queued), never a replacement task.
+   * Only failed-interrupted tasks are eligible, and the attempt bound refuses
+   * unbounded replay of a task whose side effects are unknown. This is the
+   * consented retry path; nothing here runs automatically on recovery.
+   */
+  retryInterruptedTask(swarmId: string, taskId: string): { task: TaskRecord; retried: boolean; reason?: string } {
+    const sw = this.getSwarm(swarmId);
+    const task = sw.tasks[taskId];
+    if (!task) throw new Error(`Unknown task_id "${taskId}".`);
+    if (!isInterruptedTask(task)) {
+      throw new Error(
+        `Task ${taskId} is not a failed-interrupted task (status="${task.status}"). Only tasks interrupted by a restart can be retried via retryInterruptedTask.`
+      );
+    }
+    if ((task.execution_attempts ?? 0) >= MAX_INTERRUPTED_TASK_ATTEMPTS) {
+      return { task, retried: false, reason: "attempt_cap" };
+    }
+    this.transition(sw, task, "queued");
+    this.emit(sw, "task_retry_queued", {
+      task_id: taskId,
+      next_attempt: (task.execution_attempts ?? 0) + 1,
+      max_attempts: MAX_INTERRUPTED_TASK_ATTEMPTS,
+    });
+    this.logDecision(
+      sw,
+      "runtime",
+      "system",
+      `Interrupted task ${taskId} re-queued for explicit retry`,
+      "Retry consented (retry_interrupted); same task identity preserved, no replacement task created."
+    );
+    this.checkpoint(sw);
+    return { task, retried: true };
+  }
+
+  /**
+   * A swarm is autonomous once its run registered autonomy state. The
+   * `autonomy_started` event is emitted synchronously before the run's first
+   * awaited model call (and the swarm is not externally addressable before
+   * initSwarm returns), so the event covers the window before the first
+   * kv.autonomy checkpoint; the persisted state covers pauses and resumes.
+   */
+  private isAutonomousSwarm(sw: SwarmRecord): boolean {
+    return getAutonomyState(sw) !== undefined || sw.events.some((e) => e.type === "autonomy_started");
+  }
+
+  /**
+   * Trust boundary for external (MCP) senders. MCP has no per-agent
+   * authentication, so an external `from` is an assertion, never a verified
+   * identity. Agent impersonation is refused on autonomous swarms (runtime
+   * agents send in-process, bound to the executing agent) and under the
+   * strict user-only policy. Other host-driven assertions stay allowed for
+   * manual delegation compatibility but are marked `host_asserted`.
+   */
+  private assertExternalSender(sw: SwarmRecord, sender: { tier: Tier | "user" }, from: string): void {
+    if (sender.tier === "user") return;
+    if (this.isAutonomousSwarm(sw)) {
+      this.emit(sw, "message_rejected", { from, reason: "agent_impersonation_autonomous" });
+      throw new Error(
+        `Sender provenance violation: swarm "${sw.swarm_id}" is autonomous; external MCP callers cannot send as agent "${from}". Runtime agents send in-process; external callers may only send as "user".`
+      );
+    }
+    if (sw.message_policy === "user_only") {
+      this.emit(sw, "message_rejected", { from, reason: "policy_user_only" });
+      throw new Error(
+        `Sender provenance violation: swarm "${sw.swarm_id}" restricts external senders to "user" (message_policy: "user_only"); cannot send as agent "${from}".`
+      );
+    }
+  }
+
   /**
    * Enforces messaging rules mechanically (SWARM_MCP.md §5.4):
    * - Specialists message ONLY their lead.
    * - Leads message their specialists, the orchestrator, and contract-paired leads only.
    * - Orchestrator can message any lead or team.
+   *
+   * `opts.origin` marks the trust boundary: "runtime" (default) for in-process
+   * runtime sends whose `from` is bound to the executing agent by the caller;
+   * "mcp" for external tool calls, which pass the sender-provenance check and
+   * are stamped `host_asserted` (agent) or `user`.
    */
   sendMessage(params: {
     swarm_id: string;
@@ -1004,9 +1562,16 @@ export class SwarmCoordinator {
     body: string;
     subject?: string;
     contract_id?: string;
-  }): SwarmMessage {
+  }, opts?: { origin?: "runtime" | "mcp" }): SwarmMessage {
     const sw = this.getSwarm(params.swarm_id);
     const sender = this.identifyParticipant(sw, params.from);
+    const origin = opts?.origin ?? "runtime";
+    if (origin === "mcp") this.assertExternalSender(sw, sender, params.from);
+    if (parseBroadcastAddress(params.to)) {
+      throw new Error(
+        `"${params.to}" is an explicit broadcast address; use broadcastToTeam (the swarm_message tool fans it out automatically).`
+      );
+    }
     const safeBody = redactSecrets(params.body);
 
     let channel: SwarmMessage["channel"] = "system";
@@ -1074,6 +1639,9 @@ export class SwarmCoordinator {
       }
     }
 
+    const senderProvenance: SenderProvenance =
+      origin === "mcp" ? (sender.tier === "user" ? "user" : "host_asserted") : "runtime";
+
     const msg: SwarmMessage = {
       message_id: shortId("msg"),
       swarm_id: sw.swarm_id,
@@ -1088,13 +1656,99 @@ export class SwarmCoordinator {
       subject: params.subject,
       body: safeBody,
       timestamp: nowIso(),
+      sender_provenance: senderProvenance,
     };
 
     sw.blackboard.messages.push(msg);
     sw.updated_at = nowIso();
-    this.emit(sw, "message_sent", { message_id: msg.message_id, from: msg.from, to: msg.to, channel });
+    this.emit(sw, "message_sent", { message_id: msg.message_id, from: msg.from, to: msg.to, channel, sender_provenance: senderProvenance });
     this.checkpoint(sw);
     return msg;
+  }
+
+  /**
+   * Explicit scoped team broadcast (`to: "team:<id>:all"`): fans out into ONE
+   * direct message per recipient (the team's lead plus every specialist),
+   * each with its own message_id and independent consumption receipt. Plain
+   * `team:<id>` remains a lead-only address. Authority mirrors direct routing:
+   * orchestrator/user may broadcast to any team, a lead only to its own team,
+   * specialists never. External (MCP) senders pass the same provenance
+   * boundary as direct messages.
+   */
+  broadcastToTeam(params: {
+    swarm_id: string;
+    from: string;
+    to: string;
+    body: string;
+    subject?: string;
+  }, opts?: { origin?: "runtime" | "mcp" }): { broadcast_id: string; team_id: string; messages: SwarmMessage[] } {
+    const sw = this.getSwarm(params.swarm_id);
+    const teamId = parseBroadcastAddress(params.to);
+    if (!teamId) {
+      throw new Error(`broadcastToTeam requires the explicit broadcast address "team:<id>:all", got "${params.to}".`);
+    }
+    const team = sw.teams[teamId];
+    if (!team) throw new Error(`Unknown team "${teamId}" in swarm "${sw.swarm_id}".`);
+    const sender = this.identifyParticipant(sw, params.from);
+    const origin = opts?.origin ?? "runtime";
+    if (origin === "mcp") this.assertExternalSender(sw, sender, params.from);
+
+    if (sender.tier === "specialist") {
+      throw new Error(
+        `Messaging rule violation: specialist "${params.from}" cannot broadcast; message your own lead ("lead") instead.`
+      );
+    }
+    if (sender.tier === "team_lead" && sender.team_id !== teamId) {
+      throw new Error(
+        `Messaging rule violation: lead "${params.from}" cannot broadcast to team "${teamId}"; leads may only broadcast to their own team ("${sender.team_id}"). Escalate through the orchestrator.`
+      );
+    }
+
+    const recipients: AgentInstance[] = [...(team.lead ? [team.lead] : []), ...team.specialists];
+    if (recipients.length === 0) {
+      throw new Error(`Team "${teamId}" has no spawned agents to receive a broadcast.`);
+    }
+
+    const broadcastId = shortId("bcast");
+    const safeBody = redactSecrets(params.body);
+    const channel: SwarmMessage["channel"] = sender.tier === "team_lead" ? "intra_team" : "lead_orchestrator";
+    const senderProvenance: SenderProvenance =
+      origin === "mcp" ? (sender.tier === "user" ? "user" : "host_asserted") : "runtime";
+    const timestamp = nowIso();
+
+    const messages: SwarmMessage[] = recipients.map((agent) => ({
+      message_id: shortId("msg"),
+      swarm_id: sw.swarm_id,
+      from: params.from,
+      from_tier: sender.tier,
+      from_team: sender.team_id,
+      to: agent.agent_id,
+      to_tier: agent.tier,
+      to_team: teamId,
+      channel,
+      subject: params.subject,
+      body: safeBody,
+      timestamp,
+      sender_provenance: senderProvenance,
+      broadcast_id: broadcastId,
+      broadcast_team: teamId,
+    }));
+
+    for (const msg of messages) {
+      sw.blackboard.messages.push(msg);
+      this.emit(sw, "message_sent", {
+        message_id: msg.message_id,
+        from: msg.from,
+        to: msg.to,
+        channel,
+        sender_provenance: senderProvenance,
+        broadcast_id: broadcastId,
+      });
+    }
+    this.emit(sw, "team_broadcast", { broadcast_id: broadcastId, team_id: teamId, from: params.from, recipients: messages.length });
+    sw.updated_at = nowIso();
+    this.checkpoint(sw);
+    return { broadcast_id: broadcastId, team_id: teamId, messages };
   }
 
   contractUpdate(params: {
@@ -1167,6 +1821,34 @@ export class SwarmCoordinator {
     handoff_notes?: Record<string, string>;
   }): FinalDeliverable {
     const sw = this.getSwarm(params.swarm_id);
+    const final = this.integrate(sw, params, true);
+    sw.final = final;
+    sw.phase = "DELIVER";
+    sw.updated_at = nowIso();
+    for (const g of final.gate_results) {
+      if (g.passed) this.emit(sw, "gate_passed", { gate_id: g.gate_id });
+    }
+    this.emit(sw, "swarm_delivered", { teams: final.team_deliverables.length, issues: final.known_issues.length });
+    this.checkpoint(sw);
+    return final;
+  }
+
+  /**
+   * Build the integrated deliverable. When `enforce` is true (swarm_merge),
+   * delivery is blocked unless there is at least one accepted artifact, every
+   * required team is complete, and every mandatory gate passes (human-signoff
+   * gates require an explicit passing gate_results entry). Only accepted tasks
+   * contribute artifacts; awaiting_review work is never merged.
+   */
+  private integrate(
+    sw: SwarmRecord,
+    params: {
+      summary?: string;
+      gate_results?: Array<{ gate_id: string; passed: boolean; notes?: string }>;
+      handoff_notes?: Record<string, string>;
+    },
+    enforce: boolean
+  ): FinalDeliverable {
     const plan = sw.blackboard.plan;
     if (!plan) throw new Error("Cannot merge swarm without a plan.");
 
@@ -1177,31 +1859,42 @@ export class SwarmCoordinator {
       .filter((i) => i.status === "open")
       .map((i) => `[${i.severity}] ${i.source}: ${i.summary}`);
 
+    let totalAccepted = 0;
+    const incompleteRequired: string[] = [];
+
     for (const teamId of order) {
       const team = sw.teams[teamId];
       if (!team) continue;
       const tasks = team.tasks.map((id) => sw.tasks[id]).filter(Boolean);
-      const accepted = tasks.filter((t) => t.status === "accepted" || t.status === "awaiting_review");
-      const notAccepted = tasks.filter((t) => t.status !== "accepted" && t.status !== "awaiting_review");
+      const accepted = tasks.filter((t) => t.status === "accepted");
+      const requiredTasks = tasks.filter((t) => !t.spec.optional);
+      const requiredAccepted = requiredTasks.filter((t) => t.status === "accepted");
+      totalAccepted += accepted.length;
+
+      const teamComplete = accepted.length > 0 && requiredAccepted.length === requiredTasks.length;
+      if (!team.optional && !teamComplete) {
+        incompleteRequired.push(team.team_id);
+      }
 
       const compliance: TeamDeliverable["contract_compliance"] = {};
       for (const c of Object.values(sw.blackboard.contracts)) {
         if (c.from_team === teamId) {
           compliance[c.contract_id] = {
-            compliant: notAccepted.length === 0 && accepted.length > 0,
-            notes: accepted.length > 0 ? `${accepted.length} artifact(s) submitted` : "No artifacts submitted yet",
+            compliant: teamComplete,
+            notes: accepted.length > 0 ? `${accepted.length} accepted artifact(s) submitted` : "No accepted artifacts submitted yet",
           };
         }
       }
 
+      const notAccepted = tasks.filter((t) => t.status !== "accepted");
       const td: TeamDeliverable = {
         team_id: teamId,
-        summary: `${team.name}: ${accepted.length}/${tasks.length} task(s) accepted/ready.`,
+        summary: `${team.name}: ${accepted.length}/${tasks.length} task(s) accepted.`,
         artifacts: accepted.map((t) => ({
           task_id: t.task_id,
           role_id: t.specialist_role,
           objective: t.spec.objective,
-          deliverable: t.envelope?.deliverable ?? t.raw_text ?? null,
+          deliverable: sw.artifacts?.[t.task_id]?.deliverable ?? t.envelope?.deliverable ?? null,
           produced_by: t.produced_by,
         })),
         contract_compliance: compliance,
@@ -1211,7 +1904,7 @@ export class SwarmCoordinator {
       };
 
       team.deliverable = td;
-      team.status = notAccepted.length === 0 && accepted.length > 0 ? "completed" : team.status;
+      if (teamComplete) team.status = "completed";
       teamDeliverables.push(td);
     }
 
@@ -1223,20 +1916,34 @@ export class SwarmCoordinator {
       modelsUsed[log.alias].calls += 1;
     }
 
-    const gates =
-      params.gate_results ??
-      plan.gates.map((g) => ({
-        gate_id: g.gate_id,
-        passed: knownIssues.filter((i) => i.startsWith("[blocker]") || i.startsWith("[error]")).length === 0,
-        notes: g.requires_human ? "Marked requires_human: confirm with user before release." : "Auto-evaluated against open issues.",
-      }));
+    // On the enforced merge path, non-human gates without explicit evidence may
+    // auto-pass against open issues. On the partial-termination path they must
+    // NOT: a terminated run's deliverable may never show a gate as passed
+    // without recorded evidence (failed or missing gates stay failed).
+    const gateEval = this.evaluateGates(sw, plan, params.gate_results, knownIssues, enforce);
 
-    sw.phase = "FINAL_GATE";
-    for (const g of gates) {
-      if (g.passed) this.emit(sw, "gate_passed", { gate_id: g.gate_id });
+    if (enforce) {
+      const problems: string[] = [];
+      if (totalAccepted === 0) {
+        problems.push("No accepted deliverables: refusing to merge an empty swarm.");
+      }
+      if (incompleteRequired.length > 0) {
+        problems.push(`Required team(s) not complete: ${incompleteRequired.join(", ")}. Every non-optional task must be accepted.`);
+      }
+      problems.push(...gateEval.failures);
+      if (problems.length > 0) {
+        sw.phase = "FINAL_GATE";
+        for (const r of gateEval.results) {
+          if (!r.passed) this.emit(sw, "gate_failed", { gate_id: r.gate_id, notes: r.notes });
+        }
+        this.emit(sw, "merge_blocked", { problems });
+        this.checkpoint(sw);
+        throw new Error(`swarm_merge blocked (${problems.length} issue(s)):\n- ${problems.join("\n- ")}`);
+      }
     }
 
-    const final: FinalDeliverable = {
+    sw.phase = "FINAL_GATE";
+    return {
       swarm_id: sw.swarm_id,
       request: sw.request,
       domain: plan.domain,
@@ -1245,25 +1952,59 @@ export class SwarmCoordinator {
       summary: params.summary ?? `Integrated ${teamDeliverables.length} team deliverable(s) for "${sw.request}".`,
       integration_order: order,
       team_deliverables: teamDeliverables,
-      gate_results: gates,
+      gate_results: gateEval.results,
       known_issues: knownIssues,
       usage: this.getBudget(sw.swarm_id),
       models_used: modelsUsed,
       created_at: nowIso(),
     };
-
-    sw.final = final;
-    sw.phase = "DELIVER";
-    sw.updated_at = nowIso();
-    this.emit(sw, "swarm_delivered", { teams: teamDeliverables.length, issues: knownIssues.length });
-    this.checkpoint(sw);
-    return final;
   }
 
-  terminateSwarm(swarmId: string, reason = "Terminated by caller"): FinalDeliverable {
+  private evaluateGates(
+    sw: SwarmRecord,
+    plan: SwarmPlan,
+    provided: Array<{ gate_id: string; passed: boolean; notes?: string }> | undefined,
+    knownIssues: string[],
+    autoPassAbsent = true
+  ): { results: Array<{ gate_id: string; passed: boolean; notes?: string }>; failures: string[] } {
+    const results: Array<{ gate_id: string; passed: boolean; notes?: string }> = [];
+    const failures: string[] = [];
+    const hasBlockingIssues = knownIssues.some((i) => i.startsWith("[blocker]") || i.startsWith("[error]"));
+
+    for (const g of plan.gates) {
+      const explicit = provided?.find((r) => r.gate_id === g.gate_id);
+      let passed: boolean;
+      let notes: string;
+      if (explicit) {
+        // An explicit gate_results entry is the human/host sign-off channel,
+        // and the only way to satisfy a requires_human gate.
+        passed = explicit.passed === true;
+        notes = explicit.notes ?? (passed ? "Explicitly passed via gate_results." : "Explicitly failed via gate_results.");
+      } else if (g.requires_human) {
+        passed = false;
+        notes = "requires_human: must be explicitly confirmed with a passing gate_results entry (human sign-off).";
+      } else if (autoPassAbsent) {
+        passed = !hasBlockingIssues;
+        notes = "Auto-evaluated against open issues.";
+      } else {
+        passed = false;
+        notes = "No gate evidence recorded before termination; gate is not passed.";
+      }
+      results.push({ gate_id: g.gate_id, passed, notes });
+      if (!passed) failures.push(`Gate "${g.gate_id}" not passed: ${notes}`);
+    }
+
+    return { results, failures };
+  }
+
+  terminateSwarm(
+    swarmId: string,
+    reason = "Terminated by caller",
+    opts?: { gate_results?: Array<{ gate_id: string; passed: boolean; notes?: string }> }
+  ): FinalDeliverable {
     const sw = this.getSwarm(swarmId);
     const partial = sw.blackboard.plan
-      ? this.mergeSwarm({ swarm_id: swarmId, summary: `Partial results on termination: ${reason}` })
+      ? this.integrate(sw, { summary: `Partial results on termination: ${reason}`, gate_results: opts?.gate_results }, false)
       : {
           swarm_id: sw.swarm_id,
           request: sw.request,
@@ -1290,6 +2031,7 @@ export class SwarmCoordinator {
 
   getStatus(swarmId: string): Record<string, unknown> {
     const sw = this.getSwarm(swarmId);
+    const tracker = this.budgets.get(swarmId)!;
     const tasks = Object.values(sw.tasks);
     const byStatus: Record<string, number> = {};
     for (const t of tasks) byStatus[t.status] = (byStatus[t.status] ?? 0) + 1;
@@ -1311,11 +2053,256 @@ export class SwarmCoordinator {
       tasks_summary: { total: tasks.length, by_status: byStatus },
       open_issues: sw.blackboard.issues.filter((i) => i.status === "open"),
       budget: this.getBudget(swarmId),
+      budget_mode: sw.config.budgets?.conservative === true ? "conservative" : "default",
+      budget_reserved: tracker.getReserved(),
+      budget_exposure: tracker.getExposure(),
+      budget_overspend: tracker.getOverspend(),
       fallbacks_taken: sw.events.filter((e) => e.type === "fallback_taken").map((e) => e.payload),
       contracts_count: Object.keys(sw.blackboard.contracts).length,
       messages_count: sw.blackboard.messages.length,
+      mailbox_pending: sw.blackboard.messages.filter((m) => !m.consumed_by).length,
+      artifacts_count: Object.keys(sw.artifacts ?? {}).length,
       updated_at: sw.updated_at,
     };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Durable checkpoints & validated restart recovery
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Integration contract: load, validate, and recover a swarm from a checkpoint.
+   * Ownership is single-process and local-only: a live foreign owner's lock
+   * (initializer or resumer) rejects the resume before any read or mutation; a
+   * same-process re-resume (fresh server handoff) takes over; a dead owner's
+   * stale lock is reclaimed. The checkpoint is read and validated only AFTER
+   * the lock is held, so recovery never acts on bytes read before ownership.
+   * Failed validation releases the lock and leaves the prior checkpoint
+   * untouched. Orphaned temp writes from crashed writers of this checkpoint
+   * are swept after the lock is held. This is not a distributed lock.
+   */
+  async resumeSwarm(checkpointPath: string): Promise<SwarmRecord> {
+    const safePath = resolveSafeCheckpointPath(checkpointPath);
+    let token: string;
+    try {
+      token = acquireCheckpointLock(safePath);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+        throw new Error(`Cannot read checkpoint "${safePath}": ${(e as Error).message}`);
+      }
+      throw e;
+    }
+    let sw: SwarmRecord;
+    try {
+      let raw: string;
+      try {
+        raw = fs.readFileSync(safePath, "utf-8");
+      } catch (e) {
+        throw new Error(`Cannot read checkpoint "${safePath}": ${(e as Error).message}`);
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        throw new Error(`Checkpoint "${safePath}" is not valid JSON.`);
+      }
+      sw = this.validateCheckpoint(parsed, safePath);
+    } catch (e) {
+      // A rejected resume leaves neither state nor lock behind, and never
+      // mutates the prior checkpoint.
+      releaseCheckpointLock(safePath, token);
+      throw e;
+    }
+    this.checkpointTokens.set(safePath, token);
+    cleanupOrphanCheckpointTemps(safePath);
+    // Tracker options are persisted in config.budgets; reconstruct the same
+    // admission mode (conservative or default) the run had before the restart.
+    const budget = new BudgetTracker(budgetTrackerOptionsFromConfig(sw.config.budgets));
+    this.restoreBudget(sw, budget);
+    this.reconcileRecovered(sw);
+
+    this.swarms.set(sw.swarm_id, sw);
+    this.budgets.set(sw.swarm_id, budget);
+    this.inflight.delete(sw.swarm_id);
+    this.pumps.delete(sw.swarm_id);
+    this.completions.delete(sw.swarm_id);
+    sw.checkpoint_path = safePath;
+    sw.recovered_at = nowIso();
+    sw.updated_at = nowIso();
+    this.emit(sw, "swarm_recovered", {
+      swarm_id: sw.swarm_id,
+      tasks: Object.keys(sw.tasks).length,
+      accepted: Object.values(sw.tasks).filter((t) => t.status === "accepted").length,
+      restored_tokens: budget.snapshot(sw.config).total_tokens,
+    });
+    this.checkpoint(sw);
+    return sw;
+  }
+
+  private validateCheckpoint(parsed: unknown, sourcePath: string): SwarmRecord {
+    if (!parsed || typeof parsed !== "object") {
+      throw new Error(`Checkpoint "${sourcePath}" is not a swarm record object.`);
+    }
+    const rec = parsed as Partial<SwarmRecord>;
+    const required: Array<[string, unknown]> = [
+      ["swarm_id", rec.swarm_id],
+      ["request", rec.request],
+      ["config", rec.config],
+      ["limits", rec.limits],
+      ["classification", rec.classification],
+      ["teams", rec.teams],
+      ["tasks", rec.tasks],
+      ["blackboard", rec.blackboard],
+    ];
+    for (const [name, value] of required) {
+      if (value === undefined || value === null) {
+        throw new Error(`Checkpoint "${sourcePath}" is missing required field "${name}".`);
+      }
+    }
+    if (typeof rec.swarm_id !== "string" || typeof rec.config !== "object" || typeof rec.teams !== "object" || typeof rec.tasks !== "object") {
+      throw new Error(`Checkpoint "${sourcePath}" has malformed core fields.`);
+    }
+    try {
+      budgetTrackerOptionsFromConfig(rec.config.budgets);
+    } catch (e) {
+      throw new Error(`Checkpoint "${sourcePath}" has invalid budget options: ${(e as Error).message}`);
+    }
+    if (typeof rec.schema_version === "number" && rec.schema_version > CHECKPOINT_SCHEMA_VERSION) {
+      throw new Error(
+        `Checkpoint "${sourcePath}" uses schema_version ${rec.schema_version}, newer than supported ${CHECKPOINT_SCHEMA_VERSION}.`
+      );
+    }
+    const validStatuses = new Set(Object.keys(TASK_TRANSITIONS));
+    const tasks = rec.tasks as Record<string, TaskRecord>;
+    for (const [key, task] of Object.entries(tasks)) {
+      if (!task || typeof task !== "object" || !validStatuses.has(task.status)) {
+        throw new Error(`Checkpoint "${sourcePath}" contains a task with an invalid status.`);
+      }
+      if (task.task_id !== key) {
+        throw new Error(`Checkpoint "${sourcePath}" task key "${key}" does not match task_id "${task.task_id ?? "(missing)"}".`);
+      }
+      if (!task.spec || typeof task.spec !== "object") {
+        throw new Error(`Checkpoint "${sourcePath}" task "${key}" is missing its spec.`);
+      }
+      const deps = task.spec.depends_on;
+      if (deps === undefined) continue;
+      if (!Array.isArray(deps) || deps.some((d) => typeof d !== "string")) {
+        throw new Error(`Checkpoint "${sourcePath}" task "${key}" has a malformed depends_on; expected an array of task_id strings.`);
+      }
+      if (deps.includes(key)) {
+        throw new Error(`Checkpoint "${sourcePath}" task "${key}" depends on itself.`);
+      }
+      for (const depId of deps) {
+        if (!Object.hasOwn(tasks, depId)) {
+          throw new Error(`Checkpoint "${sourcePath}" task "${key}" depends_on unknown task_id "${depId}".`);
+        }
+      }
+    }
+    // Whole-graph cycle check: a persisted cycle would strand every task in it
+    // in pending_deps forever, so refuse the checkpoint instead of resuming it.
+    const state = new Map<string, 0 | 1>(); // 0 = visiting, 1 = done
+    const hasCycle = (id: string): boolean => {
+      if (state.get(id) === 1) return false;
+      if (state.get(id) === 0) return true;
+      state.set(id, 0);
+      for (const next of tasks[id]?.spec.depends_on ?? []) {
+        if (hasCycle(next)) return true;
+      }
+      state.set(id, 1);
+      return false;
+    };
+    for (const id of Object.keys(tasks)) {
+      if (hasCycle(id)) {
+        throw new Error(`Checkpoint "${sourcePath}" contains a dependency cycle involving task "${id}".`);
+      }
+    }
+    const sw = rec as SwarmRecord;
+    sw.schema_version = CHECKPOINT_SCHEMA_VERSION;
+    sw.artifacts = sw.artifacts ?? {};
+    sw.events = sw.events ?? [];
+    sw.call_logs = sw.call_logs ?? [];
+    return sw;
+  }
+
+  /**
+   * Restore budget accounting. Prefers BudgetTracker.restore(snapshot) when the
+   * pipeline provides it; otherwise deterministically replays the persisted call
+   * logs so totals, per-bucket usage, and threshold flags are reconstructed.
+   */
+  private restoreBudget(sw: SwarmRecord, budget: BudgetTracker): void {
+    const withRestore = budget as BudgetTracker & { restore?: (snapshot: BudgetSnapshot) => void };
+    if (sw.budget_snapshot && typeof withRestore.restore === "function") {
+      withRestore.restore(sw.budget_snapshot);
+      return;
+    }
+    for (const log of sw.call_logs) {
+      budget.record(sw.config, log.alias, log.tier, log.team_id, log.usage, log.error !== null, log.fallback_from !== null);
+    }
+  }
+
+  /**
+   * Reconcile state that was in flight at checkpoint time. Accepted work is never
+   * re-executed. A task caught mid-execution ("running") has an unknown outcome,
+   * so it is marked failed-interrupted (retryable) rather than automatically
+   * re-run, preventing duplicate provider calls and duplicate side effects.
+   */
+  private reconcileRecovered(sw: SwarmRecord): void {
+    sw.artifacts = sw.artifacts ?? {};
+    for (const task of Object.values(sw.tasks)) {
+      if (task.status === "accepted" && !sw.artifacts[task.task_id]) {
+        const version = task.artifact_version ?? 1;
+        sw.artifacts[task.task_id] = {
+          artifact_id: shortId("art"),
+          task_id: task.task_id,
+          swarm_id: sw.swarm_id,
+          team_id: task.team_id,
+          role_id: task.specialist_role,
+          version,
+          deliverable: task.envelope?.deliverable ?? null,
+          produced_by: task.produced_by,
+          objective: task.spec.objective,
+          accepted_at: task.updated_at,
+        };
+      }
+      if (task.status === "running") {
+        task.error = {
+          code: "unknown",
+          message:
+            "Execution interrupted by restart; outcome unknown. Continue with retry_interrupted: true to retry this task with the same task ID, or re-dispatch explicitly.",
+          retryable: true,
+        };
+        task.completed_at = nowIso();
+        task.interrupted_at = nowIso();
+        this.transition(sw, task, "failed");
+        this.addIssue(
+          sw,
+          "warning",
+          task.agent_id,
+          `Task ${task.task_id} interrupted by restart`,
+          "Marked failed-interrupted; retry requires explicit consent (retry_interrupted: true) and preserves the task ID."
+        );
+        this.emit(sw, "task_interrupted", { task_id: task.task_id });
+      }
+    }
+    // Reconcile persisted status inconsistencies so a recovered graph neither
+    // strands dependents nor spins the scheduler: a queued task whose deps are
+    // not accepted goes back to pending_deps, and rejected upstreams re-block
+    // their transitive pending chains (checkpoints may predate the blocking).
+    for (const task of Object.values(sw.tasks)) {
+      if (task.status === "queued" && !this.depsMet(sw, task)) {
+        this.transition(sw, task, "pending_deps");
+      }
+    }
+    for (const task of Object.values(sw.tasks)) {
+      if (task.status === "rejected") this.blockDependents(sw, task.task_id);
+    }
+    for (const team of Object.values(sw.teams)) {
+      for (const s of team.specialists) {
+        if (s.status === "working") s.status = "idle";
+      }
+      if (team.lead?.status === "working") team.lead.status = "idle";
+    }
+    if (sw.orchestrator?.status === "working") sw.orchestrator.status = "idle";
   }
 
   private safeResolvePreview(config: SwarmConfig, agent: { tier: Tier; team_id?: string; role_id?: string; model_hint?: string; assigned_model?: string }, taskOverride?: string): string {
@@ -1403,18 +2390,73 @@ export class SwarmCoordinator {
     });
   }
 
+  /**
+   * Durable, atomic checkpoint: serialize (with secrets redacted), write to a
+   * temp file, fsync, then atomically rename over the target. A failure throws
+   * so callers never assume persistence that did not happen. Writes only while
+   * this coordinator still holds the current ownership token (see
+   * assertCheckpointOwnership).
+   */
   private checkpoint(sw: SwarmRecord): void {
     if (!sw.checkpoint_path) return;
+    const budget = this.budgets.get(sw.swarm_id);
+    if (budget) sw.budget_snapshot = budget.snapshot(sw.config);
+    sw.schema_version = CHECKPOINT_SCHEMA_VERSION;
+
+    const safePath = resolveSafeCheckpointPath(sw.checkpoint_path);
+    this.assertCheckpointOwnership(safePath);
+    const dir = path.dirname(safePath);
+    fs.mkdirSync(dir, { recursive: true });
+    const serialized = redactSecrets(JSON.stringify(sw, null, 2));
+    const tmpPath = `${safePath}.tmp-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
+    const fd = fs.openSync(tmpPath, "w", 0o600);
     try {
-      const safePath = resolveSafeCheckpointPath(sw.checkpoint_path);
-      const dir = path.dirname(safePath);
-      fs.mkdirSync(dir, { recursive: true });
-      const serialized = redactSecrets(JSON.stringify(sw, null, 2));
-      fs.writeFileSync(safePath, serialized, { encoding: "utf-8", mode: 0o600 });
-    } catch {
-      // Checkpoint failure is non-fatal
+      fs.writeFileSync(fd, serialized, { encoding: "utf-8" });
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
     }
+    fs.renameSync(tmpPath, safePath);
   }
+
+  /**
+   * Single-owner writer guard. A coordinator may write only while it holds the
+   * CURRENT ownership token for the checkpoint: after a fresh coordinator
+   * takes over (same-pid recovery handoff or stale-lock reclaim), the previous
+   * coordinator's late writes must not clobber the new owner's state. Pid
+   * alone cannot distinguish the two coordinators, so the token is checked.
+   * Intentional same-process recovery is unaffected: a re-acquire re-stamps
+   * this coordinator's token.
+   */
+  private assertCheckpointOwnership(safePath: string): void {
+    const expected = this.checkpointTokens.get(safePath);
+    const holder = readCheckpointLock(safePath);
+    if (expected && holder && holder.pid === process.pid && holder.token === expected) return;
+    const reason = !expected
+      ? "this coordinator never acquired ownership (use initSwarm or resumeSwarm)"
+      : !holder
+        ? "the ownership lock is missing"
+        : holder.pid !== process.pid
+          ? `live process ${holder.pid} on host "${holder.hostname}" owns the lock`
+          : "a newer coordinator in this process took over";
+    throw new Error(
+      `Checkpoint "${safePath}" ownership lost: ${reason}. ` +
+        `This coordinator is no longer the single owner; resume the checkpoint again before writing.`
+    );
+  }
+}
+
+/**
+ * Explicit scoped broadcast address: "team:<id>:all" fans out to every agent
+ * of the team (lead + specialists) as separate direct records. Returns the
+ * team_id, or undefined for any other address (plain "team:<id>" stays a
+ * lead-only address).
+ */
+export function parseBroadcastAddress(to: string): string | undefined {
+  if (!to.startsWith("team:") || !to.endsWith(":all")) return undefined;
+  const teamId = to.slice(5, -4);
+  if (!teamId || teamId.includes(":")) return undefined;
+  return teamId;
 }
 
 export function resolveSafeCheckpointPath(requestedPath: string): string {

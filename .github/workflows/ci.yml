@@ -40,8 +40,11 @@ jobs:
       - name: Build
         run: npm run build
 
-      - name: Run tests
+      - name: Run server tests
         run: npm test
+
+      - name: Run viewer tests
+        run: node viewer/test.js
 
       - name: Smoke-test stdio MCP initialize handshake
         run: |

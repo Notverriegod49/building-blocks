@@ -1,16 +1,24 @@
-const done = (n) => ["accepted", "done", "completed"].includes(n.status);
+const tone = (n) => n.state?.tone;
+const done = (n) =>
+  tone(n) ? tone(n) === "done" : ["accepted", "done", "completed"].includes(n.status);
+const executing = (n) =>
+  tone(n) ? tone(n) === "active" : ["working", "running", "active"].includes(n.status);
+const reviewing = (n) =>
+  tone(n) ? tone(n) === "review" : ["awaiting_review", "revision_requested"].includes(n.status);
+const blocked = (n) =>
+  tone(n) ? tone(n) === "bad" : ["blocked", "failed", "rejected"].includes(n.status);
+const waiting = (n) =>
+  tone(n) ? tone(n) === "wait" : ["queued", "pending_deps", "frozen_budget"].includes(n.status);
 export function overview(data, esc, provider, status, icon, Workflow, Network) {
   const [root, ...all] = data.nodes;
   const specialists = all.filter((n) => n.tier === 2);
   const accepted = specialists.filter(done).length;
-  const review = specialists.filter(
-    (n) => n.status === "awaiting_review",
-  ).length;
-  const working = specialists.filter((n) =>
-    ["working", "running"].includes(n.status),
-  ).length;
+  const review = specialists.filter(reviewing).length;
+  const working = specialists.filter(executing).length;
+  const stuck = specialists.filter(blocked).length;
+  const queued = specialists.filter(waiting).length;
   const summary = `<article class="mission"><div class="owner">${icon(Workflow, 20)} ${esc(root.title)} ${provider(root)}</div>
- <h2>${esc(root.work)}</h2><div class="counts"><strong>${working} working</strong><span>${review} in review</span><span>${accepted} of ${specialists.length} specialists done</span></div></article>`;
+ <h2>${esc(root.work)}</h2><div class="counts"><strong>${working} executing</strong><span>${review} in review</span>${queued ? `<span class="queued">${queued} queued</span>` : ""}${stuck ? `<span class="stuck">${stuck} blocked or failed</span>` : ""}<span>${accepted} of ${specialists.length} specialists done</span></div></article>`;
   return (
     summary +
     '<div class="teams">' +

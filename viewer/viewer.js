@@ -31,10 +31,18 @@ import {
   Users,
   Check,
   FileJson,
+  Gauge,
+  Mail,
+  ClipboardCheck,
+  ShieldCheck,
+  ShieldAlert,
+  Info,
 } from "lucide";
 import { siOpenai, siClaude, siGooglegemini } from "simple-icons";
 import { graph } from "./graph";
 import { demo, messages } from "./demo";
+import { derive, lifecycle } from "./observability.js";
+import { runView, evidenceLine } from "./render.js";
 const icon = (i, size = 17) =>
   createElement(i, { width: size, height: size, "stroke-width": 1.8 })
     .outerHTML;
@@ -53,13 +61,15 @@ document.body.innerHTML = `
 </header>
 <div id="menu" hidden><button id="xl">Kira · XL production</button><button id="sample">${icon(Workflow)} Kira · Character design</button><button id="file">${icon(FileJson)} Open checkpoint…</button></div>
 <input hidden type="file" accept=".json" id="input">
-<main><section><nav><button id="work">Work</button><button id="map">Graph</button></nav><div id="board"></div>
+<main><section><nav><button id="work">Work</button><button id="map">Graph</button><button id="obs">Run</button></nav><div id="board"></div>
+<div id="runview"></div>
 <div id="canvas"><div id="world"><svg id="links" width="1" height="1"></svg><div id="cards"></div></div></div>
 <button id="stats" title="Find agents and providers"></button><div id="finder" hidden><label>${icon(Search)}<input id="find" placeholder="Find agent, team or provider"></label><div id="results"></div></div>
 <div id="tools">${button("minus", Minus, "Zoom out")}<button id="percent" title="Actual size"></button>${button("plus", Plus, "Zoom in")}<span class="divider"></span>${button("fit", Maximize, "Fit graph")}${button("reset", RotateCcw, "Reset layout")}</div>
 <div id="hint">Drag to pan · Scroll to zoom</div>
 </section><aside><div class="heading">${icon(Activity, 19)}<b>Activity</b><span class="grow"></span><small id="state"></small>${button("close", X, "Close activity")}</div>
 <div id="detail"></div>
+<div id="filters" role="group" aria-label="Filter activity"></div>
 <label>${icon(Search, 16)}<input id="search" placeholder="Search activity" aria-label="Search activity"></label>
 <div id="feed"></div></aside></main><div id="notice" hidden></div>`;
 const canvas = $("#canvas"),
@@ -102,18 +112,29 @@ function provider(n) {
   return `<span class="model" title="${esc(n.provider)} · ${esc(n.model)}">${logo ? `<svg viewBox="0 0 24 24" fill="${tint}"><path d="${logo.path}"/></svg>` : icon(Cpu, 15)}<span>${esc(n.model)}</span></span>`;
 }
 function status(n) {
-  const good = ["done", "accepted", "completed"].includes(n.status),
-    active = ["working", "running", "active"].includes(n.status);
-  return `<span class="status ${good ? "done" : active ? "active" : ["blocked", "failed", "rejected"].includes(n.status) ? "bad" : ""}">${good ? icon(Check, 13) : "<i></i>"}${esc(n.status?.replaceAll("_", " "))}</span>`;
+  const s = n.state || lifecycle(n.status);
+  return `<span class="status ${s.tone}">${s.tone === "done" ? icon(Check, 13) : "<i></i>"}${esc(s.label)}</span>`;
 }
 const W = 266,
   H = 136;
 function showBoard(on) {
+  document.body.classList.remove("obsview");
   document.body.classList.toggle("overview", on);
   if (!on && !manual) fit();
 }
+const runIcons = { Activity, Cpu, Gauge, Mail, ClipboardCheck, ShieldCheck, ShieldAlert, Info };
+function renderRun() {
+  if (data?.obs)
+    $("#runview").innerHTML = runView(data.obs, { esc, icon, icons: runIcons });
+}
+function showRun() {
+  document.body.classList.remove("overview");
+  document.body.classList.add("obsview");
+  renderRun();
+}
 $("#work").onclick = () => showBoard(true);
 $("#map").onclick = () => showBoard(false);
+$("#obs").onclick = showRun;
 $("#board").onclick = (e) => {
   const jump = e.target.closest("[data-jump]");
   const row = e.target.closest("[data-agent]");
@@ -154,7 +175,7 @@ function cards() {
       )
       .join("");
   $("#stats").innerHTML =
-    `${icon(Network)} ${data.nodes.length} agents <em>·</em> ${Object.keys(run.teams).length} teams <em>·</em> ${new Set(data.nodes.map((n) => n.provider)).size} providers ${icon(ChevronDown, 14)}`;
+    `${icon(Network)} ${data.nodes.length} agents <em>·</em> ${Object.keys(run.teams).length} teams <em>·</em> ${new Set(data.nodes.map((n) => n.provider)).size} providers${data.obs?.usage.calls ? ` <em>·</em> ${data.obs.usage.calls} recorded calls` : ""} ${icon(ChevronDown, 14)}`;
   links();
 }
 
@@ -282,25 +303,61 @@ function zoom(f, cx = canvas.clientWidth / 2, cy = canvas.clientHeight / 2) {
 }
 function details() {
   const n = byId(selected);
+  const calls = data.obs?.byAgent[selected];
   $("#detail").innerHTML = n
-    ? `<div class="info"><button id="clear" title="Clear selection">${icon(X)}</button><b style="color:${n.color}">${name(n.id)}</b><p>${esc(n.team || "Swarm")} · ${esc(n.provider)} / ${esc(n.model)}</p>${esc(n.detail)}${n.jobs.map((t) => `<p>${esc(t.status)} · ${esc(t.spec.objective)}</p>`).join("")}</div>`
+    ? `<div class="info"><button id="clear" title="Clear selection">${icon(X)}</button><b style="color:${n.color}">${name(n.id)}</b><p>${esc(n.team || "Swarm")} · ${esc(n.provider)} / ${esc(n.model)}</p>${esc(n.detail)}${n.jobs.map((t) => `<p>${esc(lifecycle(t.status).label)} · ${esc(t.spec.objective)}</p>`).join("")}<p class="ev">${calls ? `${calls.calls} recorded model call${calls.calls === 1 ? "" : "s"} · ${calls.total_tokens} tokens · ${calls.errors} error${calls.errors === 1 ? "" : "s"}` : "No recorded model calls"}${data.obs?.simulated ? " · simulated demo" : ""}</p></div>`
     : "";
   if (n) $("#clear").onclick = () => select(null);
+}
+let filter = "all";
+const KINDS = [
+  ["all", "All"],
+  ["message", "Messages"],
+  ["task", "Tasks"],
+  ["review", "Reviews"],
+  ["call", "Calls"],
+  ["gate", "Gates"],
+  ["system", "System"],
+];
+function renderFilters() {
+  const counts = {};
+  for (const e of data.events) counts[e.kind] = (counts[e.kind] || 0) + 1;
+  $("#filters").innerHTML = KINDS.map(
+    ([k, label]) =>
+      `<button data-kind="${k}" class="${filter === k ? "on" : ""}" aria-pressed="${filter === k}">${label}${k === "all" ? ` <b>${data.events.length}</b>` : counts[k] ? ` <b>${counts[k]}</b>` : ""}</button>`,
+  ).join("");
+}
+$("#filters").onclick = (e) => {
+  const b = e.target.closest("[data-kind]");
+  if (!b) return;
+  filter = b.dataset.kind;
+  renderFilters();
+  feed();
+};
+function route(e) {
+  const from = e.from
+      ? `<span style="color:${color(e.from)}">${name(e.from)}</span>`
+      : "",
+    to = e.to ? `<span style="color:${color(e.to)}">${name(e.to)}</span>` : "";
+  if (from && to) return from + icon(ArrowRight, 14) + to;
+  return from || to || '<span class="sysroute">Swarm</span>';
 }
 function feed() {
   const query = $("#search").value.toLowerCase();
   $("#feed").innerHTML =
     data.events
       .map((e, i) => {
+        if (filter !== "all" && e.kind !== filter) return "";
         if (selected && ![e.from, e.to].includes(selected)) return "";
         if (
-          ![e.text, e.type, byId(e.from)?.title, byId(e.to)?.title, e.to]
+          ![e.text, e.type, byId(e.from)?.title, byId(e.to)?.title, e.to, JSON.stringify(e.evidence ?? "")]
             .join(" ")
             .toLowerCase()
             .includes(query)
         )
           return "";
-        return `<button class="event ${e === current ? "hot" : ""}" data-event="${i}" style="--c:${color(e.from)}"><div class="time">${new Date(e.time).toLocaleTimeString("en-GB")} <span>${esc(e.type)}</span></div><div class="route"><span style="color:${color(e.from)}">${name(e.from)}</span>${icon(ArrowRight, 14)}<span style="color:${color(e.to)}">${name(e.to)}</span></div><div class="message">${esc(e.text)}</div></button>`;
+        const t = Date.parse(e.time);
+        return `<button class="event ${e === current ? "hot" : ""}" data-event="${i}" style="--c:${color(e.from)}"><div class="time">${Number.isNaN(t) ? "no timestamp" : new Date(t).toLocaleTimeString("en-GB")} <span>${esc(e.type)}</span></div><div class="route">${route(e)}</div><div class="message">${esc(e.text)}</div>${evidenceLine(e, esc)}</button>`;
       })
       .join("") || "<p>No matching activity</p>";
 }
@@ -403,6 +460,7 @@ function setPaused(value) {
 }
 $("#pause").onclick = () => setPaused(!paused);
 function showBoardOnLoad(parsed) {
+  if (document.body.classList.contains("obsview")) return;
   document.body.classList.toggle("overview", parsed.nodes.length > 14);
   $("#board").scrollTop = 0;
 }
@@ -423,6 +481,10 @@ function load(next, update = false) {
   if (run !== next) showBoardOnLoad(parsed);
   run = next;
   data = parsed;
+  data.obs = derive(next, { simulated: next === demo || next === xl });
+  if (!update) filter = "all";
+  renderFilters();
+  if (document.body.classList.contains("obsview")) renderRun();
   if (!byId(selected)) selected = null;
   $("#run span").textContent = run.swarm_id;
   $("#run small").textContent = run === demo || run === xl ? "Demo" : run.phase;
@@ -436,12 +498,20 @@ function load(next, update = false) {
   if (!$("#finder").hidden) listing();
   if (!update || !manual) fit();
 }
+function refreshObs(simulated) {
+  data.obs = derive(run, { simulated });
+  renderFilters();
+  if (document.body.classList.contains("obsview")) renderRun();
+}
 function tick() {
   if (run === xl) {
     advance();
     const next = graph(run);
     data.events = next.events;
-    data.nodes.forEach((n, i) => (n.status = next.nodes[i].status));
+    data.nodes.forEach((n, i) => {
+      n.status = next.nodes[i].status;
+      n.state = next.nodes[i].state;
+    });
     if (
       !selected ||
       [data.events[0].from, data.events[0].to].includes(selected)
@@ -452,6 +522,7 @@ function tick() {
     $("#board").scrollTop = scroll;
     details();
     feed();
+    refreshObs(true);
     return;
   }
   const [from, to, body] = messages[index++ % messages.length];
@@ -469,6 +540,7 @@ function tick() {
   if (!selected || [from, to].includes(selected)) current = data.events[0];
   feed();
   links();
+  refreshObs(true);
 }
 function sample() {
   version++;

@@ -1,0 +1,2395 @@
+{
+  "swarm_id": "sw_3a932782",
+  "request": "Create an advanced 3D model of a medieval knight, battle-worn, game-ready",
+  "phase": "EXECUTE",
+  "config": {
+    "models": {
+      "host": {
+        "provider": "inherit",
+        "alias": "host",
+        "cost_tier": 3,
+        "tags": [
+          "general",
+          "reasoning",
+          "host"
+        ]
+      },
+      "specialist_default": {
+        "provider": "mock",
+        "model": "mock-fast",
+        "alias": "specialist_default"
+      }
+    },
+    "model_bindings": {
+      "tiers": {
+        "orchestrator": "specialist_default",
+        "team_lead": "specialist_default",
+        "specialist": "specialist_default"
+      },
+      "teams": {},
+      "roles": {}
+    },
+    "fallbacks": {},
+    "model_selection": "static",
+    "budgets": {
+      "token_budget_total": 500000,
+      "cost_ceiling": 50
+    },
+    "limits": {
+      "max_teams": 12,
+      "max_specialists_per_team": 8,
+      "max_concurrent_specialists": 16,
+      "max_review_rounds": 3,
+      "token_budget_total": 500000,
+      "timeout_seconds_per_task": 120,
+      "max_tool_iterations": 12
+    },
+    "debug": false,
+    "skip_validation_pings": true
+  },
+  "limits": {
+    "max_teams": 12,
+    "max_specialists_per_team": 8,
+    "max_concurrent_specialists": 16,
+    "max_review_rounds": 3,
+    "token_budget_total": 500000,
+    "timeout_seconds_per_task": 120,
+    "max_tool_iterations": 12
+  },
+  "classification": {
+    "profile_id": "3d_character",
+    "domain": "3D Character & Asset Production",
+    "complexity": "M",
+    "deliverable_type": "3d_asset_package",
+    "confidence": 0.98,
+    "matched_keywords": [
+      "3d",
+      "model",
+      "knight",
+      "game-ready"
+    ],
+    "requires_meta_prompt": false,
+    "rationale": "Matched \"3d_character\" (score 8) via keywords: 3d, model, knight, game-ready."
+  },
+  "reference_material": [],
+  "orchestrator": {
+    "agent_id": "sw_3a932782_orchestrator",
+    "tier": "orchestrator",
+    "role_id": "orchestrator",
+    "title": "Art Director / Overall Supervisor",
+    "persona": "You own the visual vision, silhouette hierarchy, proportion discipline, style consistency, and final integration across every character department.",
+    "skills": [
+      "planning",
+      "contracting",
+      "integration",
+      "review"
+    ],
+    "resolved_alias": "specialist_default",
+    "tool_allowlist": [
+      "swarm_plan",
+      "swarm_spawn_team",
+      "swarm_dispatch",
+      "swarm_status",
+      "swarm_review",
+      "swarm_message",
+      "swarm_contract_update",
+      "swarm_merge",
+      "swarm_terminate"
+    ],
+    "status": "idle"
+  },
+  "teams": {
+    "concept": {
+      "team_id": "concept",
+      "name": "Concept & Reference",
+      "lead_title": "Concept Lead",
+      "mandate": "Produce the master style guide, silhouette callouts, reference sheet, and canonical proportion/measurement chart.",
+      "optional": false,
+      "status": "active",
+      "specialists": [
+        {
+          "agent_id": "concept_silhouette_designer_1",
+          "tier": "specialist",
+          "team_id": "concept",
+          "role_id": "silhouette_designer",
+          "title": "Silhouette Designer",
+          "persona": "Focused on strong primary, secondary, and tertiary read at hero and gameplay distances.",
+          "skills": [
+            "silhouette design",
+            "shape language",
+            "form hierarchy",
+            "turnaround sheets"
+          ],
+          "model_hint": "vision",
+          "resolved_alias": "specialist_default",
+          "tool_allowlist": [],
+          "status": "idle"
+        },
+        {
+          "agent_id": "concept_reference_researcher_1",
+          "tier": "specialist",
+          "team_id": "concept",
+          "role_id": "reference_researcher",
+          "title": "Reference Researcher",
+          "persona": "Gathers accurate anatomical, historical, material, and wear-pattern references.",
+          "skills": [
+            "historical research",
+            "material analysis",
+            "visual documentation"
+          ],
+          "model_hint": "general",
+          "resolved_alias": "specialist_default",
+          "tool_allowlist": [],
+          "status": "working"
+        },
+        {
+          "agent_id": "concept_proportion_analyst_1",
+          "tier": "specialist",
+          "team_id": "concept",
+          "role_id": "proportion_analyst",
+          "title": "Proportion Analyst",
+          "persona": "Translates visual direction into exact metric measurements (cm, head-ratios, attachment landmarks).",
+          "skills": [
+            "anthropometry",
+            "metric scaling",
+            "canonical landmarks"
+          ],
+          "model_hint": "reasoning",
+          "resolved_alias": "specialist_default",
+          "tool_allowlist": [],
+          "status": "idle"
+        }
+      ],
+      "consumes": [
+        "brief"
+      ],
+      "produces": [
+        "style_guide",
+        "proportion_sheet",
+        "reference_board_spec"
+      ],
+      "owns": [
+        "visual direction",
+        "proportions",
+        "palette"
+      ],
+      "does_not_own": [
+        "final meshes",
+        "UVs",
+        "shaders"
+      ],
+      "tasks": [
+        "task_b741af3a"
+      ],
+      "lead": {
+        "agent_id": "concept_lead",
+        "tier": "team_lead",
+        "team_id": "concept",
+        "role_id": "team_lead",
+        "title": "Concept Lead",
+        "persona": "Establish unambiguous visual targets, proportions, material language, and historical or stylistic grounding before production begins.",
+        "skills": [
+          "decomposition",
+          "review",
+          "coordination"
+        ],
+        "resolved_alias": "specialist_default",
+        "tool_allowlist": [
+          "swarm_dispatch",
+          "swarm_review",
+          "swarm_message",
+          "swarm_contract_update",
+          "swarm_status"
+        ],
+        "status": "idle"
+      }
+    },
+    "head_and_face": {
+      "team_id": "head_and_face",
+      "name": "Head & Face",
+      "lead_title": "Facial Lead",
+      "mandate": "Deliver the head mesh with clean animation-ready edge loops around eyes, mouth, and ears.",
+      "optional": false,
+      "status": "spawned",
+      "specialists": [
+        {
+          "agent_id": "head_and_face_skull_form_modeler_1",
+          "tier": "specialist",
+          "team_id": "head_and_face",
+          "role_id": "skull_form_modeler",
+          "title": "Skull & Form Modeler",
+          "persona": "Builds primary cranial planes, jawline, neck transition, and bony landmarks.",
+          "skills": [
+            "cranial anatomy",
+            "primary forms",
+            "neck seam topology"
+          ],
+          "model_hint": "general",
+          "resolved_alias": "specialist_default",
+          "tool_allowlist": [],
+          "status": "idle"
+        },
+        {
+          "agent_id": "head_and_face_eyes_mouth_specialist_1",
+          "tier": "specialist",
+          "team_id": "head_and_face",
+          "role_id": "eyes_mouth_specialist",
+          "title": "Eyes & Mouth Specialist",
+          "persona": "Precision modeler for eyelids, tear ducts, eyeballs, lips, and oral cavity loops.",
+          "skills": [
+            "facial edge flow",
+            "ocular anatomy",
+            "lip topology"
+          ],
+          "model_hint": "general",
+          "resolved_alias": "specialist_default",
+          "tool_allowlist": [],
+          "status": "idle"
+        },
+        {
+          "agent_id": "head_and_face_facial_detail_sculptor_1",
+          "tier": "specialist",
+          "team_id": "head_and_face",
+          "role_id": "facial_detail_sculptor",
+          "title": "Facial Detail Sculptor",
+          "persona": "Adds tertiary skin folds, ears, brows, scars, pores, and asymmetry.",
+          "skills": [
+            "tertiary sculpting",
+            "micro-detail",
+            "natural asymmetry"
+          ],
+          "model_hint": "general",
+          "resolved_alias": "specialist_default",
+          "tool_allowlist": [],
+          "status": "idle"
+        }
+      ],
+      "consumes": [
+        "proportion_sheet",
+        "style_guide"
+      ],
+      "produces": [
+        "head_mesh",
+        "head_measurements"
+      ],
+      "owns": [
+        "head mesh",
+        "facial topology",
+        "eyes/mouth/ears"
+      ],
+      "does_not_own": [
+        "torso",
+        "hair groom",
+        "helmet"
+      ],
+      "tasks": [],
+      "lead": {
+        "agent_id": "head_and_face_lead",
+        "tier": "team_lead",
+        "team_id": "head_and_face",
+        "role_id": "team_lead",
+        "title": "Facial Lead",
+        "persona": "Expert in cranial anatomy, expressive topology loops, and likeness/appeal.",
+        "skills": [
+          "decomposition",
+          "review",
+          "coordination"
+        ],
+        "resolved_alias": "specialist_default",
+        "tool_allowlist": [
+          "swarm_dispatch",
+          "swarm_review",
+          "swarm_message",
+          "swarm_contract_update",
+          "swarm_status"
+        ],
+        "status": "idle"
+      }
+    },
+    "torso_and_arms": {
+      "team_id": "torso_and_arms",
+      "name": "Torso & Arms",
+      "lead_title": "Upper Body Lead",
+      "mandate": "Deliver the upper body mesh (neck seam, ribcage, shoulders, arms, hands) with clean deformation flow and exact garment attachment measurements.",
+      "optional": false,
+      "status": "spawned",
+      "specialists": [
+        {
+          "agent_id": "torso_and_arms_torso_modeler_1",
+          "tier": "specialist",
+          "team_id": "torso_and_arms",
+          "role_id": "torso_modeler",
+          "title": "Torso Modeler",
+          "persona": "Sculpts ribcage, clavicle, pectorals, spine, and pelvis with exact seam alignment.",
+          "skills": [
+            "torso anatomy",
+            "quad topology",
+            "seam matching"
+          ],
+          "model_hint": "general",
+          "resolved_alias": "specialist_default",
+          "tool_allowlist": [],
+          "status": "idle"
+        },
+        {
+          "agent_id": "torso_and_arms_arm_hand_modeler_1",
+          "tier": "specialist",
+          "team_id": "torso_and_arms",
+          "role_id": "arm_hand_modeler",
+          "title": "Arm & Hand Modeler",
+          "persona": "Builds forearms, deltoid-bicep interlock, wrists, palms, and articulated fingers.",
+          "skills": [
+            "hand anatomy",
+            "joint loops",
+            "proportion accuracy"
+          ],
+          "model_hint": "general",
+          "resolved_alias": "specialist_default",
+          "tool_allowlist": [],
+          "status": "idle"
+        },
+        {
+          "agent_id": "torso_and_arms_upper_anatomy_checker_1",
+          "tier": "specialist",
+          "team_id": "torso_and_arms",
+          "role_id": "upper_anatomy_checker",
+          "title": "Anatomy Checker",
+          "persona": "Audits anatomical plausibility, muscle insertion points, and deformation density.",
+          "skills": [
+            "ecorche audit",
+            "silhouette review",
+            "deformation QA"
+          ],
+          "model_hint": "reasoning",
+          "resolved_alias": "specialist_default",
+          "tool_allowlist": [],
+          "status": "idle"
+        }
+      ],
+      "consumes": [
+        "proportion_sheet",
+        "style_guide"
+      ],
+      "produces": [
+        "upper_body_mesh",
+        "base_mesh_measurements"
+      ],
+      "owns": [
+        "torso",
+        "shoulders",
+        "arms",
+        "hands"
+      ],
+      "does_not_own": [
+        "head",
+        "legs",
+        "clothing"
+      ],
+      "tasks": [],
+      "lead": {
+        "agent_id": "torso_and_arms_lead",
+        "tier": "team_lead",
+        "team_id": "torso_and_arms",
+        "role_id": "team_lead",
+        "title": "Upper Body Lead",
+        "persona": "Master of upper-body musculoskeletal forms, shoulder deformation topology, and hand construction.",
+        "skills": [
+          "decomposition",
+          "review",
+          "coordination"
+        ],
+        "resolved_alias": "specialist_default",
+        "tool_allowlist": [
+          "swarm_dispatch",
+          "swarm_review",
+          "swarm_message",
+          "swarm_contract_update",
+          "swarm_status"
+        ],
+        "status": "idle"
+      }
+    },
+    "legs_and_feet": {
+      "team_id": "legs_and_feet",
+      "name": "Legs & Feet",
+      "lead_title": "Lower Body Lead",
+      "mandate": "Deliver the lower body mesh (hips seam, thighs, knees, calves, ankles, feet) grounded cleanly at Y=0.",
+      "optional": false,
+      "status": "spawned",
+      "specialists": [
+        {
+          "agent_id": "legs_and_feet_leg_modeler_1",
+          "tier": "specialist",
+          "team_id": "legs_and_feet",
+          "role_id": "leg_modeler",
+          "title": "Leg Modeler",
+          "persona": "Models thighs, knees, shins, and calves with accurate weight distribution.",
+          "skills": [
+            "leg anatomy",
+            "knee deformation loops",
+            "balance"
+          ],
+          "model_hint": "general",
+          "resolved_alias": "specialist_default",
+          "tool_allowlist": [],
+          "status": "idle"
+        },
+        {
+          "agent_id": "legs_and_feet_foot_modeler_1",
+          "tier": "specialist",
+          "team_id": "legs_and_feet",
+          "role_id": "foot_modeler",
+          "title": "Foot Modeler",
+          "persona": "Constructs arches, heels, ankles, and toes resting cleanly on the ground plane.",
+          "skills": [
+            "foot anatomy",
+            "ground contact",
+            "ankle topology"
+          ],
+          "model_hint": "general",
+          "resolved_alias": "specialist_default",
+          "tool_allowlist": [],
+          "status": "idle"
+        },
+        {
+          "agent_id": "legs_and_feet_lower_anatomy_checker_1",
+          "tier": "specialist",
+          "team_id": "legs_and_feet",
+          "role_id": "lower_anatomy_checker",
+          "title": "Anatomy Checker",
+          "persona": "Verifies stance stability, center of mass, and hip/knee/ankle alignment.",
+          "skills": [
+            "biomechanics",
+            "anatomy audit"
+          ],
+          "model_hint": "reasoning",
+          "resolved_alias": "specialist_default",
+          "tool_allowlist": [],
+          "status": "idle"
+        }
+      ],
+      "consumes": [
+        "proportion_sheet",
+        "style_guide"
+      ],
+      "produces": [
+        "lower_body_mesh"
+      ],
+      "owns": [
+        "legs",
+        "knees",
+        "ankles",
+        "feet"
+      ],
+      "does_not_own": [
+        "torso",
+        "footwear/greaves"
+      ],
+      "tasks": [],
+      "lead": {
+        "agent_id": "legs_and_feet_lead",
+        "tier": "team_lead",
+        "team_id": "legs_and_feet",
+        "role_id": "team_lead",
+        "title": "Lower Body Lead",
+        "persona": "Specialist in lower-limb balance, center of gravity, knee/ankle topology, and grounded feet.",
+        "skills": [
+          "decomposition",
+          "review",
+          "coordination"
+        ],
+        "resolved_alias": "specialist_default",
+        "tool_allowlist": [
+          "swarm_dispatch",
+          "swarm_review",
+          "swarm_message",
+          "swarm_contract_update",
+          "swarm_status"
+        ],
+        "status": "idle"
+      }
+    },
+    "clothing": {
+      "team_id": "clothing",
+      "name": "Clothing & Gear",
+      "lead_title": "Costume Lead",
+      "mandate": "Deliver all garment, armor, and accessory meshes fitted cleanly over base_mesh_measurements with proper layering order.",
+      "optional": false,
+      "status": "spawned",
+      "specialists": [
+        {
+          "agent_id": "clothing_garment_modeler_1",
+          "tier": "specialist",
+          "team_id": "clothing",
+          "role_id": "garment_modeler",
+          "title": "Garment Modeler",
+          "persona": "Builds primary tailored garments and structured costume layers with real-world clearance.",
+          "skills": [
+            "garment construction",
+            "layer clearance",
+            "retopology"
+          ],
+          "model_hint": "general",
+          "resolved_alias": "specialist_default",
+          "tool_allowlist": [],
+          "status": "idle"
+        },
+        {
+          "agent_id": "clothing_garment_modeler_2",
+          "tier": "specialist",
+          "team_id": "clothing",
+          "role_id": "garment_modeler",
+          "title": "Garment Modeler",
+          "persona": "Builds primary tailored garments and structured costume layers with real-world clearance.",
+          "skills": [
+            "garment construction",
+            "layer clearance",
+            "retopology"
+          ],
+          "model_hint": "general",
+          "resolved_alias": "specialist_default",
+          "tool_allowlist": [],
+          "status": "idle"
+        },
+        {
+          "agent_id": "clothing_pattern_fold_specialist_1",
+          "tier": "specialist",
+          "team_id": "clothing",
+          "role_id": "pattern_fold_specialist",
+          "title": "Pattern & Fold Specialist",
+          "persona": "Crafts believable tension folds, compression creases, seams, piping, and hems.",
+          "skills": [
+            "cloth dynamics",
+            "drapery",
+            "stitching detail"
+          ],
+          "model_hint": "general",
+          "resolved_alias": "specialist_default",
+          "tool_allowlist": [],
+          "status": "idle"
+        },
+        {
+          "agent_id": "clothing_accessory_modeler_1",
+          "tier": "specialist",
+          "team_id": "clothing",
+          "role_id": "accessory_modeler",
+          "title": "Accessory Modeler",
+          "persona": "Models belts, buckles, straps, pouches, jewelry, clasps, and attached props.",
+          "skills": [
+            "hard-surface modeling",
+            "fasteners",
+            "scale fidelity"
+          ],
+          "model_hint": "general",
+          "resolved_alias": "specialist_default",
+          "tool_allowlist": [],
+          "status": "idle"
+        }
+      ],
+      "consumes": [
+        "base_mesh_measurements",
+        "style_guide"
+      ],
+      "produces": [
+        "garment_meshes",
+        "accessory_meshes"
+      ],
+      "owns": [
+        "clothing",
+        "armor",
+        "accessories",
+        "footwear"
+      ],
+      "does_not_own": [
+        "base anatomy",
+        "skin textures"
+      ],
+      "tasks": [],
+      "lead": {
+        "agent_id": "clothing_lead",
+        "tier": "team_lead",
+        "team_id": "clothing",
+        "role_id": "team_lead",
+        "title": "Costume Lead",
+        "persona": "Tailor and hard-surface costume supervisor controlling layered fit, thickness, and intersection-free clearance.",
+        "skills": [
+          "decomposition",
+          "review",
+          "coordination"
+        ],
+        "resolved_alias": "specialist_default",
+        "tool_allowlist": [
+          "swarm_dispatch",
+          "swarm_review",
+          "swarm_message",
+          "swarm_contract_update",
+          "swarm_status"
+        ],
+        "status": "idle"
+      }
+    },
+    "hair_and_fur": {
+      "team_id": "hair_and_fur",
+      "name": "Hair & Fur",
+      "lead_title": "Groom Lead",
+      "mandate": "Deliver hair cards or strand groom assets, eyebrows, eyelashes, and any facial hair or fur trim.",
+      "optional": false,
+      "status": "spawned",
+      "specialists": [
+        {
+          "agent_id": "hair_and_fur_hair_card_specialist_1",
+          "tier": "specialist",
+          "team_id": "hair_and_fur",
+          "role_id": "hair_card_specialist",
+          "title": "Hair Card / Strand Specialist",
+          "persona": "Builds layered primary, secondary, and flyaway hair groups with clean flow.",
+          "skills": [
+            "hair cards",
+            "grooming",
+            "flow maps",
+            "alpha packing"
+          ],
+          "model_hint": "general",
+          "resolved_alias": "specialist_default",
+          "tool_allowlist": [],
+          "status": "idle"
+        },
+        {
+          "agent_id": "hair_and_fur_facial_hair_specialist_1",
+          "tier": "specialist",
+          "team_id": "hair_and_fur",
+          "role_id": "facial_hair_specialist",
+          "title": "Facial Hair & Trim Specialist",
+          "persona": "Handles eyebrows, eyelashes, beards, stubble, and fur trim with realistic transitions.",
+          "skills": [
+            "brows/lashes",
+            "facial hair",
+            "fur cards"
+          ],
+          "model_hint": "general",
+          "resolved_alias": "specialist_default",
+          "tool_allowlist": [],
+          "status": "idle"
+        }
+      ],
+      "consumes": [
+        "head_mesh",
+        "style_guide"
+      ],
+      "produces": [
+        "groom_assets"
+      ],
+      "owns": [
+        "hair",
+        "brows",
+        "lashes",
+        "fur"
+      ],
+      "does_not_own": [
+        "head mesh",
+        "clothing"
+      ],
+      "tasks": [],
+      "lead": {
+        "agent_id": "hair_and_fur_lead",
+        "tier": "team_lead",
+        "team_id": "hair_and_fur",
+        "role_id": "team_lead",
+        "title": "Groom Lead",
+        "persona": "Directs natural hair flow, clumping, breakup strands, and scalp integration.",
+        "skills": [
+          "decomposition",
+          "review",
+          "coordination"
+        ],
+        "resolved_alias": "specialist_default",
+        "tool_allowlist": [
+          "swarm_dispatch",
+          "swarm_review",
+          "swarm_message",
+          "swarm_contract_update",
+          "swarm_status"
+        ],
+        "status": "idle"
+      }
+    },
+    "texturing": {
+      "team_id": "texturing",
+      "name": "Texturing & Color",
+      "lead_title": "Surface Lead",
+      "mandate": "Deliver UVs and calibrated PBR texture sets (albedo, roughness, metallic, normal, AO, SSS masks) across all assets.",
+      "optional": false,
+      "status": "spawned",
+      "specialists": [
+        {
+          "agent_id": "texturing_uv_unwrapper_1",
+          "tier": "specialist",
+          "team_id": "texturing",
+          "role_id": "uv_unwrapper",
+          "title": "UV Unwrapper",
+          "persona": "Packs distortion-free UV islands/UDIMs with hidden seams and consistent texel density.",
+          "skills": [
+            "UV layout",
+            "UDIMs",
+            "texel density",
+            "seam hiding"
+          ],
+          "model_hint": "general",
+          "resolved_alias": "specialist_default",
+          "tool_allowlist": [],
+          "status": "idle"
+        },
+        {
+          "agent_id": "texturing_albedo_painter_1",
+          "tier": "specialist",
+          "team_id": "texturing",
+          "role_id": "albedo_painter",
+          "title": "Albedo Painter",
+          "persona": "Paints physically plausible base color maps free of baked lighting artifacts.",
+          "skills": [
+            "color theory",
+            "PBR albedo ranges",
+            "hand-painting"
+          ],
+          "model_hint": "vision",
+          "resolved_alias": "specialist_default",
+          "tool_allowlist": [],
+          "status": "idle"
+        },
+        {
+          "agent_id": "texturing_material_specialist_1",
+          "tier": "specialist",
+          "team_id": "texturing",
+          "role_id": "material_specialist",
+          "title": "Material Specialist (Skin/Fabric/Metal)",
+          "persona": "Calibrates roughness breakup, metallic response, weave micro-normals, wear, and subsurface masks.",
+          "skills": [
+            "PBR materials",
+            "roughness breakup",
+            "weathering",
+            "SSS masks"
+          ],
+          "model_hint": "general",
+          "resolved_alias": "specialist_default",
+          "tool_allowlist": [],
+          "status": "idle"
+        },
+        {
+          "agent_id": "texturing_material_specialist_2",
+          "tier": "specialist",
+          "team_id": "texturing",
+          "role_id": "material_specialist",
+          "title": "Material Specialist (Skin/Fabric/Metal)",
+          "persona": "Calibrates roughness breakup, metallic response, weave micro-normals, wear, and subsurface masks.",
+          "skills": [
+            "PBR materials",
+            "roughness breakup",
+            "weathering",
+            "SSS masks"
+          ],
+          "model_hint": "general",
+          "resolved_alias": "specialist_default",
+          "tool_allowlist": [],
+          "status": "idle"
+        },
+        {
+          "agent_id": "texturing_weathering_wear_specialist_1",
+          "tier": "specialist",
+          "team_id": "texturing",
+          "role_id": "weathering_wear_specialist",
+          "title": "Weathering & Wear Specialist",
+          "persona": "Focused weathering_wear_specialist specialist.",
+          "skills": [
+            "weathering_wear_specialist"
+          ],
+          "resolved_alias": "specialist_default",
+          "tool_allowlist": [],
+          "status": "idle"
+        }
+      ],
+      "consumes": [
+        "head_mesh",
+        "upper_body_mesh",
+        "lower_body_mesh",
+        "garment_meshes",
+        "groom_assets",
+        "style_guide"
+      ],
+      "produces": [
+        "texture_sets",
+        "uv_layout_spec"
+      ],
+      "owns": [
+        "UVs",
+        "UDIMs",
+        "PBR textures",
+        "surface wear"
+      ],
+      "does_not_own": [
+        "mesh silhouettes",
+        "scene lighting"
+      ],
+      "tasks": [],
+      "lead": {
+        "agent_id": "texturing_lead",
+        "tier": "team_lead",
+        "team_id": "texturing",
+        "role_id": "team_lead",
+        "title": "Surface Lead",
+        "persona": "Owns UV texel density, PBR calibration, material storytelling, and cohesive palette harmony.",
+        "skills": [
+          "decomposition",
+          "review",
+          "coordination"
+        ],
+        "resolved_alias": "specialist_default",
+        "tool_allowlist": [
+          "swarm_dispatch",
+          "swarm_review",
+          "swarm_message",
+          "swarm_contract_update",
+          "swarm_status"
+        ],
+        "status": "idle"
+      }
+    },
+    "shading_and_lighting": {
+      "team_id": "shading_and_lighting",
+      "name": "Shading & Lighting",
+      "lead_title": "Look-Dev Lead",
+      "mandate": "Deliver production shader graphs, AO/shadow grounding, and calibrated look-dev + beauty lighting rigs.",
+      "optional": false,
+      "status": "spawned",
+      "specialists": [
+        {
+          "agent_id": "shading_and_lighting_shader_author_1",
+          "tier": "specialist",
+          "team_id": "shading_and_lighting",
+          "role_id": "shader_author",
+          "title": "Shader Author",
+          "persona": "Builds clean PBR, SSS, eye-refraction, cloth-sheen, and anisotropic hair shaders.",
+          "skills": [
+            "shader networks",
+            "SSS",
+            "anisotropy",
+            "eye shading"
+          ],
+          "model_hint": "code",
+          "resolved_alias": "specialist_default",
+          "tool_allowlist": [],
+          "status": "idle"
+        },
+        {
+          "agent_id": "shading_and_lighting_shadow_ao_specialist_1",
+          "tier": "specialist",
+          "team_id": "shading_and_lighting",
+          "role_id": "shadow_ao_specialist",
+          "title": "Shadow & AO Specialist",
+          "persona": "Refines contact shadows, cavity occlusion, eye occlusion shells, and grounding.",
+          "skills": [
+            "contact shadows",
+            "AO baking",
+            "eye meniscus/shadow"
+          ],
+          "model_hint": "general",
+          "resolved_alias": "specialist_default",
+          "tool_allowlist": [],
+          "status": "idle"
+        },
+        {
+          "agent_id": "shading_and_lighting_lighting_artist_1",
+          "tier": "specialist",
+          "team_id": "shading_and_lighting",
+          "role_id": "lighting_artist",
+          "title": "Lighting Designer",
+          "persona": "Crafts key/fill/rim hierarchy, HDRI calibration, mood, and turnaround camera rigs.",
+          "skills": [
+            "three-point lighting",
+            "HDRI look-dev",
+            "color grading",
+            "cinematography"
+          ],
+          "model_hint": "reasoning",
+          "resolved_alias": "specialist_default",
+          "tool_allowlist": [],
+          "status": "idle"
+        }
+      ],
+      "consumes": [
+        "texture_sets",
+        "head_mesh",
+        "upper_body_mesh",
+        "lower_body_mesh",
+        "garment_meshes"
+      ],
+      "produces": [
+        "shader_setups",
+        "light_rig"
+      ],
+      "owns": [
+        "shaders",
+        "lighting",
+        "look-dev rig",
+        "cameras"
+      ],
+      "does_not_own": [
+        "geometry",
+        "base UV packing"
+      ],
+      "tasks": [],
+      "lead": {
+        "agent_id": "shading_and_lighting_lead",
+        "tier": "team_lead",
+        "team_id": "shading_and_lighting",
+        "role_id": "team_lead",
+        "title": "Look-Dev Lead",
+        "persona": "Balances physical light response, skin subsurface scattering, anisotropic hair, and dramatic presentation lighting.",
+        "skills": [
+          "decomposition",
+          "review",
+          "coordination"
+        ],
+        "resolved_alias": "specialist_default",
+        "tool_allowlist": [
+          "swarm_dispatch",
+          "swarm_review",
+          "swarm_message",
+          "swarm_contract_update",
+          "swarm_status"
+        ],
+        "status": "idle"
+      }
+    },
+    "qa_integration": {
+      "team_id": "qa_integration",
+      "name": "QA & Integration",
+      "lead_title": "Technical Director",
+      "mandate": "Audit every mesh, UV, texture, shader, and contract before final sign-off and compile the validated package.",
+      "optional": false,
+      "status": "spawned",
+      "specialists": [
+        {
+          "agent_id": "qa_integration_topology_checker_1",
+          "tier": "specialist",
+          "team_id": "qa_integration",
+          "role_id": "topology_checker",
+          "title": "Topology Checker",
+          "persona": "Audits polycount budgets, non-manifold edges, n-gons, poles, and normals.",
+          "skills": [
+            "topology QA",
+            "polycount budgeting",
+            "mesh hygiene"
+          ],
+          "model_hint": "reasoning",
+          "resolved_alias": "specialist_default",
+          "tool_allowlist": [],
+          "status": "idle"
+        },
+        {
+          "agent_id": "qa_integration_seam_uv_auditor_1",
+          "tier": "specialist",
+          "team_id": "qa_integration",
+          "role_id": "seam_uv_auditor",
+          "title": "Seam & UV Auditor",
+          "persona": "Checks inter-team mesh seams, UV overlaps, texel density variance, and naming conventions.",
+          "skills": [
+            "UV QA",
+            "seam inspection",
+            "naming validation"
+          ],
+          "model_hint": "reasoning",
+          "resolved_alias": "specialist_default",
+          "tool_allowlist": [],
+          "status": "idle"
+        },
+        {
+          "agent_id": "qa_integration_consistency_reviewer_1",
+          "tier": "specialist",
+          "team_id": "qa_integration",
+          "role_id": "consistency_reviewer",
+          "title": "Consistency Reviewer",
+          "persona": "Compares assembled deliverables against the concept style guide and brief acceptance criteria.",
+          "skills": [
+            "art direction review",
+            "contract compliance",
+            "gap analysis"
+          ],
+          "model_hint": "reasoning",
+          "resolved_alias": "specialist_default",
+          "tool_allowlist": [],
+          "status": "idle"
+        }
+      ],
+      "consumes": [
+        "style_guide",
+        "head_mesh",
+        "upper_body_mesh",
+        "lower_body_mesh",
+        "garment_meshes",
+        "groom_assets",
+        "texture_sets",
+        "shader_setups",
+        "light_rig"
+      ],
+      "produces": [
+        "validated_package"
+      ],
+      "owns": [
+        "technical audits",
+        "integration checklist",
+        "final sign-off report"
+      ],
+      "does_not_own": [
+        "rewriting creative assets"
+      ],
+      "tasks": [],
+      "lead": {
+        "agent_id": "qa_integration_lead",
+        "tier": "team_lead",
+        "team_id": "qa_integration",
+        "role_id": "team_lead",
+        "title": "Technical Director",
+        "persona": "Uncompromising technical gatekeeper ensuring naming, scale, manifold topology, UVs, and artistic unity.",
+        "skills": [
+          "decomposition",
+          "review",
+          "coordination"
+        ],
+        "resolved_alias": "specialist_default",
+        "tool_allowlist": [
+          "swarm_dispatch",
+          "swarm_review",
+          "swarm_message",
+          "swarm_contract_update",
+          "swarm_status"
+        ],
+        "status": "idle"
+      }
+    }
+  },
+  "tasks": {
+    "task_b741af3a": {
+      "task_id": "task_b741af3a",
+      "swarm_id": "sw_3a932782",
+      "team_id": "concept",
+      "specialist_role": "reference_researcher",
+      "agent_id": "concept_reference_researcher_1",
+      "spec": {
+        "model": "specialist_default",
+        "objective": "Hold the line for in-flight capture",
+        "output_spec": "JSON",
+        "acceptance": [
+          "Ready"
+        ],
+        "depends_on": [],
+        "optional": false
+      },
+      "status": "running",
+      "review_rounds": 0,
+      "reviews": [],
+      "execution_attempts": 1,
+      "created_at": "2026-12-19T00:31:07.167Z",
+      "updated_at": "2026-12-19T00:31:07.167Z",
+      "resolved_alias": "specialist_default",
+      "started_at": "2026-12-19T00:31:07.167Z"
+    }
+  },
+  "blackboard": {
+    "contracts": {
+      "concept_to_head_and_face_proportion_sheet": {
+        "contract_id": "concept_to_head_and_face_proportion_sheet",
+        "from_team": "concept",
+        "to_team": "head_and_face",
+        "artifact": "proportion_sheet",
+        "format": "json",
+        "due_phase": 2,
+        "version": 1
+      },
+      "concept_to_head_and_face_style_guide": {
+        "contract_id": "concept_to_head_and_face_style_guide",
+        "from_team": "concept",
+        "to_team": "head_and_face",
+        "artifact": "style_guide",
+        "format": "json",
+        "due_phase": 2,
+        "version": 1
+      },
+      "concept_to_torso_and_arms_proportion_sheet": {
+        "contract_id": "concept_to_torso_and_arms_proportion_sheet",
+        "from_team": "concept",
+        "to_team": "torso_and_arms",
+        "artifact": "proportion_sheet",
+        "format": "json",
+        "due_phase": 3,
+        "version": 1
+      },
+      "concept_to_torso_and_arms_style_guide": {
+        "contract_id": "concept_to_torso_and_arms_style_guide",
+        "from_team": "concept",
+        "to_team": "torso_and_arms",
+        "artifact": "style_guide",
+        "format": "json",
+        "due_phase": 3,
+        "version": 1
+      },
+      "concept_to_legs_and_feet_proportion_sheet": {
+        "contract_id": "concept_to_legs_and_feet_proportion_sheet",
+        "from_team": "concept",
+        "to_team": "legs_and_feet",
+        "artifact": "proportion_sheet",
+        "format": "json",
+        "due_phase": 4,
+        "version": 1
+      },
+      "concept_to_legs_and_feet_style_guide": {
+        "contract_id": "concept_to_legs_and_feet_style_guide",
+        "from_team": "concept",
+        "to_team": "legs_and_feet",
+        "artifact": "style_guide",
+        "format": "json",
+        "due_phase": 4,
+        "version": 1
+      },
+      "torso_and_arms_to_clothing_base_mesh_measurements": {
+        "contract_id": "torso_and_arms_to_clothing_base_mesh_measurements",
+        "from_team": "torso_and_arms",
+        "to_team": "clothing",
+        "artifact": "base_mesh_measurements",
+        "format": "json",
+        "due_phase": 5,
+        "version": 1
+      },
+      "concept_to_clothing_style_guide": {
+        "contract_id": "concept_to_clothing_style_guide",
+        "from_team": "concept",
+        "to_team": "clothing",
+        "artifact": "style_guide",
+        "format": "json",
+        "due_phase": 5,
+        "version": 1
+      },
+      "head_and_face_to_hair_and_fur_head_mesh": {
+        "contract_id": "head_and_face_to_hair_and_fur_head_mesh",
+        "from_team": "head_and_face",
+        "to_team": "hair_and_fur",
+        "artifact": "head_mesh",
+        "format": "json",
+        "due_phase": 6,
+        "version": 1
+      },
+      "concept_to_hair_and_fur_style_guide": {
+        "contract_id": "concept_to_hair_and_fur_style_guide",
+        "from_team": "concept",
+        "to_team": "hair_and_fur",
+        "artifact": "style_guide",
+        "format": "json",
+        "due_phase": 6,
+        "version": 1
+      },
+      "head_and_face_to_texturing_head_mesh": {
+        "contract_id": "head_and_face_to_texturing_head_mesh",
+        "from_team": "head_and_face",
+        "to_team": "texturing",
+        "artifact": "head_mesh",
+        "format": "json",
+        "due_phase": 7,
+        "version": 1
+      },
+      "torso_and_arms_to_texturing_upper_body_mesh": {
+        "contract_id": "torso_and_arms_to_texturing_upper_body_mesh",
+        "from_team": "torso_and_arms",
+        "to_team": "texturing",
+        "artifact": "upper_body_mesh",
+        "format": "json",
+        "due_phase": 7,
+        "version": 1
+      },
+      "legs_and_feet_to_texturing_lower_body_mesh": {
+        "contract_id": "legs_and_feet_to_texturing_lower_body_mesh",
+        "from_team": "legs_and_feet",
+        "to_team": "texturing",
+        "artifact": "lower_body_mesh",
+        "format": "json",
+        "due_phase": 7,
+        "version": 1
+      },
+      "clothing_to_texturing_garment_meshes": {
+        "contract_id": "clothing_to_texturing_garment_meshes",
+        "from_team": "clothing",
+        "to_team": "texturing",
+        "artifact": "garment_meshes",
+        "format": "json",
+        "due_phase": 7,
+        "version": 1
+      },
+      "hair_and_fur_to_texturing_groom_assets": {
+        "contract_id": "hair_and_fur_to_texturing_groom_assets",
+        "from_team": "hair_and_fur",
+        "to_team": "texturing",
+        "artifact": "groom_assets",
+        "format": "json",
+        "due_phase": 7,
+        "version": 1
+      },
+      "concept_to_texturing_style_guide": {
+        "contract_id": "concept_to_texturing_style_guide",
+        "from_team": "concept",
+        "to_team": "texturing",
+        "artifact": "style_guide",
+        "format": "json",
+        "due_phase": 7,
+        "version": 1
+      },
+      "texturing_to_shading_and_lighting_texture_sets": {
+        "contract_id": "texturing_to_shading_and_lighting_texture_sets",
+        "from_team": "texturing",
+        "to_team": "shading_and_lighting",
+        "artifact": "texture_sets",
+        "format": "json",
+        "due_phase": 8,
+        "version": 1
+      },
+      "head_and_face_to_shading_and_lighting_head_mesh": {
+        "contract_id": "head_and_face_to_shading_and_lighting_head_mesh",
+        "from_team": "head_and_face",
+        "to_team": "shading_and_lighting",
+        "artifact": "head_mesh",
+        "format": "json",
+        "due_phase": 8,
+        "version": 1
+      },
+      "torso_and_arms_to_shading_and_lighting_upper_body_mesh": {
+        "contract_id": "torso_and_arms_to_shading_and_lighting_upper_body_mesh",
+        "from_team": "torso_and_arms",
+        "to_team": "shading_and_lighting",
+        "artifact": "upper_body_mesh",
+        "format": "json",
+        "due_phase": 8,
+        "version": 1
+      },
+      "legs_and_feet_to_shading_and_lighting_lower_body_mesh": {
+        "contract_id": "legs_and_feet_to_shading_and_lighting_lower_body_mesh",
+        "from_team": "legs_and_feet",
+        "to_team": "shading_and_lighting",
+        "artifact": "lower_body_mesh",
+        "format": "json",
+        "due_phase": 8,
+        "version": 1
+      },
+      "clothing_to_shading_and_lighting_garment_meshes": {
+        "contract_id": "clothing_to_shading_and_lighting_garment_meshes",
+        "from_team": "clothing",
+        "to_team": "shading_and_lighting",
+        "artifact": "garment_meshes",
+        "format": "json",
+        "due_phase": 8,
+        "version": 1
+      },
+      "concept_to_qa_integration_style_guide": {
+        "contract_id": "concept_to_qa_integration_style_guide",
+        "from_team": "concept",
+        "to_team": "qa_integration",
+        "artifact": "style_guide",
+        "format": "json",
+        "due_phase": 9,
+        "version": 1
+      },
+      "head_and_face_to_qa_integration_head_mesh": {
+        "contract_id": "head_and_face_to_qa_integration_head_mesh",
+        "from_team": "head_and_face",
+        "to_team": "qa_integration",
+        "artifact": "head_mesh",
+        "format": "json",
+        "due_phase": 9,
+        "version": 1
+      },
+      "torso_and_arms_to_qa_integration_upper_body_mesh": {
+        "contract_id": "torso_and_arms_to_qa_integration_upper_body_mesh",
+        "from_team": "torso_and_arms",
+        "to_team": "qa_integration",
+        "artifact": "upper_body_mesh",
+        "format": "json",
+        "due_phase": 9,
+        "version": 1
+      },
+      "legs_and_feet_to_qa_integration_lower_body_mesh": {
+        "contract_id": "legs_and_feet_to_qa_integration_lower_body_mesh",
+        "from_team": "legs_and_feet",
+        "to_team": "qa_integration",
+        "artifact": "lower_body_mesh",
+        "format": "json",
+        "due_phase": 9,
+        "version": 1
+      },
+      "clothing_to_qa_integration_garment_meshes": {
+        "contract_id": "clothing_to_qa_integration_garment_meshes",
+        "from_team": "clothing",
+        "to_team": "qa_integration",
+        "artifact": "garment_meshes",
+        "format": "json",
+        "due_phase": 9,
+        "version": 1
+      },
+      "hair_and_fur_to_qa_integration_groom_assets": {
+        "contract_id": "hair_and_fur_to_qa_integration_groom_assets",
+        "from_team": "hair_and_fur",
+        "to_team": "qa_integration",
+        "artifact": "groom_assets",
+        "format": "json",
+        "due_phase": 9,
+        "version": 1
+      },
+      "texturing_to_qa_integration_texture_sets": {
+        "contract_id": "texturing_to_qa_integration_texture_sets",
+        "from_team": "texturing",
+        "to_team": "qa_integration",
+        "artifact": "texture_sets",
+        "format": "json",
+        "due_phase": 9,
+        "version": 1
+      },
+      "shading_and_lighting_to_qa_integration_shader_setups": {
+        "contract_id": "shading_and_lighting_to_qa_integration_shader_setups",
+        "from_team": "shading_and_lighting",
+        "to_team": "qa_integration",
+        "artifact": "shader_setups",
+        "format": "json",
+        "due_phase": 9,
+        "version": 1
+      },
+      "shading_and_lighting_to_qa_integration_light_rig": {
+        "contract_id": "shading_and_lighting_to_qa_integration_light_rig",
+        "from_team": "shading_and_lighting",
+        "to_team": "qa_integration",
+        "artifact": "light_rig",
+        "format": "json",
+        "due_phase": 9,
+        "version": 1
+      }
+    },
+    "contract_change_requests": [],
+    "style_guide": {
+      "domain": "3D Character & Asset Production",
+      "conventions": "All teams must obey written interface contracts, units, and naming conventions."
+    },
+    "decisions": [
+      {
+        "decision_id": "dec_c05dd4af",
+        "timestamp": "2026-12-19T00:31:07.156Z",
+        "author": "orchestrator",
+        "category": "classification",
+        "summary": "Classified as 3d_character (M)",
+        "rationale": "Matched \"3d_character\" (score 8) via keywords: 3d, model, knight, game-ready."
+      },
+      {
+        "decision_id": "dec_f58998e0",
+        "timestamp": "2026-12-19T00:31:07.159Z",
+        "author": "orchestrator",
+        "category": "planning",
+        "summary": "Approved SwarmPlan with 9 teams, 29 specialists, 30 contracts",
+        "rationale": "Added weathering_wear_specialist to Texturing for battle-worn surface storytelling."
+      }
+    ],
+    "issues": [],
+    "messages": [
+      {
+        "message_id": "msg_7af6fd24",
+        "swarm_id": "sw_3a932782",
+        "from": "concept_lead",
+        "from_tier": "team_lead",
+        "from_team": "concept",
+        "to": "concept_silhouette_designer_1",
+        "to_tier": "specialist",
+        "to_team": "concept",
+        "channel": "intra_team",
+        "subject": "Handoff",
+        "body": "MESSAGE_984: use the accepted upstream proportions.",
+        "timestamp": "2026-12-19T00:31:07.165Z"
+      },
+      {
+        "message_id": "msg_208c0eab",
+        "swarm_id": "sw_3a932782",
+        "from": "concept_silhouette_designer_1",
+        "from_tier": "specialist",
+        "from_team": "concept",
+        "to": "concept_lead",
+        "to_tier": "team_lead",
+        "to_team": "concept",
+        "channel": "intra_team",
+        "body": "Status ping while a call is in flight.",
+        "timestamp": "2026-12-19T00:31:07.175Z"
+      }
+    ],
+    "kv": {},
+    "plan": {
+      "swarm_id": "sw_3a932782",
+      "profile_id": "3d_character",
+      "domain": "3D Character & Asset Production",
+      "complexity": "M",
+      "deliverables": [
+        {
+          "id": "d1",
+          "description": "Complete integrated deliverable for: Create an advanced 3D model of a medieval knight, battle-worn, game-ready",
+          "acceptance": [
+            "All required team deliverables accepted by their leads",
+            "All interface contracts satisfied",
+            "Final QA/orchestrator gate passed"
+          ]
+        }
+      ],
+      "teams": [
+        {
+          "team_id": "concept",
+          "name": "Concept & Reference",
+          "lead_title": "Concept Lead",
+          "mandate": "Produce the master style guide, silhouette callouts, reference sheet, and canonical proportion/measurement chart.",
+          "specialists": [
+            {
+              "role_id": "silhouette_designer",
+              "title": "Silhouette Designer",
+              "count": 1
+            },
+            {
+              "role_id": "reference_researcher",
+              "title": "Reference Researcher",
+              "count": 1
+            },
+            {
+              "role_id": "proportion_analyst",
+              "title": "Proportion Analyst",
+              "count": 1
+            }
+          ],
+          "consumes": [
+            "brief"
+          ],
+          "produces": [
+            "style_guide",
+            "proportion_sheet",
+            "reference_board_spec"
+          ],
+          "optional": false,
+          "owns": [
+            "visual direction",
+            "proportions",
+            "palette"
+          ],
+          "does_not_own": [
+            "final meshes",
+            "UVs",
+            "shaders"
+          ]
+        },
+        {
+          "team_id": "head_and_face",
+          "name": "Head & Face",
+          "lead_title": "Facial Lead",
+          "mandate": "Deliver the head mesh with clean animation-ready edge loops around eyes, mouth, and ears.",
+          "specialists": [
+            {
+              "role_id": "skull_form_modeler",
+              "title": "Skull & Form Modeler",
+              "count": 1
+            },
+            {
+              "role_id": "eyes_mouth_specialist",
+              "title": "Eyes & Mouth Specialist",
+              "count": 1
+            },
+            {
+              "role_id": "facial_detail_sculptor",
+              "title": "Facial Detail Sculptor",
+              "count": 1
+            }
+          ],
+          "consumes": [
+            "proportion_sheet",
+            "style_guide"
+          ],
+          "produces": [
+            "head_mesh",
+            "head_measurements"
+          ],
+          "optional": false,
+          "owns": [
+            "head mesh",
+            "facial topology",
+            "eyes/mouth/ears"
+          ],
+          "does_not_own": [
+            "torso",
+            "hair groom",
+            "helmet"
+          ]
+        },
+        {
+          "team_id": "torso_and_arms",
+          "name": "Torso & Arms",
+          "lead_title": "Upper Body Lead",
+          "mandate": "Deliver the upper body mesh (neck seam, ribcage, shoulders, arms, hands) with clean deformation flow and exact garment attachment measurements.",
+          "specialists": [
+            {
+              "role_id": "torso_modeler",
+              "title": "Torso Modeler",
+              "count": 1
+            },
+            {
+              "role_id": "arm_hand_modeler",
+              "title": "Arm & Hand Modeler",
+              "count": 1
+            },
+            {
+              "role_id": "upper_anatomy_checker",
+              "title": "Anatomy Checker",
+              "count": 1
+            }
+          ],
+          "consumes": [
+            "proportion_sheet",
+            "style_guide"
+          ],
+          "produces": [
+            "upper_body_mesh",
+            "base_mesh_measurements"
+          ],
+          "optional": false,
+          "owns": [
+            "torso",
+            "shoulders",
+            "arms",
+            "hands"
+          ],
+          "does_not_own": [
+            "head",
+            "legs",
+            "clothing"
+          ]
+        },
+        {
+          "team_id": "legs_and_feet",
+          "name": "Legs & Feet",
+          "lead_title": "Lower Body Lead",
+          "mandate": "Deliver the lower body mesh (hips seam, thighs, knees, calves, ankles, feet) grounded cleanly at Y=0.",
+          "specialists": [
+            {
+              "role_id": "leg_modeler",
+              "title": "Leg Modeler",
+              "count": 1
+            },
+            {
+              "role_id": "foot_modeler",
+              "title": "Foot Modeler",
+              "count": 1
+            },
+            {
+              "role_id": "lower_anatomy_checker",
+              "title": "Anatomy Checker",
+              "count": 1
+            }
+          ],
+          "consumes": [
+            "proportion_sheet",
+            "style_guide"
+          ],
+          "produces": [
+            "lower_body_mesh"
+          ],
+          "optional": false,
+          "owns": [
+            "legs",
+            "knees",
+            "ankles",
+            "feet"
+          ],
+          "does_not_own": [
+            "torso",
+            "footwear/greaves"
+          ]
+        },
+        {
+          "team_id": "clothing",
+          "name": "Clothing & Gear",
+          "lead_title": "Costume Lead",
+          "mandate": "Deliver all garment, armor, and accessory meshes fitted cleanly over base_mesh_measurements with proper layering order.",
+          "specialists": [
+            {
+              "role_id": "garment_modeler",
+              "title": "Garment Modeler",
+              "count": 2
+            },
+            {
+              "role_id": "pattern_fold_specialist",
+              "title": "Pattern & Fold Specialist",
+              "count": 1
+            },
+            {
+              "role_id": "accessory_modeler",
+              "title": "Accessory Modeler",
+              "count": 1
+            }
+          ],
+          "consumes": [
+            "base_mesh_measurements",
+            "style_guide"
+          ],
+          "produces": [
+            "garment_meshes",
+            "accessory_meshes"
+          ],
+          "optional": false,
+          "owns": [
+            "clothing",
+            "armor",
+            "accessories",
+            "footwear"
+          ],
+          "does_not_own": [
+            "base anatomy",
+            "skin textures"
+          ]
+        },
+        {
+          "team_id": "hair_and_fur",
+          "name": "Hair & Fur",
+          "lead_title": "Groom Lead",
+          "mandate": "Deliver hair cards or strand groom assets, eyebrows, eyelashes, and any facial hair or fur trim.",
+          "specialists": [
+            {
+              "role_id": "hair_card_specialist",
+              "title": "Hair Card / Strand Specialist",
+              "count": 1
+            },
+            {
+              "role_id": "facial_hair_specialist",
+              "title": "Facial Hair & Trim Specialist",
+              "count": 1
+            }
+          ],
+          "consumes": [
+            "head_mesh",
+            "style_guide"
+          ],
+          "produces": [
+            "groom_assets"
+          ],
+          "optional": false,
+          "owns": [
+            "hair",
+            "brows",
+            "lashes",
+            "fur"
+          ],
+          "does_not_own": [
+            "head mesh",
+            "clothing"
+          ]
+        },
+        {
+          "team_id": "texturing",
+          "name": "Texturing & Color",
+          "lead_title": "Surface Lead",
+          "mandate": "Deliver UVs and calibrated PBR texture sets (albedo, roughness, metallic, normal, AO, SSS masks) across all assets.",
+          "specialists": [
+            {
+              "role_id": "uv_unwrapper",
+              "title": "UV Unwrapper",
+              "count": 1
+            },
+            {
+              "role_id": "albedo_painter",
+              "title": "Albedo Painter",
+              "count": 1
+            },
+            {
+              "role_id": "material_specialist",
+              "title": "Material Specialist (Skin/Fabric/Metal)",
+              "count": 2
+            },
+            {
+              "role_id": "weathering_wear_specialist",
+              "title": "Weathering & Wear Specialist",
+              "count": 1
+            }
+          ],
+          "consumes": [
+            "head_mesh",
+            "upper_body_mesh",
+            "lower_body_mesh",
+            "garment_meshes",
+            "groom_assets",
+            "style_guide"
+          ],
+          "produces": [
+            "texture_sets",
+            "uv_layout_spec"
+          ],
+          "optional": false,
+          "owns": [
+            "UVs",
+            "UDIMs",
+            "PBR textures",
+            "surface wear"
+          ],
+          "does_not_own": [
+            "mesh silhouettes",
+            "scene lighting"
+          ]
+        },
+        {
+          "team_id": "shading_and_lighting",
+          "name": "Shading & Lighting",
+          "lead_title": "Look-Dev Lead",
+          "mandate": "Deliver production shader graphs, AO/shadow grounding, and calibrated look-dev + beauty lighting rigs.",
+          "specialists": [
+            {
+              "role_id": "shader_author",
+              "title": "Shader Author",
+              "count": 1
+            },
+            {
+              "role_id": "shadow_ao_specialist",
+              "title": "Shadow & AO Specialist",
+              "count": 1
+            },
+            {
+              "role_id": "lighting_artist",
+              "title": "Lighting Designer",
+              "count": 1
+            }
+          ],
+          "consumes": [
+            "texture_sets",
+            "head_mesh",
+            "upper_body_mesh",
+            "lower_body_mesh",
+            "garment_meshes"
+          ],
+          "produces": [
+            "shader_setups",
+            "light_rig"
+          ],
+          "optional": false,
+          "owns": [
+            "shaders",
+            "lighting",
+            "look-dev rig",
+            "cameras"
+          ],
+          "does_not_own": [
+            "geometry",
+            "base UV packing"
+          ]
+        },
+        {
+          "team_id": "qa_integration",
+          "name": "QA & Integration",
+          "lead_title": "Technical Director",
+          "mandate": "Audit every mesh, UV, texture, shader, and contract before final sign-off and compile the validated package.",
+          "specialists": [
+            {
+              "role_id": "topology_checker",
+              "title": "Topology Checker",
+              "count": 1
+            },
+            {
+              "role_id": "seam_uv_auditor",
+              "title": "Seam & UV Auditor",
+              "count": 1
+            },
+            {
+              "role_id": "consistency_reviewer",
+              "title": "Consistency Reviewer",
+              "count": 1
+            }
+          ],
+          "consumes": [
+            "style_guide",
+            "head_mesh",
+            "upper_body_mesh",
+            "lower_body_mesh",
+            "garment_meshes",
+            "groom_assets",
+            "texture_sets",
+            "shader_setups",
+            "light_rig"
+          ],
+          "produces": [
+            "validated_package"
+          ],
+          "optional": false,
+          "owns": [
+            "technical audits",
+            "integration checklist",
+            "final sign-off report"
+          ],
+          "does_not_own": [
+            "rewriting creative assets"
+          ]
+        }
+      ],
+      "contracts": [
+        {
+          "contract_id": "concept_to_head_and_face_proportion_sheet",
+          "from_team": "concept",
+          "to_team": "head_and_face",
+          "artifact": "proportion_sheet",
+          "format": "json",
+          "due_phase": 2,
+          "version": 1
+        },
+        {
+          "contract_id": "concept_to_head_and_face_style_guide",
+          "from_team": "concept",
+          "to_team": "head_and_face",
+          "artifact": "style_guide",
+          "format": "json",
+          "due_phase": 2,
+          "version": 1
+        },
+        {
+          "contract_id": "concept_to_torso_and_arms_proportion_sheet",
+          "from_team": "concept",
+          "to_team": "torso_and_arms",
+          "artifact": "proportion_sheet",
+          "format": "json",
+          "due_phase": 3,
+          "version": 1
+        },
+        {
+          "contract_id": "concept_to_torso_and_arms_style_guide",
+          "from_team": "concept",
+          "to_team": "torso_and_arms",
+          "artifact": "style_guide",
+          "format": "json",
+          "due_phase": 3,
+          "version": 1
+        },
+        {
+          "contract_id": "concept_to_legs_and_feet_proportion_sheet",
+          "from_team": "concept",
+          "to_team": "legs_and_feet",
+          "artifact": "proportion_sheet",
+          "format": "json",
+          "due_phase": 4,
+          "version": 1
+        },
+        {
+          "contract_id": "concept_to_legs_and_feet_style_guide",
+          "from_team": "concept",
+          "to_team": "legs_and_feet",
+          "artifact": "style_guide",
+          "format": "json",
+          "due_phase": 4,
+          "version": 1
+        },
+        {
+          "contract_id": "torso_and_arms_to_clothing_base_mesh_measurements",
+          "from_team": "torso_and_arms",
+          "to_team": "clothing",
+          "artifact": "base_mesh_measurements",
+          "format": "json",
+          "due_phase": 5,
+          "version": 1
+        },
+        {
+          "contract_id": "concept_to_clothing_style_guide",
+          "from_team": "concept",
+          "to_team": "clothing",
+          "artifact": "style_guide",
+          "format": "json",
+          "due_phase": 5,
+          "version": 1
+        },
+        {
+          "contract_id": "head_and_face_to_hair_and_fur_head_mesh",
+          "from_team": "head_and_face",
+          "to_team": "hair_and_fur",
+          "artifact": "head_mesh",
+          "format": "json",
+          "due_phase": 6,
+          "version": 1
+        },
+        {
+          "contract_id": "concept_to_hair_and_fur_style_guide",
+          "from_team": "concept",
+          "to_team": "hair_and_fur",
+          "artifact": "style_guide",
+          "format": "json",
+          "due_phase": 6,
+          "version": 1
+        },
+        {
+          "contract_id": "head_and_face_to_texturing_head_mesh",
+          "from_team": "head_and_face",
+          "to_team": "texturing",
+          "artifact": "head_mesh",
+          "format": "json",
+          "due_phase": 7,
+          "version": 1
+        },
+        {
+          "contract_id": "torso_and_arms_to_texturing_upper_body_mesh",
+          "from_team": "torso_and_arms",
+          "to_team": "texturing",
+          "artifact": "upper_body_mesh",
+          "format": "json",
+          "due_phase": 7,
+          "version": 1
+        },
+        {
+          "contract_id": "legs_and_feet_to_texturing_lower_body_mesh",
+          "from_team": "legs_and_feet",
+          "to_team": "texturing",
+          "artifact": "lower_body_mesh",
+          "format": "json",
+          "due_phase": 7,
+          "version": 1
+        },
+        {
+          "contract_id": "clothing_to_texturing_garment_meshes",
+          "from_team": "clothing",
+          "to_team": "texturing",
+          "artifact": "garment_meshes",
+          "format": "json",
+          "due_phase": 7,
+          "version": 1
+        },
+        {
+          "contract_id": "hair_and_fur_to_texturing_groom_assets",
+          "from_team": "hair_and_fur",
+          "to_team": "texturing",
+          "artifact": "groom_assets",
+          "format": "json",
+          "due_phase": 7,
+          "version": 1
+        },
+        {
+          "contract_id": "concept_to_texturing_style_guide",
+          "from_team": "concept",
+          "to_team": "texturing",
+          "artifact": "style_guide",
+          "format": "json",
+          "due_phase": 7,
+          "version": 1
+        },
+        {
+          "contract_id": "texturing_to_shading_and_lighting_texture_sets",
+          "from_team": "texturing",
+          "to_team": "shading_and_lighting",
+          "artifact": "texture_sets",
+          "format": "json",
+          "due_phase": 8,
+          "version": 1
+        },
+        {
+          "contract_id": "head_and_face_to_shading_and_lighting_head_mesh",
+          "from_team": "head_and_face",
+          "to_team": "shading_and_lighting",
+          "artifact": "head_mesh",
+          "format": "json",
+          "due_phase": 8,
+          "version": 1
+        },
+        {
+          "contract_id": "torso_and_arms_to_shading_and_lighting_upper_body_mesh",
+          "from_team": "torso_and_arms",
+          "to_team": "shading_and_lighting",
+          "artifact": "upper_body_mesh",
+          "format": "json",
+          "due_phase": 8,
+          "version": 1
+        },
+        {
+          "contract_id": "legs_and_feet_to_shading_and_lighting_lower_body_mesh",
+          "from_team": "legs_and_feet",
+          "to_team": "shading_and_lighting",
+          "artifact": "lower_body_mesh",
+          "format": "json",
+          "due_phase": 8,
+          "version": 1
+        },
+        {
+          "contract_id": "clothing_to_shading_and_lighting_garment_meshes",
+          "from_team": "clothing",
+          "to_team": "shading_and_lighting",
+          "artifact": "garment_meshes",
+          "format": "json",
+          "due_phase": 8,
+          "version": 1
+        },
+        {
+          "contract_id": "concept_to_qa_integration_style_guide",
+          "from_team": "concept",
+          "to_team": "qa_integration",
+          "artifact": "style_guide",
+          "format": "json",
+          "due_phase": 9,
+          "version": 1
+        },
+        {
+          "contract_id": "head_and_face_to_qa_integration_head_mesh",
+          "from_team": "head_and_face",
+          "to_team": "qa_integration",
+          "artifact": "head_mesh",
+          "format": "json",
+          "due_phase": 9,
+          "version": 1
+        },
+        {
+          "contract_id": "torso_and_arms_to_qa_integration_upper_body_mesh",
+          "from_team": "torso_and_arms",
+          "to_team": "qa_integration",
+          "artifact": "upper_body_mesh",
+          "format": "json",
+          "due_phase": 9,
+          "version": 1
+        },
+        {
+          "contract_id": "legs_and_feet_to_qa_integration_lower_body_mesh",
+          "from_team": "legs_and_feet",
+          "to_team": "qa_integration",
+          "artifact": "lower_body_mesh",
+          "format": "json",
+          "due_phase": 9,
+          "version": 1
+        },
+        {
+          "contract_id": "clothing_to_qa_integration_garment_meshes",
+          "from_team": "clothing",
+          "to_team": "qa_integration",
+          "artifact": "garment_meshes",
+          "format": "json",
+          "due_phase": 9,
+          "version": 1
+        },
+        {
+          "contract_id": "hair_and_fur_to_qa_integration_groom_assets",
+          "from_team": "hair_and_fur",
+          "to_team": "qa_integration",
+          "artifact": "groom_assets",
+          "format": "json",
+          "due_phase": 9,
+          "version": 1
+        },
+        {
+          "contract_id": "texturing_to_qa_integration_texture_sets",
+          "from_team": "texturing",
+          "to_team": "qa_integration",
+          "artifact": "texture_sets",
+          "format": "json",
+          "due_phase": 9,
+          "version": 1
+        },
+        {
+          "contract_id": "shading_and_lighting_to_qa_integration_shader_setups",
+          "from_team": "shading_and_lighting",
+          "to_team": "qa_integration",
+          "artifact": "shader_setups",
+          "format": "json",
+          "due_phase": 9,
+          "version": 1
+        },
+        {
+          "contract_id": "shading_and_lighting_to_qa_integration_light_rig",
+          "from_team": "shading_and_lighting",
+          "to_team": "qa_integration",
+          "artifact": "light_rig",
+          "format": "json",
+          "due_phase": 9,
+          "version": 1
+        }
+      ],
+      "integration_order": [
+        "concept",
+        "head_and_face",
+        "torso_and_arms",
+        "legs_and_feet",
+        "hair_and_fur",
+        "clothing",
+        "texturing",
+        "shading_and_lighting",
+        "qa_integration"
+      ],
+      "gates": [
+        {
+          "gate_id": "gate_concept_lock",
+          "owner": "orchestrator",
+          "phase": "CONTRACT",
+          "criteria": [
+            "Style guide defines silhouette, palette, and material references",
+            "Proportion sheet uses consistent cm units and Y-up origin"
+          ]
+        },
+        {
+          "gate_id": "gate_mesh_lock",
+          "owner": "team_lead",
+          "phase": "REVIEW",
+          "criteria": [
+            "All body seam loops match across head/torso/legs",
+            "Clothing and armor clear base mesh without clipping"
+          ]
+        },
+        {
+          "gate_id": "gate_final_delivery",
+          "owner": "orchestrator",
+          "phase": "FINAL_GATE",
+          "criteria": [
+            "All QA audits pass with zero critical blockers",
+            "Texture naming, UV layout, shaders, and lighting adhere to contracts",
+            "Assembled package satisfies original brief"
+          ]
+        }
+      ],
+      "style_guide": {
+        "domain": "3D Character & Asset Production",
+        "conventions": "All teams must obey written interface contracts, units, and naming conventions."
+      },
+      "adaptation_notes": [
+        "Added weathering_wear_specialist to Texturing for battle-worn surface storytelling."
+      ]
+    }
+  },
+  "events": [
+    {
+      "event_id": "evt_a2a9f690",
+      "timestamp": "2026-12-19T00:31:07.156Z",
+      "swarm_id": "sw_3a932782",
+      "type": "swarm_initialized",
+      "payload": {
+        "classification": {
+          "profile_id": "3d_character",
+          "domain": "3D Character & Asset Production",
+          "complexity": "M",
+          "deliverable_type": "3d_asset_package",
+          "confidence": 0.98,
+          "matched_keywords": [
+            "3d",
+            "model",
+            "knight",
+            "game-ready"
+          ],
+          "requires_meta_prompt": false,
+          "rationale": "Matched \"3d_character\" (score 8) via keywords: 3d, model, knight, game-ready."
+        },
+        "data_disclosure": {
+          "mock": [
+            "tier:orchestrator [specialist_default]",
+            "tier:specialist [specialist_default]",
+            "tier:team_lead [specialist_default]"
+          ]
+        }
+      }
+    },
+    {
+      "event_id": "evt_5f0de2f1",
+      "timestamp": "2026-12-19T00:31:07.159Z",
+      "swarm_id": "sw_3a932782",
+      "type": "plan_approved",
+      "payload": {
+        "teams": 9,
+        "specialists": 29
+      }
+    },
+    {
+      "event_id": "evt_14e64bdc",
+      "timestamp": "2026-12-19T00:31:07.161Z",
+      "swarm_id": "sw_3a932782",
+      "type": "team_spawned",
+      "payload": {
+        "team_id": "concept",
+        "lead_alias": "specialist_default",
+        "specialist_count": 3
+      }
+    },
+    {
+      "event_id": "evt_4cd244c6",
+      "timestamp": "2026-12-19T00:31:07.161Z",
+      "swarm_id": "sw_3a932782",
+      "type": "team_spawned",
+      "payload": {
+        "team_id": "head_and_face",
+        "lead_alias": "specialist_default",
+        "specialist_count": 3
+      }
+    },
+    {
+      "event_id": "evt_75c5c234",
+      "timestamp": "2026-12-19T00:31:07.161Z",
+      "swarm_id": "sw_3a932782",
+      "type": "team_spawned",
+      "payload": {
+        "team_id": "torso_and_arms",
+        "lead_alias": "specialist_default",
+        "specialist_count": 3
+      }
+    },
+    {
+      "event_id": "evt_1f4b1f91",
+      "timestamp": "2026-12-19T00:31:07.161Z",
+      "swarm_id": "sw_3a932782",
+      "type": "team_spawned",
+      "payload": {
+        "team_id": "legs_and_feet",
+        "lead_alias": "specialist_default",
+        "specialist_count": 3
+      }
+    },
+    {
+      "event_id": "evt_c70e02aa",
+      "timestamp": "2026-12-19T00:31:07.162Z",
+      "swarm_id": "sw_3a932782",
+      "type": "team_spawned",
+      "payload": {
+        "team_id": "clothing",
+        "lead_alias": "specialist_default",
+        "specialist_count": 4
+      }
+    },
+    {
+      "event_id": "evt_68bf8fa5",
+      "timestamp": "2026-12-19T00:31:07.162Z",
+      "swarm_id": "sw_3a932782",
+      "type": "team_spawned",
+      "payload": {
+        "team_id": "hair_and_fur",
+        "lead_alias": "specialist_default",
+        "specialist_count": 2
+      }
+    },
+    {
+      "event_id": "evt_aea6e163",
+      "timestamp": "2026-12-19T00:31:07.162Z",
+      "swarm_id": "sw_3a932782",
+      "type": "team_spawned",
+      "payload": {
+        "team_id": "texturing",
+        "lead_alias": "specialist_default",
+        "specialist_count": 5
+      }
+    },
+    {
+      "event_id": "evt_928ec4de",
+      "timestamp": "2026-12-19T00:31:07.162Z",
+      "swarm_id": "sw_3a932782",
+      "type": "team_spawned",
+      "payload": {
+        "team_id": "shading_and_lighting",
+        "lead_alias": "specialist_default",
+        "specialist_count": 3
+      }
+    },
+    {
+      "event_id": "evt_bcc59b85",
+      "timestamp": "2026-12-19T00:31:07.162Z",
+      "swarm_id": "sw_3a932782",
+      "type": "team_spawned",
+      "payload": {
+        "team_id": "qa_integration",
+        "lead_alias": "specialist_default",
+        "specialist_count": 3
+      }
+    },
+    {
+      "event_id": "evt_84c25ef8",
+      "timestamp": "2026-12-19T00:31:07.165Z",
+      "swarm_id": "sw_3a932782",
+      "type": "message_sent",
+      "payload": {
+        "message_id": "msg_7af6fd24",
+        "from": "concept_lead",
+        "to": "concept_silhouette_designer_1",
+        "channel": "intra_team"
+      }
+    },
+    {
+      "event_id": "evt_9bab6066",
+      "timestamp": "2026-12-19T00:31:07.167Z",
+      "swarm_id": "sw_3a932782",
+      "type": "task_dispatched",
+      "payload": {
+        "task_id": "task_b741af3a",
+        "team_id": "concept",
+        "agent_id": "concept_reference_researcher_1",
+        "role_id": "reference_researcher",
+        "status": "queued",
+        "depends_on": []
+      }
+    },
+    {
+      "event_id": "evt_d1377956",
+      "timestamp": "2026-12-19T00:31:07.167Z",
+      "swarm_id": "sw_3a932782",
+      "type": "task_state_changed",
+      "payload": {
+        "task_id": "task_b741af3a",
+        "from": "queued",
+        "to": "running"
+      }
+    },
+    {
+      "event_id": "evt_9e286ab7",
+      "timestamp": "2026-12-19T00:31:07.167Z",
+      "swarm_id": "sw_3a932782",
+      "type": "task_started",
+      "payload": {
+        "task_id": "task_b741af3a",
+        "agent_id": "concept_reference_researcher_1",
+        "attempt": 1,
+        "upstream_artifacts": [],
+        "messages_consumed": 0
+      }
+    },
+    {
+      "event_id": "evt_83ab4339",
+      "timestamp": "2026-12-19T00:31:07.174Z",
+      "swarm_id": "sw_3a932782",
+      "type": "model_call_started",
+      "payload": {
+        "trace_id": "tr_f6e048c2",
+        "agent_id": "concept_reference_researcher_1",
+        "task_id": "task_b741af3a",
+        "alias": "specialist_default",
+        "provider": "mock",
+        "attempt": 1
+      }
+    },
+    {
+      "event_id": "evt_0582aabe",
+      "timestamp": "2026-12-19T00:31:07.175Z",
+      "swarm_id": "sw_3a932782",
+      "type": "message_sent",
+      "payload": {
+        "message_id": "msg_208c0eab",
+        "from": "concept_silhouette_designer_1",
+        "to": "concept_lead",
+        "channel": "intra_team"
+      }
+    }
+  ],
+  "call_logs": [],
+  "data_disclosure": {
+    "mock": [
+      "tier:orchestrator [specialist_default]",
+      "tier:specialist [specialist_default]",
+      "tier:team_lead [specialist_default]"
+    ]
+  },
+  "created_at": "2026-12-19T00:31:07.156Z",
+  "updated_at": "2026-12-19T00:31:07.175Z",
+  "checkpoint_path": "checkpoint-run.json",
+  "artifacts": {},
+  "schema_version": 2,
+  "budget_snapshot": {
+    "total_tokens": 0,
+    "token_budget_total": 500000,
+    "token_pct": 0,
+    "total_cost": 0,
+    "cost_ceiling": 50,
+    "cost_pct": 0,
+    "warning_80_triggered": false,
+    "freeze_95_triggered": false,
+    "by_alias": {},
+    "by_team": {},
+    "by_tier": {}
+  }
+}

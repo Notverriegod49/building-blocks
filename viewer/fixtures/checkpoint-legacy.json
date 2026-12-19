@@ -1,0 +1,63 @@
+{
+  "swarm_id": "sw_legacy01",
+  "request": "Legacy early snapshot: plan the knight asset pipeline",
+  "phase": "CONTRACT",
+  "orchestrator": {
+    "agent_id": "sw_legacy01_orchestrator",
+    "tier": "orchestrator",
+    "role_id": "orchestrator",
+    "title": "Overall Supervisor",
+    "persona": "Coordinates the pipeline.",
+    "status": "idle",
+    "resolved_alias": "host"
+  },
+  "teams": {
+    "concept": {
+      "team_id": "concept",
+      "name": "Concept",
+      "lead_title": "Concept Lead",
+      "mandate": "Establish the silhouette and palette.",
+      "optional": false,
+      "status": "planned",
+      "specialists": [],
+      "consumes": [],
+      "produces": ["concept_sheet"],
+      "owns": ["Concept deliverables"],
+      "does_not_own": ["other teams' deliverables"],
+      "tasks": []
+    },
+    "mesh": {
+      "team_id": "mesh",
+      "name": "Mesh",
+      "lead_title": "Mesh Lead",
+      "mandate": "Build the base mesh.",
+      "optional": false,
+      "status": "planned",
+      "specialists": [],
+      "consumes": ["concept_sheet"],
+      "produces": ["base_mesh"],
+      "owns": ["Mesh deliverables"],
+      "does_not_own": ["other teams' deliverables"],
+      "tasks": []
+    }
+  },
+  "tasks": {},
+  "blackboard": {
+    "contracts": {},
+    "contract_change_requests": [],
+    "style_guide": {},
+    "decisions": [],
+    "issues": [],
+    "messages": [
+      {
+        "from": "orchestrator",
+        "to": "team:concept",
+        "body": "Old-format message without channel or tier fields.",
+        "timestamp": "2026-12-01T10:00:00.000Z"
+      }
+    ],
+    "kv": {}
+  },
+  "created_at": "2026-12-01T09:58:00.000Z",
+  "updated_at": "2026-12-01T10:00:00.000Z"
+}
