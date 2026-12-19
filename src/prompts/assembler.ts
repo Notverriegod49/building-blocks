@@ -216,6 +216,20 @@ export function assembleTeamLeadPrompt(opts: {
  * Short, strict specialist prompt (SWARM_MCP.md §3.1 & §4.3):
  * Receives L0, one-line L2, L3, relevant L4 slice, L5, L6, L7.
  */
+export interface UpstreamArtifactView {
+  task_id: string;
+  role_id: string;
+  objective: string;
+  version: number;
+  deliverable: unknown;
+}
+
+export interface MailboxMessageView {
+  from: string;
+  subject?: string;
+  body: string;
+}
+
 export function assembleSpecialistPrompt(opts: {
   agent: AgentInstance;
   teamName: string;
@@ -226,6 +240,8 @@ export function assembleSpecialistPrompt(opts: {
   relevantContracts?: InterfaceContract[];
   priorFeedback?: string[];
   includeActionsConvention?: boolean;
+  upstreamArtifacts?: UpstreamArtifactView[];
+  messages?: MailboxMessageView[];
 }): { system: string; user: string } {
   const systemLines = [
     "# [L0] ROLE",
@@ -280,6 +296,33 @@ export function assembleSpecialistPrompt(opts: {
     "# INPUTS",
     opts.task.inputs ? JSON.stringify(opts.task.inputs, null, 2) : "{}",
   ];
+
+  if (opts.upstreamArtifacts && opts.upstreamArtifacts.length > 0) {
+    userLines.push(
+      "",
+      "# UPSTREAM DELIVERABLES (accepted inputs from your dependencies)",
+      "These are the accepted, versioned outputs of the tasks this task depends on. Use them as authoritative inputs.",
+      JSON.stringify(
+        opts.upstreamArtifacts.map((a) => ({
+          task_id: a.task_id,
+          role_id: a.role_id,
+          objective: a.objective,
+          version: a.version,
+          deliverable: a.deliverable,
+        })),
+        null,
+        2
+      )
+    );
+  }
+
+  if (opts.messages && opts.messages.length > 0) {
+    userLines.push(
+      "",
+      "# MESSAGES ADDRESSED TO YOU (consume and act on these)",
+      ...opts.messages.map((m) => `- from ${m.from}${m.subject ? ` [${m.subject}]` : ""}: ${m.body}`)
+    );
+  }
 
   if (opts.task.constraints && opts.task.constraints.length > 0) {
     userLines.push("", "# CONSTRAINTS", ...opts.task.constraints.map((c) => `- ${c}`));

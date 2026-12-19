@@ -18,15 +18,16 @@ describe("SwarmCoordinator & MCP Server End-to-End", () => {
 
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
 
-    // 1. Verify all 15 tools
+    // 1. Verify all 18 tools (15 core + runtime additions: run_queued, resume, run_autonomous)
     const toolsRes = await client.listTools();
     const toolNames = toolsRes.tools.map((t) => t.name).sort();
-    assert.equal(toolNames.length, 15, `Expected 15 tools, got: ${toolNames.join(", ")}`);
+    assert.equal(toolNames.length, 18, `Expected 18 tools, got: ${toolNames.join(", ")}`);
     for (const expected of [
       "swarm_init", "swarm_plan", "swarm_spawn_team", "swarm_dispatch", "swarm_status",
       "swarm_review", "swarm_message", "swarm_contract_update", "swarm_merge",
       "swarm_list_profiles", "swarm_register_profile", "swarm_list_models",
       "swarm_register_model", "swarm_set_binding", "swarm_terminate",
+      "swarm_run_queued", "swarm_resume", "swarm_run_autonomous",
     ]) {
       assert.ok(toolNames.includes(expected), `Missing tool: ${expected}`);
     }
@@ -53,6 +54,9 @@ describe("SwarmCoordinator & MCP Server End-to-End", () => {
       arguments: {
         request: "Create an advanced 3D model of a medieval knight, battle-worn, game-ready",
         specialist_model: { provider: "mock", model: "mock-fast" },
+        // Some QA roles hint at the host model; fall back to the mock when the
+        // in-memory client does not advertise MCP sampling.
+        host_model_fallback: "specialist_default",
         skip_validation_pings: true,
       },
     });
@@ -184,12 +188,70 @@ describe("SwarmCoordinator & MCP Server End-to-End", () => {
     const revData = JSON.parse((revCall.content as Array<{ text: string }>)[0].text);
     assert.equal(revData.task.status, "accepted");
 
-    // 11. Merge & read swarm://{id}/final resource
-    await client.callTool({ name: "swarm_merge", arguments: { swarm_id: swarmId } });
+    // 11a. Strict merge: a single accepted task cannot deliver the whole swarm.
+    // Every required team must be complete and every gate must pass.
+    const earlyMerge = await client.callTool({ name: "swarm_merge", arguments: { swarm_id: swarmId } });
+    assert.equal(earlyMerge.isError, true, "merge must block while required teams are incomplete");
+
+    // 11b. Complete every remaining required team (one accepted task each).
+    for (const team of spawnData.spawned) {
+      if (team.team_id === "armor_plates") continue; // already has an accepted task
+      const role = team.specialists[0].role_id;
+      const dCall = await client.callTool({
+        name: "swarm_dispatch",
+        arguments: {
+          swarm_id: swarmId,
+          team_id: team.team_id,
+          specialist_role: role,
+          task: {
+            objective: `Deliver ${team.team_id} scope for the knight`,
+            output_spec: "JSON deliverable",
+            acceptance: ["Meets team mandate"],
+          },
+        },
+      });
+      const dData = JSON.parse((dCall.content as Array<{ text: string }>)[0].text);
+      assert.equal(dData.status, "awaiting_review");
+      const rCall = await client.callTool({
+        name: "swarm_review",
+        arguments: { swarm_id: swarmId, task_id: dData.task_id, verdict: "accept" },
+      });
+      const rData = JSON.parse((rCall.content as Array<{ text: string }>)[0].text);
+      assert.equal(rData.task.status, "accepted");
+    }
+
+    // 11c. A failed mandatory gate still blocks delivery even with all work accepted.
+    const failedGateMerge = await client.callTool({
+      name: "swarm_merge",
+      arguments: {
+        swarm_id: swarmId,
+        gate_results: [{ gate_id: "gate_concept_lock", passed: false, notes: "forced failure" }],
+      },
+    });
+    assert.equal(failedGateMerge.isError, true, "a failed gate must block delivery");
+
+    // 11d. Merge with all gates passing & read swarm://{id}/final resource.
+    const mergeCall = await client.callTool({
+      name: "swarm_merge",
+      arguments: {
+        swarm_id: swarmId,
+        gate_results: [
+          { gate_id: "gate_concept_lock", passed: true },
+          { gate_id: "gate_final_delivery", passed: true },
+        ],
+      },
+    });
+    assert.ok(!mergeCall.isError);
     const finalRead = await client.readResource({ uri: `swarm://${swarmId}/final` });
     const finalData = JSON.parse((finalRead.contents[0] as { text: string }).text);
     assert.equal(finalData.status, "delivered");
     assert.equal(finalData.team_deliverables.length, 10);
+    // Only accepted artifacts are merged; every merged artifact is non-null.
+    for (const td of finalData.team_deliverables) {
+      for (const a of td.artifacts) {
+        assert.ok(a.deliverable !== null && a.deliverable !== undefined);
+      }
+    }
 
     // 12. Unknown domain triggers meta-prompt
     const customInit = await client.callTool({

@@ -16,6 +16,11 @@ Use the `building-blocks` MCP server to break a complex request into a coordinat
 - **Team Leads (Tier 2)** — Own one department, decompose work into single-pass specialist tasks, review deliverables, and hand off clean team packages. Default to `host`.
 - **Specialists (Tier 3)** — Execute narrow, self-contained tasks against strict JSON envelopes on user-specified model(s).
 
+Two execution modes:
+
+- **Host-driven (manual)** — you (the host agent) make the planning, delegation, review, and integration decisions by calling the lifecycle tools below. The server executes specialist tasks and mechanically enforces budgets, messaging, review, and delivery gates.
+- **Autonomous** — `swarm_run_autonomous` runs the whole mission inside the server: orchestrator and team-lead reasoning loops make real model calls to plan, decompose, dispatch, review, and integrate, under a shared cross-tier call cap and strict gates. Human-required gates pause the run for the user's decision. See [Autonomous Mode](#autonomous-mode-swarm_run_autonomous).
+
 ---
 
 ## When to Use
@@ -40,9 +45,9 @@ Do **not** spin up a full swarm for trivial single-file edits, quick questions, 
 
 ---
 
-## Standard Orchestration Workflow
+## Standard Orchestration Workflow (Host-Driven)
 
-Follow this sequence strictly:
+Follow this sequence strictly when driving the swarm yourself. To delegate the whole mission to the server's runtime instead, skip to [Autonomous Mode](#autonomous-mode-swarm_run_autonomous).
 
 ### 1. Initialize (`swarm_init`)
 Call `swarm_init` with either the shorthand `specialist_model` or a full `models` + `model_bindings` registry:
@@ -58,6 +63,12 @@ Call `swarm_init` with either the shorthand `specialist_model` or a full `models
 Or with multi-provider routing (`static` or `assisted` mode):
 - `static` (default): bindings decide; precedence is `task > role > team > profile model_hint > tier > global`.
 - `assisted`: supply `model_pool` and `budgets.cost_ceiling`; the orchestrator may set `lead_model` and specialist `model` inside `SwarmPlan`, and the server validates pool membership and budget.
+
+**Budget admission mode** (`budgets`, optional on both `swarm_init` and `swarm_run_autonomous`):
+- Default: reservations shrink to remaining headroom; a cap-ignoring provider can overshoot a shrunk reservation by a bounded, non-stacking amount, recorded truthfully as overspend.
+- **Conservative (opt-in)**: `"budgets": { "token_budget_total": 200000, "conservative": true, "worst_case_output_tokens": 2048 }`. Every call reserves its full worst case (prompt estimate + `worst_case_output_tokens`) and is refused unless it fits entirely — reservations never shrink, and the wire `max_tokens` clamps to the declared worst case. `worst_case_output_tokens` must be a finite number ≥ 1 and is only valid with `conservative: true`; invalid combinations are rejected before any provider call. Options persist in checkpoints and are restored by `swarm_resume`.
+- **Honest billing guarantee**: conservative mode keeps settled totals within the limits only for providers whose actual usage stays within the declared worst case. No mode controls provider billing — usage beyond the declared worst case is recorded truthfully (never hidden), surfaced via `budget_overspend`, and stops all further spend. Choose `worst_case_output_tokens` from the real output bound you expect (e.g., the model's `max_tokens` you configure), not an optimistic guess.
+- Watch `swarm_status`: `budget_mode`, `budget_reserved` (in flight), `budget_exposure` (possible overshoot still in flight; always 0 in conservative mode), `budget_overspend` (settled overshoot, truthful).
 
 **If `swarm_init` returns validation errors**: fix all listed items together (the server reports all 7 checklist checks at once) and retry. For offline planning without configured env vars, pass `skip_validation_pings: true`.
 
@@ -79,39 +90,98 @@ Call `swarm_spawn_team({ swarm_id })` (omit `team_id` to spawn all planned teams
 
 ### 5. Dispatch Specialist Tasks (`swarm_dispatch`)
 - Keep every specialist task **narrow, explicit, and completable in one pass**: one objective, concrete `inputs`, strict `output_spec`, and verifiable `acceptance` criteria.
-- Use `depends_on` for tasks that must wait until upstream task IDs are `accepted`.
+- With `execute: true` (the default) the server's scheduler runs the task and returns it settled: `awaiting_review`, `blocked`, `failed`, or `frozen_budget`. Execution respects one in-flight call per agent identity, the global specialist concurrency cap, and atomic budget admission. Transient budget contention waits briefly for pending settlements (bounded by the task timeout, abortable, FIFO-fair); `optional` work and calls already ruled out by committed usage fail fast with `budget_exceeded`.
+- Use `depends_on` for tasks that must wait until upstream task IDs are `accepted` (references must exist; cycles are rejected). Accepted upstream artifacts are injected into the dependent task's prompt automatically.
 - Use `task.model` only for targeted one-off overrides; use `swarm_set_binding` for mid-run rebinding of future tasks.
-- Use `execute: false` if you only want the server to enqueue the task and assemble the layered prompt without invoking the provider adapter.
+- Use `execute: false` if you only want the server to enqueue the task and assemble the layered prompt without invoking the provider adapter. Drain enqueued/ready tasks later with `swarm_run_queued { swarm_id }`.
 - Use `task.optional: true` on nice-to-have work so the 95% budget guardrail automatically freezes it while preserving required deliverables.
 
 ### 6. Coordinate via Contracts & Messaging
 - **Messaging (`swarm_message`)** is mechanically enforced:
   - Specialists can message **only** their own lead (`"lead"` or `"{team_id}_lead"`).
   - Leads can message their specialists, `"orchestrator"`, and **only** other leads linked by an interface contract.
+  - `to: "team:{id}"` addresses that team's **lead only**. To reach every agent of a team, use the explicit broadcast `to: "team:{id}:all"`: it fans out into one direct record per recipient (lead + specialists), each with its own consumption receipt. Orchestrator/user may broadcast to any team; a lead only to its own team; specialists never.
+  - **Sender trust boundary**: MCP does not authenticate agents. When you (the host) relay a message on behalf of an agent in a **host-driven** swarm, pass that agent's id as `from`; the server records it as `sender_provenance: "host_asserted"` (an assertion, not a verified identity). Messages you send as the human principal use `from: "user"`. On **autonomous** swarms (`swarm_run_autonomous`), external agent impersonation is rejected — send only as `from: "user"`; the runtime's own agents message in-process, bound to the executing agent (`sender_provenance: "runtime"`). Set `message_policy: "user_only"` at init to refuse host-asserted agent senders even in host-driven mode.
 - **Contract changes (`swarm_contract_update`)**:
   - Owning lead calls `action: "propose"` with `reason` and `changes`.
   - Orchestrator calls `action: "approve"` or `"reject"`. Approved changes bump the contract version and record notified teams.
 
 ### 7. Review & Revise (`swarm_review`)
 - Check contract compliance first, quality second, polish last.
+- Only tasks in `awaiting_review` with a deliverable are reviewable — a task that never executed cannot be accepted.
 - Call `swarm_review` with `verdict: "accept" | "revise" | "reject"` and concrete, actionable `feedback` deltas (e.g., *"Shoulder pauldron overlaps collar by ~2cm; shift up"*).
 - Pass `auto_redispatch: true` on `revise` to immediately re-run the specialist with your feedback.
-- On `accept`, dependent tasks in `pending_deps` automatically move to `queued`.
-- After `max_review_rounds`, the task escalates—reassign to another specialist or handle it at the lead tier, and record it in `known_issues`.
+- On `accept`, dependent tasks are unblocked **and executed automatically**, with the accepted upstream artifacts injected into their prompts.
+- After `max_review_rounds`, the task is rejected and escalates—reassign to another specialist or handle it at the lead tier, and record it in `known_issues`. `reject` blocks dependent tasks.
 - **Inspect `produced_by.degraded_review`**: if a review or lead call fell back to a lower-cost-tier model, double-check that output before accepting.
 
 ### 8. Integrate & Deliver (`swarm_merge`)
 - Read `swarm_status` and `swarm://{id}/blackboard` to confirm all required teams have accepted deliverables and no critical blockers remain.
-- Call `swarm_merge` with a concise `summary` and explicit `gate_results` (any gate marked `requires_human: true` should be confirmed with the user before final release).
+- Call `swarm_merge` with a concise `summary` and explicit `gate_results`. Merge is **mechanically blocked** (the tool errors) when no deliverables are accepted, a required team has unaccepted non-optional tasks, or any gate fails. Gates marked `requires_human: true` pass only via an explicit passing `gate_results` entry — confirm with the user first; never fabricate sign-off.
+- Only `accepted` tasks contribute artifacts; unreviewed (`awaiting_review`) work is never merged.
 - Present the integrated output from `swarm://{id}/final`, noting any open `known_issues`, fallbacks taken, and token/cost usage.
 - If a run must stop early, call `swarm_terminate` to preserve partial results.
 
 ---
 
+## Autonomous Mode (`swarm_run_autonomous`)
+
+Prefer this mode when the user wants a hands-off run and the orchestrator/lead tiers can reason on a real model. That requires one of: a sampling-capable MCP client (`host`), `model_bindings.tiers.orchestrator` / `team_lead` bound to registered provider aliases, or `host_model_fallback` set to a registered alias. Otherwise tier reasoning calls fail — fall back to the host-driven workflow.
+
+### Start a run
+
+One call, one mission. New runs require `request` plus `specialist_model` (shorthand) or `models` + `model_bindings`:
+
+```json
+{
+  "request": "<user goal>",
+  "specialist_model": { "provider": "anthropic", "model": "<model-id>", "api_key_env": "ANTHROPIC_API_KEY" },
+  "complexity": "auto",
+  "checkpoint_path": "run.json"
+}
+```
+
+Useful options (defaults): `strict_staffing: true`, `strict_gates: true`, `max_model_calls: 400` (shared across **all tiers**; checked at admission of each guarded operation against both admitted logical executions and recorded provider attempts), `max_integration_rounds: 4`, `max_lead_rounds: 4`, `max_rework_rounds: 2`, `retry_interrupted: false` (continue-run opt-in to retry restart-interrupted tasks under their original task IDs), `staffing: { target_teams, target_specialists }` to scale the suggested plan. All `swarm_init` routing/budget/privacy options pass through, including `budgets.conservative` + `budgets.worst_case_output_tokens` (no-shrink worst-case admission on every tier; see [Initialize](#1-initialize-swarm_init)). Note: the `specialist_model` shorthand is ignored when `model_bindings` is present.
+
+The tool call is synchronous — it returns when the run settles. Read the returned summary: `status`, `topology`, `tasks.by_status`, `calls_by_tier`, `total_model_calls`, `peak_concurrent_calls`, `budget`, `budget_exposure`, `budget_overspend`, `gate_results`, `pending_human_gates`, `escalations`, `open_issues`, `notes`, and `final` when delivered. It never contains raw prompts or registry secrets. `calls_by_tier`/`total_model_calls` count recorded provider attempts (`call_logs` entries); retries and fallback hops add entries, while tool iterations and repairs are aggregated into their attempt's entry.
+
+### Continue a paused run
+
+`status: "awaiting_human"` means a `requires_human` gate is pending, the orchestrator escalated, or (after a checkpoint resume) interrupted tasks await your retry consent — see [Queue drain & checkpoint recovery](#queue-drain--checkpoint-recovery). For gates: show the user `pending_human_gates`, collect their decision, then continue with `swarm_id` (mutually exclusive with `request`):
+
+```json
+{ "swarm_id": "sw_...", "human_gate_results": [{ "gate_id": "<gate>", "passed": true, "notes": "User approved" }] }
+```
+
+Never invent human decisions. A failed human decision keeps the gate failed; the runtime refuses delivery while any gate fails or required work is unaccepted, even if the orchestrator model claims otherwise.
+
+### Other terminal statuses
+
+- `delivered` — present `final` (also at `swarm://{id}/final`) with usage and known issues.
+- `terminated` / `failed` — partial results are preserved; read `notes` and `open_issues`.
+- `budget_exhausted` / `call_cap_reached` — the shared budget or `max_model_calls` cap stopped the run; report usage and ask the user before raising limits on a new run.
+
+### Queue drain & checkpoint recovery
+
+- `swarm_run_queued { swarm_id }` — executes all queued tasks whose dependencies are accepted (also useful after host-driven `execute: false` dispatches). Returns the status summary.
+- `swarm_resume { checkpoint_path }` — restores a run from a checkpoint written via `checkpoint_path` (path must stay inside the checkpoint directory, default `.building-blocks-checkpoints/`, and end in `.json`). Accepted work is never re-executed. Budget accounting **and the admission mode** (`budgets.conservative` / `worst_case_output_tokens`) are restored from the checkpoint, so a resumed conservative run keeps refusing to shrink. A task interrupted mid-call is marked failed-interrupted (`interrupted_at`): its outcome is unknown, so nothing re-runs it automatically.
+- Set `checkpoint_path` on long runs so a crash or server restart is recoverable. Checkpoints can contain project data — keep them private. The final checkpoint includes the run's `autonomy_completed` event (status and recorded call count), so a checkpoint reader can see how the run settled; checkpoints written by older server builds lack that event.
+
+**Explicit safe retry after a resume.** Continue with `swarm_run_autonomous { swarm_id }`. If interrupted tasks exist, the run pauses with `status: "awaiting_human"` and notes/issues listing them — no duplicate replacement tasks are dispatched. Read the listed tasks, confirm with the user that re-execution is safe (the interrupted call may already have had side effects), then consent:
+
+```json
+{ "swarm_id": "sw_...", "retry_interrupted": true }
+```
+
+Retries keep the **same task ID, spec, and review history**, bounded at **3 provider executions per task**; a task at the cap stays `failed` and escalates for manual resolution. Never pass `retry_interrupted: true` without the user's confirmation.
+
+---
+
 ## Quick Reference
 
-### Tools (15)
+### Tools (18)
 - **Lifecycle**: `swarm_init`, `swarm_plan`, `swarm_spawn_team`, `swarm_dispatch`, `swarm_review`, `swarm_merge`, `swarm_terminate`
+- **Autonomous runtime**: `swarm_run_autonomous` (one-request run / continue with `human_gate_results` or `retry_interrupted`), `swarm_run_queued` (drain ready tasks), `swarm_resume` (checkpoint recovery)
 - **Coordination & Status**: `swarm_status`, `swarm_message`, `swarm_contract_update`
 - **Profiles**: `swarm_list_profiles`, `swarm_register_profile`
 - **Models & Routing**: `swarm_list_models`, `swarm_register_model`, `swarm_set_binding`
@@ -138,4 +208,10 @@ Call `swarm_spawn_team({ swarm_id })` (omit `team_id` to spawn all planned teams
 - **`output_malformed`**: The pipeline already strips fences and repairs once automatically. If it still fails, narrow the task, add a stricter `prompt_adapters[alias].append_system`, or configure a fallback alias.
 - **`blocked` specialist**: Read `envelope.needs`, supply the missing contract/input, and re-dispatch.
 - **Budget warning (80%) / freeze (95%)**: Stop dispatching `optional: true` tasks, reduce revision rounds, or raise limits on the next run.
-- **Client lacks MCP sampling**: Provide `host_model_fallback`, bind `orchestrator`/`team_lead` to a registered alias, or execute orchestration/lead decisions directly as the host agent while routing specialists through `swarm_dispatch`.
+- **`budgets.conservative` rejected at init**: `conservative: true` requires `worst_case_output_tokens` (finite number ≥ 1), and `worst_case_output_tokens` is only valid with `conservative: true`. Fix the combination and retry; nothing was called. If a conservative run refuses work with `Conservative admission never shrinks`, the remaining headroom cannot cover a full worst case — raise `token_budget_total`/`cost_ceiling` or lower `worst_case_output_tokens` on a new run (with the user's approval).
+- **Client lacks MCP sampling**: Provide `host_model_fallback`, bind `orchestrator`/`team_lead` to a registered alias, or execute orchestration/lead decisions directly as the host agent while routing specialists through `swarm_dispatch`. Autonomous runs need provider-bound orchestrator/lead tiers (or a sampling-capable client).
+- **`swarm_merge blocked`**: Accept the remaining required tasks and fix failed gates; `requires_human` gates need an explicit passing user sign-off in `gate_results`.
+- **`Sender provenance violation`**: You claimed an agent `from` on an autonomous swarm (or a `user_only` host-driven swarm). Send as `from: "user"` instead; agent-to-agent mail is produced by the runtime itself. In host-driven mode without `user_only`, host-asserted agent senders are allowed and marked `host_asserted`.
+- **`Task ... is not reviewable`**: The task never executed or is not in `awaiting_review`. Execute it first (`swarm_dispatch` or `swarm_run_queued`), then review.
+- **`call_cap_reached` / `budget_exhausted`**: The autonomous run hit `max_model_calls` or the shared budget and terminated with partial results. Report usage; raise limits only with the user's approval on a new run.
+- **Server restarted mid-run**: Call `swarm_resume { checkpoint_path }` (requires `checkpoint_path` to have been set), then continue with `swarm_run_autonomous { swarm_id }`. Interrupted tasks are marked failed-interrupted and the continue run pauses with diagnostics; after the user confirms re-execution is safe, retry them with `{ swarm_id, retry_interrupted: true }` (same task IDs, bounded attempts). Accepted work is preserved either way.

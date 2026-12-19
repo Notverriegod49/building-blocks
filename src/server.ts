@@ -3,8 +3,11 @@ import { z } from "zod";
 import { createDefaultAdapterRegistry, type AdapterRegistry, type McpSamplingBridge } from "./adapters/index.js";
 import { MEDIEVAL_KNIGHT_EXAMPLE } from "./profiles/examples.js";
 import { ProfileRegistry } from "./profiles/registry.js";
-import { SwarmCoordinator } from "./swarm/coordinator.js";
-import type { ModelEntry, RoleProfile, SwarmPlan } from "./types.js";
+import { SwarmCoordinator, parseBroadcastAddress, resolveSafeCheckpointPath } from "./swarm/coordinator.js";
+import { runAutonomousSwarm, type AutonomyInitOptions, type AutonomyOptions } from "./swarm/autonomy.js";
+import { getCoordinatorInternals } from "./swarm/autonomy-runtime.js";
+import { budgetTrackerOptionsFromConfig } from "./routing/pipeline.js";
+import type { BudgetConfig, ModelEntry, RoleProfile, SwarmPlan } from "./types.js";
 
 function jsonText(data: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] };
@@ -41,6 +44,24 @@ const ModelEntrySchema = z.object({
   capabilities: z.record(z.string(), z.unknown()).optional(),
   in_pool: z.boolean().optional(),
 });
+
+/**
+ * Budget options stay an open record for compatibility; the conservative-mode
+ * keys are validated here so invalid combinations are rejected at the MCP
+ * boundary before any coordinator work or provider call.
+ */
+const BudgetsSchema = z
+  .record(z.string(), z.unknown())
+  .superRefine((value, ctx) => {
+    try {
+      budgetTrackerOptionsFromConfig(value as Partial<BudgetConfig>);
+    } catch (e) {
+      ctx.addIssue((e as Error).message);
+    }
+  })
+  .describe(
+    "Budget limits (token_budget_total, cost_ceiling, cost_units, per_provider). Optional conservative: true with worst_case_output_tokens (finite number >= 1) opts into no-shrink worst-case admission on every provider call; invalid combinations are rejected before any call. Options persist in checkpoints and are restored on swarm_resume."
+  );
 
 export interface CreateServerOptions {
   adapters?: AdapterRegistry;
@@ -93,7 +114,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
   });
 
   // ---------------------------------------------------------------------------
-  // TOOLS (15 core tools matching SWARM_MCP.md §6.1)
+  // TOOLS (15 core tools matching SWARM_MCP.md §6.1 + 3 autonomous runtime tools)
   // ---------------------------------------------------------------------------
 
   server.registerTool(
@@ -144,7 +165,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
         host_model_fallback: z.string().optional(),
         model_selection: z.enum(["static", "assisted"]).default("static"),
         model_pool: z.array(z.string()).optional(),
-        budgets: z.record(z.string(), z.unknown()).optional(),
+        budgets: BudgetsSchema.optional(),
         prompt_adapters: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
         privacy: z.object({ default_private: z.boolean().optional() }).optional(),
         retry: z.record(z.string(), z.unknown()).optional(),
@@ -160,6 +181,10 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
         reference_material: z.array(z.string()).optional(),
         skip_validation_pings: z.boolean().optional().describe("Skip adapter validate() checks during init (useful for offline planning)"),
         checkpoint_path: z.string().optional().describe("Optional JSON file path to checkpoint swarm state after each phase"),
+        message_policy: z
+          .enum(["host_asserted", "user_only"])
+          .optional()
+          .describe("External swarm_message sender policy: host_asserted (default) allows the host to relay agent messages (marked host_asserted); user_only restricts external senders to from=user. Autonomous runs always refuse external agent impersonation."),
       },
     },
     async (args) => {
@@ -293,7 +318,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
   server.registerTool(
     "swarm_status",
     {
-      description: "Get live swarm status: phase, teams, task counts, open issues, per-alias/team/tier token & cost budgets, and fallbacks taken.",
+      description: "Get live swarm status: phase, teams, task counts, open issues, per-alias/team/tier token & cost budgets, admission mode (budget_mode), in-flight reservations (budget_reserved), outstanding overshoot exposure (budget_exposure), cumulative truthful overspend (budget_overspend), and fallbacks taken.",
       inputSchema: { swarm_id: z.string() },
     },
     async (args) => {
@@ -332,11 +357,11 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     "swarm_message",
     {
       description:
-        "Send a message along an allowed swarm channel (mechanically enforced: specialists -> lead only; leads -> specialists, orchestrator, and contract-paired leads only). Logged to the blackboard with secret redaction.",
+        "Send a message along an allowed swarm channel (mechanically enforced: specialists -> lead only; leads -> specialists, orchestrator, and contract-paired leads only). `to: \"team:<id>\"` addresses that team's lead only; `to: \"team:<id>:all\"` is an explicit broadcast fanned out into one direct record per recipient (lead + specialists) with independent receipts — orchestrator/user may broadcast to any team, leads only to their own team, specialists never. Sender trust boundary: external callers are not authenticated. On autonomous swarms only `from: \"user\"` is accepted (agent impersonation is rejected); host-driven swarms allow host-asserted agent senders for manual delegation, marked `sender_provenance: \"host_asserted\"`, unless message_policy is user_only. Logged to the blackboard with secret redaction.",
       inputSchema: {
         swarm_id: z.string(),
-        from: z.string(),
-        to: z.string(),
+        from: z.string().describe("Sender identity. External callers: \"user\" is always accepted; agent ids are host assertions (host-driven swarms only)."),
+        to: z.string().describe("agent_id, \"lead\", \"orchestrator\", \"team:<id>\" (lead only), or \"team:<id>:all\" (explicit per-recipient fanout)."),
         body: z.string(),
         subject: z.string().optional(),
         contract_id: z.string().optional(),
@@ -344,7 +369,10 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     },
     async (args) => {
       try {
-        return jsonText(coordinator.sendMessage(args));
+        if (parseBroadcastAddress(args.to)) {
+          return jsonText(coordinator.broadcastToTeam(args, { origin: "mcp" }));
+        }
+        return jsonText(coordinator.sendMessage(args, { origin: "mcp" }));
       } catch (e) {
         return errorResult(e);
       }
@@ -533,6 +561,203 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     async (args) => {
       try {
         return jsonText(coordinator.terminateSwarm(args.swarm_id, args.reason));
+      } catch (e) {
+        return errorResult(e);
+      }
+    }
+  );
+
+  server.registerTool(
+    "swarm_run_autonomous",
+    {
+      description:
+        "One-request autonomous swarm run. The orchestrator plans via a real model call, team leads independently decompose/dispatch/review specialist work (with feedback/revision and mailbox consumption), and the orchestrator integrates with strict acceptance gates. Human-required gates pause the run (status awaiting_human); continue with swarm_id + human_gate_results. All tiers share one budget/call cap. Cancelling the request stops queued and future model-call admissions (bounded by timeout_seconds_per_task while queued); provider calls already running finish normally and are not aborted. Returns a redacted run summary, never raw prompts or model registry secrets.",
+      inputSchema: {
+        request: z.string().min(1).optional().describe("Mission for a NEW run. Mutually exclusive with swarm_id."),
+        swarm_id: z.string().optional().describe("Continue an existing run (after awaiting_human pause or swarm_resume). Mutually exclusive with request."),
+        profile_hint: z.string().optional(),
+        complexity: z.enum(["S", "M", "L", "XL", "auto"]).optional(),
+        specialist_model: z
+          .object({
+            provider: z.string(),
+            model: z.string(),
+            api_key_env: z.string().nullable().optional(),
+            base_url: z.string().optional(),
+            temperature: z.number().optional(),
+            max_tokens: z.number().int().positive().optional(),
+            tags: z.array(z.string()).optional(),
+            cost_tier: z.number().int().min(0).max(4).optional(),
+            context_window: z.number().int().positive().optional(),
+          })
+          .optional()
+          .describe("Shorthand: one model for all specialists (same as swarm_init)."),
+        models: z.record(z.string(), ModelEntrySchema).optional(),
+        model_bindings: z
+          .object({
+            tiers: z.object({
+              orchestrator: z.string().optional(),
+              team_lead: z.string().optional(),
+              specialist: z.string(),
+            }),
+            teams: z.record(z.string(), z.object({ team_lead: z.string().optional(), specialist: z.string().optional() })).optional(),
+            roles: z.record(z.string(), z.string()).optional(),
+          })
+          .optional()
+          .describe("Bind orchestrator/team_lead tiers to real models for autonomous reasoning (defaults to host sampling)."),
+        budgets: BudgetsSchema.optional(),
+        limits: z.record(z.string(), z.unknown()).optional(),
+        constraints: z
+          .object({
+            max_teams: z.number().int().positive().optional(),
+            token_budget_total: z.number().int().positive().optional(),
+            must_include_teams: z.array(z.string()).optional(),
+            must_exclude_teams: z.array(z.string()).optional(),
+          })
+          .optional(),
+        model_selection: z.enum(["static", "assisted"]).optional(),
+        model_pool: z.array(z.string()).optional(),
+        fallbacks: z.record(z.string(), z.array(z.string())).optional(),
+        global_default: z.string().optional(),
+        host_model_fallback: z.string().optional(),
+        privacy: z.object({ default_private: z.boolean().optional() }).optional(),
+        retry: z.record(z.string(), z.unknown()).optional(),
+        prompt_adapters: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
+        reference_material: z.array(z.string()).optional(),
+        skip_validation_pings: z.boolean().optional(),
+        checkpoint_path: z.string().optional(),
+        message_policy: z
+          .enum(["host_asserted", "user_only"])
+          .optional()
+          .describe("External swarm_message sender policy (same as swarm_init). Autonomous runs always refuse external agent impersonation regardless."),
+        staffing: z
+          .object({
+            target_teams: z.number().int().positive().optional(),
+            target_specialists: z.number().int().positive().optional(),
+          })
+          .optional()
+          .describe("Deterministically scale the profile's suggested plan toward these targets (within limits)."),
+        strict_staffing: z.boolean().optional().describe("Reject plans below profile minimum staffing floors (default true)."),
+        strict_gates: z.boolean().optional().describe("Refuse delivery unless every gate passes and required teams are complete (default true)."),
+        max_model_calls: z.number().int().positive().optional().describe("Hard cap on total model calls across all tiers (default 400)."),
+        max_integration_rounds: z.number().int().positive().optional().describe("Orchestrator integration/rework decision rounds (default 4)."),
+        max_lead_rounds: z.number().int().positive().optional().describe("Follow-up reasoning rounds per team lead (default 4)."),
+        max_rework_rounds: z.number().int().nonnegative().optional().describe("Orchestrator-initiated rework rounds (default 2)."),
+        human_gate_results: z
+          .array(z.object({ gate_id: z.string(), passed: z.boolean(), notes: z.string().optional() }))
+          .optional()
+          .describe("Human decisions for requires_human gates; applied before continuing a paused run."),
+        retry_interrupted: z
+          .boolean()
+          .optional()
+          .describe("Explicit opt-in for continue runs (swarm_id): retry tasks interrupted by a crash in place instead of re-dispatching replacements. Default false."),
+      },
+    },
+    async (args, extra) => {
+      try {
+        const init: AutonomyInitOptions = {
+          specialist_model: args.specialist_model,
+          models: args.models as AutonomyInitOptions["models"],
+          model_bindings: args.model_bindings as AutonomyInitOptions["model_bindings"],
+          budgets: args.budgets as AutonomyInitOptions["budgets"],
+          limits: args.limits as AutonomyInitOptions["limits"],
+          constraints: args.constraints,
+          model_selection: args.model_selection,
+          model_pool: args.model_pool,
+          fallbacks: args.fallbacks,
+          global_default: args.global_default,
+          host_model_fallback: args.host_model_fallback,
+          privacy: args.privacy,
+          retry: args.retry as AutonomyInitOptions["retry"],
+          prompt_adapters: args.prompt_adapters as AutonomyInitOptions["prompt_adapters"],
+          reference_material: args.reference_material,
+          skip_validation_pings: args.skip_validation_pings,
+          checkpoint_path: args.checkpoint_path,
+          message_policy: args.message_policy,
+        };
+        // Explicit recovery opt-in, forwarded only when the caller sets it.
+        // The intersection keeps this wiring compilable regardless of whether
+        // the autonomy workstream's AutonomyOptions has declared the field.
+        const options: AutonomyOptions & { retry_interrupted?: boolean } = {
+          request: args.request,
+          swarm_id: args.swarm_id,
+          init,
+          profile_hint: args.profile_hint,
+          complexity: args.complexity,
+          staffing: args.staffing,
+          strict_staffing: args.strict_staffing,
+          strict_gates: args.strict_gates,
+          max_model_calls: args.max_model_calls,
+          max_integration_rounds: args.max_integration_rounds,
+          max_lead_rounds: args.max_lead_rounds,
+          max_rework_rounds: args.max_rework_rounds,
+          human_gate_results: args.human_gate_results,
+          // Admission-only cancellation: a cancelled MCP request stops queued
+          // and future model-call admissions; provider calls already running
+          // finish normally (their requests are not aborted).
+          abort: extra.signal,
+        };
+        if (typeof args.retry_interrupted === "boolean") {
+          options.retry_interrupted = args.retry_interrupted;
+        }
+        const result = await runAutonomousSwarm(coordinator, options);
+        return jsonText(result);
+      } catch (e) {
+        return errorResult(e);
+      }
+    }
+  );
+
+  server.registerTool(
+    "swarm_run_queued",
+    {
+      description:
+        "Execute all queued specialist tasks whose dependencies are now accepted (automatic downstream execution). Requires coordinator.runQueued from the runtime workstream; returns a status summary, never raw swarm state.",
+      inputSchema: { swarm_id: z.string() },
+    },
+    async (args) => {
+      try {
+        const internals = getCoordinatorInternals(coordinator);
+        if (typeof internals.runQueued !== "function") {
+          return errorResult(
+            "swarm_run_queued is unavailable: coordinator.runQueued(swarm_id) is not implemented in this build yet."
+          );
+        }
+        await internals.runQueued(args.swarm_id);
+        return jsonText(coordinator.getStatus(args.swarm_id));
+      } catch (e) {
+        return errorResult(e);
+      }
+    }
+  );
+
+  server.registerTool(
+    "swarm_resume",
+    {
+      description:
+        "Resume a swarm from a checkpoint file (written via checkpoint_path). Requires coordinator.resumeSwarm from the runtime workstream. Continue autonomous execution afterwards with swarm_run_autonomous { swarm_id }. Returns only non-sensitive summary fields.",
+      inputSchema: {
+        checkpoint_path: z.string().describe("Path to the checkpoint JSON (must stay inside the configured checkpoint directory)."),
+      },
+    },
+    async (args) => {
+      try {
+        const internals = getCoordinatorInternals(coordinator);
+        if (typeof internals.resumeSwarm !== "function") {
+          return errorResult(
+            "swarm_resume is unavailable: coordinator.resumeSwarm(checkpoint_path) is not implemented in this build yet."
+          );
+        }
+        const safePath = resolveSafeCheckpointPath(args.checkpoint_path);
+        const record = await internals.resumeSwarm(safePath);
+        return jsonText({
+          swarm_id: record.swarm_id,
+          phase: record.phase,
+          teams: Object.keys(record.teams).length,
+          tasks: Object.keys(record.tasks).length,
+          has_final: Boolean(record.final),
+          checkpoint_path: record.checkpoint_path ?? safePath,
+          next_step: "Call swarm_run_autonomous with { swarm_id } to continue autonomous execution.",
+        });
       } catch (e) {
         return errorResult(e);
       }

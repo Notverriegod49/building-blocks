@@ -1,0 +1,2264 @@
+{
+  "swarm_id": "sw_bca87e70",
+  "request": "viewer_autonomy: compact two-team asset pass with review, mailbox handoffs and gated delivery",
+  "phase": "DELIVER",
+  "config": {
+    "models": {
+      "host": {
+        "provider": "inherit",
+        "alias": "host",
+        "cost_tier": 3,
+        "tags": [
+          "general",
+          "reasoning",
+          "host"
+        ]
+      },
+      "mock-fast": {
+        "provider": "mock",
+        "model": "mock-fast",
+        "cost_tier": 1,
+        "tags": [
+          "general"
+        ],
+        "alias": "mock-fast"
+      }
+    },
+    "model_bindings": {
+      "tiers": {
+        "orchestrator": "mock-fast",
+        "team_lead": "mock-fast",
+        "specialist": "mock-fast"
+      },
+      "teams": {},
+      "roles": {}
+    },
+    "fallbacks": {},
+    "model_selection": "static",
+    "budgets": {
+      "token_budget_total": 200000,
+      "cost_ceiling": 50
+    },
+    "limits": {
+      "max_teams": 12,
+      "max_specialists_per_team": 8,
+      "max_concurrent_specialists": 4,
+      "max_review_rounds": 3,
+      "token_budget_total": 500000,
+      "timeout_seconds_per_task": 30,
+      "max_tool_iterations": 12
+    },
+    "debug": false,
+    "skip_validation_pings": true
+  },
+  "limits": {
+    "max_teams": 12,
+    "max_specialists_per_team": 8,
+    "max_concurrent_specialists": 4,
+    "max_review_rounds": 3,
+    "token_budget_total": 500000,
+    "timeout_seconds_per_task": 30,
+    "max_tool_iterations": 12
+  },
+  "classification": {
+    "profile_id": "viewer_autonomy",
+    "domain": "Viewer Autonomy Checkpoint",
+    "complexity": "S",
+    "deliverable_type": "integrated_deliverable",
+    "confidence": 1,
+    "matched_keywords": [
+      "viewer_autonomy"
+    ],
+    "requires_meta_prompt": false,
+    "rationale": "Explicitly selected profile \"viewer_autonomy\"."
+  },
+  "reference_material": [],
+  "orchestrator": {
+    "agent_id": "sw_bca87e70_orchestrator",
+    "tier": "orchestrator",
+    "role_id": "orchestrator",
+    "title": "Checkpoint Orchestrator",
+    "persona": "Plans and integrates the compact checkpoint run.",
+    "skills": [
+      "planning",
+      "contracting",
+      "integration",
+      "review"
+    ],
+    "resolved_alias": "mock-fast",
+    "tool_allowlist": [
+      "swarm_plan",
+      "swarm_spawn_team",
+      "swarm_dispatch",
+      "swarm_status",
+      "swarm_review",
+      "swarm_message",
+      "swarm_contract_update",
+      "swarm_merge",
+      "swarm_terminate"
+    ],
+    "status": "idle"
+  },
+  "teams": {
+    "shape": {
+      "team_id": "shape",
+      "name": "Shape",
+      "lead_title": "Shape Lead",
+      "mandate": "Produce the accepted base shape artifact.",
+      "optional": false,
+      "status": "completed",
+      "specialists": [
+        {
+          "agent_id": "shape_modeler_1",
+          "tier": "specialist",
+          "team_id": "shape",
+          "role_id": "modeler",
+          "title": "Shape Modeler",
+          "persona": "Produces the base shape artifact.",
+          "skills": [
+            "modeling"
+          ],
+          "resolved_alias": "mock-fast",
+          "tool_allowlist": [],
+          "status": "idle"
+        }
+      ],
+      "consumes": [],
+      "produces": [
+        "base_shape"
+      ],
+      "owns": [
+        "Produce the accepted base shape artifact."
+      ],
+      "does_not_own": [
+        "other teams' deliverables"
+      ],
+      "tasks": [
+        "task_c7ff46cf"
+      ],
+      "lead": {
+        "agent_id": "shape_lead",
+        "tier": "team_lead",
+        "team_id": "shape",
+        "role_id": "team_lead",
+        "title": "Shape Lead",
+        "persona": "Decomposes and reviews the base shape work.",
+        "skills": [
+          "decomposition",
+          "review",
+          "coordination"
+        ],
+        "resolved_alias": "mock-fast",
+        "tool_allowlist": [
+          "swarm_dispatch",
+          "swarm_review",
+          "swarm_message",
+          "swarm_contract_update",
+          "swarm_status"
+        ],
+        "status": "idle"
+      },
+      "deliverable": {
+        "team_id": "shape",
+        "summary": "Shape: 1/1 task(s) accepted.",
+        "artifacts": [
+          {
+            "task_id": "task_c7ff46cf",
+            "role_id": "modeler",
+            "objective": "Block out the base shape [REVISION_TARGET]",
+            "deliverable": {
+              "summary": "done:Block out the base shape [REVISION_TARGET]",
+              "marker": "ARTIFACT:Block out the base shape [REVISION_TARGET]",
+              "fixed": "REVISION_FIXED"
+            },
+            "produced_by": {
+              "alias": "mock-fast",
+              "provider": "mock",
+              "model_used": "mock-fast",
+              "fallback_from": null
+            }
+          }
+        ],
+        "contract_compliance": {},
+        "known_issues": [],
+        "handoff_notes": "Team shape handoff: 1/1 task(s) accepted. Mandate: Produce the accepted base shape artifact.",
+        "submitted_at": "2026-12-19T01:49:55.383Z"
+      }
+    },
+    "finish": {
+      "team_id": "finish",
+      "name": "Finish",
+      "lead_title": "Finish Lead",
+      "mandate": "Produce the accepted finish pass artifact.",
+      "optional": false,
+      "status": "completed",
+      "specialists": [
+        {
+          "agent_id": "finish_finisher_1",
+          "tier": "specialist",
+          "team_id": "finish",
+          "role_id": "finisher",
+          "title": "Finisher",
+          "persona": "Applies the finish pass.",
+          "skills": [
+            "finishing"
+          ],
+          "resolved_alias": "mock-fast",
+          "tool_allowlist": [],
+          "status": "idle"
+        }
+      ],
+      "consumes": [],
+      "produces": [
+        "finished_asset"
+      ],
+      "owns": [
+        "Produce the accepted finish pass artifact."
+      ],
+      "does_not_own": [
+        "other teams' deliverables"
+      ],
+      "tasks": [
+        "task_86881b24"
+      ],
+      "lead": {
+        "agent_id": "finish_lead",
+        "tier": "team_lead",
+        "team_id": "finish",
+        "role_id": "team_lead",
+        "title": "Finish Lead",
+        "persona": "Decomposes and reviews the finish pass.",
+        "skills": [
+          "decomposition",
+          "review",
+          "coordination"
+        ],
+        "resolved_alias": "mock-fast",
+        "tool_allowlist": [
+          "swarm_dispatch",
+          "swarm_review",
+          "swarm_message",
+          "swarm_contract_update",
+          "swarm_status"
+        ],
+        "status": "idle"
+      },
+      "deliverable": {
+        "team_id": "finish",
+        "summary": "Finish: 1/1 task(s) accepted.",
+        "artifacts": [
+          {
+            "task_id": "task_86881b24",
+            "role_id": "finisher",
+            "objective": "Apply the finish pass [SEND_MESSAGE]",
+            "deliverable": {
+              "summary": "done:Apply the finish pass [SEND_MESSAGE]",
+              "marker": "ARTIFACT:Apply the finish pass [SEND_MESSAGE]"
+            },
+            "produced_by": {
+              "alias": "mock-fast",
+              "provider": "mock",
+              "model_used": "mock-fast",
+              "fallback_from": null
+            }
+          }
+        ],
+        "contract_compliance": {},
+        "known_issues": [],
+        "handoff_notes": "Team finish handoff: 1/1 task(s) accepted. Mandate: Produce the accepted finish pass artifact.",
+        "submitted_at": "2026-12-19T01:49:55.383Z"
+      }
+    }
+  },
+  "tasks": {
+    "task_c7ff46cf": {
+      "task_id": "task_c7ff46cf",
+      "swarm_id": "sw_bca87e70",
+      "team_id": "shape",
+      "specialist_role": "modeler",
+      "agent_id": "shape_modeler_1",
+      "spec": {
+        "objective": "Block out the base shape [REVISION_TARGET]",
+        "output_spec": "JSON artifact object",
+        "acceptance": [
+          "Artifact present",
+          "Revision feedback applied"
+        ],
+        "inputs": {}
+      },
+      "status": "accepted",
+      "review_rounds": 2,
+      "reviews": [
+        {
+          "round": 1,
+          "reviewer": "shape_lead",
+          "verdict": "revise",
+          "feedback": [
+            "Include REVISION_FIXED in the deliverable."
+          ],
+          "timestamp": "2026-12-19T01:49:55.351Z"
+        },
+        {
+          "round": 2,
+          "reviewer": "shape_lead",
+          "verdict": "accept",
+          "feedback": [],
+          "timestamp": "2026-12-19T01:49:55.364Z"
+        }
+      ],
+      "execution_attempts": 2,
+      "created_at": "2026-12-19T01:49:55.336Z",
+      "updated_at": "2026-12-19T01:49:55.364Z",
+      "resolved_alias": "mock-fast",
+      "started_at": "2026-12-19T01:49:55.353Z",
+      "produced_by": {
+        "alias": "mock-fast",
+        "provider": "mock",
+        "model_used": "mock-fast",
+        "fallback_from": null
+      },
+      "envelope": {
+        "status": "complete",
+        "deliverable": {
+          "summary": "done:Block out the base shape [REVISION_TARGET]",
+          "marker": "ARTIFACT:Block out the base shape [REVISION_TARGET]",
+          "fixed": "REVISION_FIXED"
+        },
+        "assumptions": [],
+        "needs": [],
+        "self_check": {
+          "passed": true,
+          "notes": "ok"
+        }
+      },
+      "raw_text": "{\"status\":\"complete\",\"deliverable\":{\"summary\":\"done:Block out the base shape [REVISION_TARGET]\",\"marker\":\"ARTIFACT:Block out the base shape [REVISION_TARGET]\",\"fixed\":\"REVISION_FIXED\"},\"assumptions\":[],\"needs\":[],\"self_check\":{\"passed\":true,\"notes\":\"ok\"}}",
+      "completed_at": "2026-12-19T01:49:55.355Z",
+      "revision_feedback": [
+        "Include REVISION_FIXED in the deliverable."
+      ],
+      "artifact_version": 1
+    },
+    "task_86881b24": {
+      "task_id": "task_86881b24",
+      "swarm_id": "sw_bca87e70",
+      "team_id": "finish",
+      "specialist_role": "finisher",
+      "agent_id": "finish_finisher_1",
+      "spec": {
+        "objective": "Apply the finish pass [SEND_MESSAGE]",
+        "output_spec": "JSON artifact object",
+        "acceptance": [
+          "Artifact present"
+        ],
+        "inputs": {}
+      },
+      "status": "accepted",
+      "review_rounds": 1,
+      "reviews": [
+        {
+          "round": 1,
+          "reviewer": "finish_lead",
+          "verdict": "accept",
+          "feedback": [],
+          "timestamp": "2026-12-19T01:49:55.358Z"
+        }
+      ],
+      "execution_attempts": 1,
+      "created_at": "2026-12-19T01:49:55.344Z",
+      "updated_at": "2026-12-19T01:49:55.358Z",
+      "resolved_alias": "mock-fast",
+      "started_at": "2026-12-19T01:49:55.347Z",
+      "produced_by": {
+        "alias": "mock-fast",
+        "provider": "mock",
+        "model_used": "mock-fast",
+        "fallback_from": null
+      },
+      "envelope": {
+        "status": "complete",
+        "deliverable": {
+          "summary": "done:Apply the finish pass [SEND_MESSAGE]",
+          "marker": "ARTIFACT:Apply the finish pass [SEND_MESSAGE]"
+        },
+        "assumptions": [],
+        "needs": [],
+        "self_check": {
+          "passed": true,
+          "notes": "ok"
+        }
+      },
+      "raw_text": "{\"status\":\"complete\",\"deliverable\":{\"summary\":\"done:Apply the finish pass [SEND_MESSAGE]\",\"marker\":\"ARTIFACT:Apply the finish pass [SEND_MESSAGE]\"},\"assumptions\":[],\"needs\":[],\"self_check\":{\"passed\":true,\"notes\":\"ok\"}}",
+      "completed_at": "2026-12-19T01:49:55.351Z",
+      "artifact_version": 1
+    }
+  },
+  "blackboard": {
+    "contracts": {},
+    "contract_change_requests": [],
+    "style_guide": {
+      "domain": "Viewer Autonomy Checkpoint",
+      "conventions": "All teams must obey written interface contracts, units, and naming conventions."
+    },
+    "decisions": [
+      {
+        "decision_id": "dec_feb84c1b",
+        "timestamp": "2026-12-19T01:49:55.303Z",
+        "author": "orchestrator",
+        "category": "classification",
+        "summary": "Classified as viewer_autonomy (S)",
+        "rationale": "Explicitly selected profile \"viewer_autonomy\"."
+      },
+      {
+        "decision_id": "dec_deb08dbe",
+        "timestamp": "2026-12-19T01:49:55.322Z",
+        "author": "orchestrator",
+        "category": "planning",
+        "summary": "Approved SwarmPlan with 2 teams, 2 specialists, 0 contracts",
+        "rationale": "Plan validated against profile and limits."
+      },
+      {
+        "decision_id": "dec_f8167ab1",
+        "timestamp": "2026-12-19T01:49:55.325Z",
+        "author": "orchestrator",
+        "category": "planning",
+        "summary": "Autonomous planning approved 2 teams / 2 specialists",
+        "rationale": "Compact two-team plan covers the brief."
+      },
+      {
+        "decision_id": "dec_fd72ac69",
+        "timestamp": "2026-12-19T01:49:55.379Z",
+        "author": "orchestrator",
+        "category": "gate",
+        "summary": "Integration round 1: deliver",
+        "rationale": "Attempting delivery; shape lock evidence is incomplete on the first pass."
+      },
+      {
+        "decision_id": "dec_7955ed29",
+        "timestamp": "2026-12-19T01:49:55.383Z",
+        "author": "orchestrator",
+        "category": "gate",
+        "summary": "Integration round 2: deliver",
+        "rationale": "All tasks accepted, handoffs consumed, gates pass."
+      }
+    ],
+    "issues": [
+      {
+        "issue_id": "iss_cc1310a4",
+        "timestamp": "2026-12-19T01:49:55.379Z",
+        "severity": "warning",
+        "source": "orchestrator",
+        "summary": "Delivery refused by runtime gates",
+        "details": "Delivery refused (round 1): gate gate_shape_lock failed",
+        "status": "open"
+      }
+    ],
+    "messages": [
+      {
+        "message_id": "msg_347b1f59",
+        "swarm_id": "sw_bca87e70",
+        "from": "sw_bca87e70_orchestrator",
+        "from_tier": "orchestrator",
+        "to": "shape_lead",
+        "channel": "lead_orchestrator",
+        "subject": "kickoff",
+        "body": "KICKOFF_731: start from the accepted reference proportions.",
+        "timestamp": "2026-12-19T01:49:55.320Z",
+        "sender_provenance": "runtime",
+        "consumed_by": "shape_lead",
+        "consumed_at": "2026-12-19T01:49:55.328Z"
+      },
+      {
+        "message_id": "msg_e7eeeaf6",
+        "swarm_id": "sw_bca87e70",
+        "from": "shape_lead",
+        "from_tier": "team_lead",
+        "from_team": "shape",
+        "to": "shape_modeler_1",
+        "to_tier": "specialist",
+        "to_team": "shape",
+        "channel": "intra_team",
+        "subject": "handoff",
+        "body": "HANDOFF_732: use the kickoff proportions for the base shape.",
+        "timestamp": "2026-12-19T01:49:55.330Z",
+        "sender_provenance": "runtime",
+        "consumed_by": "shape_modeler_1",
+        "consumed_at": "2026-12-19T01:49:55.337Z"
+      },
+      {
+        "message_id": "msg_46fca2cd",
+        "swarm_id": "sw_bca87e70",
+        "from": "finish_finisher_1",
+        "from_tier": "specialist",
+        "from_team": "finish",
+        "to": "finish_lead",
+        "to_tier": "team_lead",
+        "to_team": "finish",
+        "channel": "intra_team",
+        "subject": "status",
+        "body": "MAILBOX_733: finish pass ready for review.",
+        "timestamp": "2026-12-19T01:49:55.349Z",
+        "sender_provenance": "runtime",
+        "consumed_by": "finish_lead",
+        "consumed_at": "2026-12-19T01:49:55.366Z"
+      },
+      {
+        "message_id": "msg_ae90645c",
+        "swarm_id": "sw_bca87e70",
+        "from": "finish_lead",
+        "from_tier": "team_lead",
+        "from_team": "finish",
+        "to": "sw_bca87e70_orchestrator",
+        "to_tier": "orchestrator",
+        "channel": "lead_orchestrator",
+        "subject": "handoff",
+        "body": "Team finish handoff: 1/1 task(s) accepted. Mandate: Produce the accepted finish pass artifact.",
+        "timestamp": "2026-12-19T01:49:55.368Z",
+        "sender_provenance": "runtime",
+        "consumed_by": "sw_bca87e70_orchestrator",
+        "consumed_at": "2026-12-19T01:49:55.378Z"
+      },
+      {
+        "message_id": "msg_a3df8d03",
+        "swarm_id": "sw_bca87e70",
+        "from": "shape_lead",
+        "from_tier": "team_lead",
+        "from_team": "shape",
+        "to": "sw_bca87e70_orchestrator",
+        "to_tier": "orchestrator",
+        "channel": "lead_orchestrator",
+        "subject": "handoff",
+        "body": "Team shape handoff: 1/1 task(s) accepted. Mandate: Produce the accepted base shape artifact.",
+        "timestamp": "2026-12-19T01:49:55.373Z",
+        "sender_provenance": "runtime",
+        "consumed_by": "sw_bca87e70_orchestrator",
+        "consumed_at": "2026-12-19T01:49:55.378Z"
+      }
+    ],
+    "kv": {
+      "autonomy": {
+        "version": 1,
+        "status": "delivered",
+        "integration_rounds": 2,
+        "rework_rounds": 0,
+        "lead_rounds": {
+          "shape": 1,
+          "finish": 2
+        },
+        "lead_plans": {
+          "shape": [
+            {
+              "specialist_role": "modeler",
+              "agent_id": "shape_modeler_1",
+              "objective": "Block out the base shape [REVISION_TARGET]",
+              "output_spec": "JSON artifact object",
+              "acceptance": [
+                "Artifact present",
+                "Revision feedback applied"
+              ]
+            }
+          ],
+          "finish": [
+            {
+              "specialist_role": "finisher",
+              "agent_id": "finish_finisher_1",
+              "objective": "Apply the finish pass [SEND_MESSAGE]",
+              "output_spec": "JSON artifact object",
+              "acceptance": [
+                "Artifact present"
+              ]
+            }
+          ]
+        },
+        "lead_dispatched": {
+          "shape": [
+            0
+          ],
+          "finish": [
+            0
+          ]
+        },
+        "lead_task_ids": {
+          "shape": [
+            "task_c7ff46cf"
+          ],
+          "finish": [
+            "task_86881b24"
+          ]
+        },
+        "mailbox_cursors": {
+          "sw_bca87e70_orchestrator": 5,
+          "shape_lead": 1,
+          "finish_lead": 3
+        },
+        "human_gates": {},
+        "escalations": [],
+        "notes": [
+          "Delivery refused (round 1): gate gate_shape_lock failed"
+        ],
+        "started_at": "2026-12-19T01:49:55.305Z",
+        "last_gate_results": [
+          {
+            "gate_id": "gate_shape_lock",
+            "passed": true,
+            "notes": "Evidence verified against accepted artifacts."
+          },
+          {
+            "gate_id": "gate_final_parity",
+            "passed": true,
+            "notes": "Evidence verified against accepted artifacts."
+          }
+        ]
+      }
+    },
+    "plan": {
+      "swarm_id": "sw_bca87e70",
+      "profile_id": "viewer_autonomy",
+      "domain": "Viewer Autonomy Checkpoint",
+      "complexity": "S",
+      "deliverables": [
+        {
+          "id": "d1",
+          "description": "Complete integrated deliverable for: viewer_autonomy: compact two-team asset pass with review, mailbox handoffs and gated delivery",
+          "acceptance": [
+            "All required team deliverables accepted by their leads",
+            "All interface contracts satisfied",
+            "Final QA/orchestrator gate passed"
+          ]
+        }
+      ],
+      "teams": [
+        {
+          "team_id": "shape",
+          "name": "Shape",
+          "lead_title": "Shape Lead",
+          "mandate": "Produce the accepted base shape artifact.",
+          "specialists": [
+            {
+              "role_id": "modeler",
+              "title": "Shape Modeler",
+              "count": 1
+            }
+          ],
+          "consumes": [],
+          "produces": [
+            "base_shape"
+          ],
+          "optional": false,
+          "owns": [
+            "Produce the accepted base shape artifact."
+          ],
+          "does_not_own": [
+            "other teams' deliverables"
+          ]
+        },
+        {
+          "team_id": "finish",
+          "name": "Finish",
+          "lead_title": "Finish Lead",
+          "mandate": "Produce the accepted finish pass artifact.",
+          "specialists": [
+            {
+              "role_id": "finisher",
+              "title": "Finisher",
+              "count": 1
+            }
+          ],
+          "consumes": [],
+          "produces": [
+            "finished_asset"
+          ],
+          "optional": false,
+          "owns": [
+            "Produce the accepted finish pass artifact."
+          ],
+          "does_not_own": [
+            "other teams' deliverables"
+          ]
+        }
+      ],
+      "contracts": [],
+      "integration_order": [
+        "shape",
+        "finish"
+      ],
+      "gates": [
+        {
+          "gate_id": "gate_shape_lock",
+          "owner": "orchestrator",
+          "criteria": [
+            "Base shape accepted"
+          ]
+        },
+        {
+          "gate_id": "gate_final_parity",
+          "owner": "orchestrator",
+          "criteria": [
+            "Finish pass accepted"
+          ]
+        }
+      ],
+      "style_guide": {
+        "domain": "Viewer Autonomy Checkpoint",
+        "conventions": "All teams must obey written interface contracts, units, and naming conventions."
+      },
+      "adaptation_notes": []
+    }
+  },
+  "events": [
+    {
+      "event_id": "evt_b533e475",
+      "timestamp": "2026-12-19T01:49:55.303Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "swarm_initialized",
+      "payload": {
+        "classification": {
+          "profile_id": "viewer_autonomy",
+          "domain": "Viewer Autonomy Checkpoint",
+          "complexity": "S",
+          "deliverable_type": "integrated_deliverable",
+          "confidence": 1,
+          "matched_keywords": [
+            "viewer_autonomy"
+          ],
+          "requires_meta_prompt": false,
+          "rationale": "Explicitly selected profile \"viewer_autonomy\"."
+        },
+        "data_disclosure": {
+          "mock": [
+            "tier:orchestrator [mock-fast]",
+            "tier:specialist [mock-fast]",
+            "tier:team_lead [mock-fast]"
+          ]
+        }
+      }
+    },
+    {
+      "event_id": "evt_28a1b955",
+      "timestamp": "2026-12-19T01:49:55.305Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "autonomy_started",
+      "payload": {
+        "mode": "new",
+        "max_model_calls": 400,
+        "strict_gates": true,
+        "retry_interrupted": false
+      }
+    },
+    {
+      "event_id": "evt_cc0bbee7",
+      "timestamp": "2026-12-19T01:49:55.306Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "model_call_started",
+      "payload": {
+        "trace_id": "tr_0b2b8794",
+        "agent_id": "sw_bca87e70_orchestrator",
+        "alias": "mock-fast",
+        "provider": "mock",
+        "attempt": 1
+      }
+    },
+    {
+      "event_id": "evt_99c1b138",
+      "timestamp": "2026-12-19T01:49:55.318Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "model_call_succeeded",
+      "payload": {
+        "trace_id": "tr_0b2b8794",
+        "agent_id": "sw_bca87e70_orchestrator",
+        "alias": "mock-fast",
+        "provider": "mock",
+        "latency_ms": 1,
+        "usage": {
+          "input_tokens": 1600,
+          "output_tokens": 400
+        },
+        "model_calls": 1
+      }
+    },
+    {
+      "event_id": "evt_9c668c38",
+      "timestamp": "2026-12-19T01:49:55.320Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "message_sent",
+      "payload": {
+        "message_id": "msg_347b1f59",
+        "from": "sw_bca87e70_orchestrator",
+        "to": "shape_lead",
+        "channel": "lead_orchestrator",
+        "sender_provenance": "runtime"
+      }
+    },
+    {
+      "event_id": "evt_0cc7540f",
+      "timestamp": "2026-12-19T01:49:55.321Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "autonomy_plan_decision",
+      "payload": {
+        "action": "approve_suggested",
+        "rationale": "Compact two-team plan covers the brief."
+      }
+    },
+    {
+      "event_id": "evt_ebf5613b",
+      "timestamp": "2026-12-19T01:49:55.322Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "plan_approved",
+      "payload": {
+        "teams": 2,
+        "specialists": 2
+      }
+    },
+    {
+      "event_id": "evt_08000fdf",
+      "timestamp": "2026-12-19T01:49:55.323Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "team_spawned",
+      "payload": {
+        "team_id": "shape",
+        "lead_alias": "mock-fast",
+        "specialist_count": 1
+      }
+    },
+    {
+      "event_id": "evt_bed264d8",
+      "timestamp": "2026-12-19T01:49:55.323Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "team_spawned",
+      "payload": {
+        "team_id": "finish",
+        "lead_alias": "mock-fast",
+        "specialist_count": 1
+      }
+    },
+    {
+      "event_id": "evt_01e1941b",
+      "timestamp": "2026-12-19T01:49:55.326Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "model_call_started",
+      "payload": {
+        "trace_id": "tr_514e212d",
+        "agent_id": "shape_lead",
+        "alias": "mock-fast",
+        "provider": "mock",
+        "attempt": 1
+      }
+    },
+    {
+      "event_id": "evt_32697e6c",
+      "timestamp": "2026-12-19T01:49:55.326Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "model_call_started",
+      "payload": {
+        "trace_id": "tr_265481de",
+        "agent_id": "finish_lead",
+        "alias": "mock-fast",
+        "provider": "mock",
+        "attempt": 1
+      }
+    },
+    {
+      "event_id": "evt_8665cb1e",
+      "timestamp": "2026-12-19T01:49:55.328Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "model_call_succeeded",
+      "payload": {
+        "trace_id": "tr_514e212d",
+        "agent_id": "shape_lead",
+        "alias": "mock-fast",
+        "provider": "mock",
+        "latency_ms": 1,
+        "usage": {
+          "input_tokens": 1600,
+          "output_tokens": 400
+        },
+        "model_calls": 1
+      }
+    },
+    {
+      "event_id": "evt_13f9984d",
+      "timestamp": "2026-12-19T01:49:55.328Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "model_call_succeeded",
+      "payload": {
+        "trace_id": "tr_265481de",
+        "agent_id": "finish_lead",
+        "alias": "mock-fast",
+        "provider": "mock",
+        "latency_ms": 1,
+        "usage": {
+          "input_tokens": 1600,
+          "output_tokens": 400
+        },
+        "model_calls": 1
+      }
+    },
+    {
+      "event_id": "evt_5d575262",
+      "timestamp": "2026-12-19T01:49:55.328Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "message_consumed",
+      "payload": {
+        "message_id": "msg_347b1f59",
+        "agent_id": "shape_lead",
+        "from": "sw_bca87e70_orchestrator"
+      }
+    },
+    {
+      "event_id": "evt_16daf98f",
+      "timestamp": "2026-12-19T01:49:55.330Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "message_sent",
+      "payload": {
+        "message_id": "msg_e7eeeaf6",
+        "from": "shape_lead",
+        "to": "shape_modeler_1",
+        "channel": "intra_team",
+        "sender_provenance": "runtime"
+      }
+    },
+    {
+      "event_id": "evt_8aa60fa1",
+      "timestamp": "2026-12-19T01:49:55.331Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "autonomy_lead_decomposed",
+      "payload": {
+        "team_id": "shape",
+        "action": "dispatch_tasks",
+        "tasks": 1
+      }
+    },
+    {
+      "event_id": "evt_21d3b333",
+      "timestamp": "2026-12-19T01:49:55.334Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "autonomy_lead_decomposed",
+      "payload": {
+        "team_id": "finish",
+        "action": "dispatch_tasks",
+        "tasks": 1
+      }
+    },
+    {
+      "event_id": "evt_ab52eaa7",
+      "timestamp": "2026-12-19T01:49:55.336Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "task_dispatched",
+      "payload": {
+        "task_id": "task_c7ff46cf",
+        "team_id": "shape",
+        "agent_id": "shape_modeler_1",
+        "role_id": "modeler",
+        "status": "queued",
+        "depends_on": []
+      }
+    },
+    {
+      "event_id": "evt_db9cd09c",
+      "timestamp": "2026-12-19T01:49:55.337Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "message_consumed",
+      "payload": {
+        "message_id": "msg_e7eeeaf6",
+        "agent_id": "shape_modeler_1",
+        "from": "shape_lead"
+      }
+    },
+    {
+      "event_id": "evt_5fe028ef",
+      "timestamp": "2026-12-19T01:49:55.338Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "task_state_changed",
+      "payload": {
+        "task_id": "task_c7ff46cf",
+        "from": "queued",
+        "to": "running"
+      }
+    },
+    {
+      "event_id": "evt_b9b3eaff",
+      "timestamp": "2026-12-19T01:49:55.338Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "task_started",
+      "payload": {
+        "task_id": "task_c7ff46cf",
+        "agent_id": "shape_modeler_1",
+        "attempt": 1,
+        "upstream_artifacts": [],
+        "messages_consumed": 1
+      }
+    },
+    {
+      "event_id": "evt_181d42b5",
+      "timestamp": "2026-12-19T01:49:55.344Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "task_dispatched",
+      "payload": {
+        "task_id": "task_86881b24",
+        "team_id": "finish",
+        "agent_id": "finish_finisher_1",
+        "role_id": "finisher",
+        "status": "queued",
+        "depends_on": []
+      }
+    },
+    {
+      "event_id": "evt_9ddeedee",
+      "timestamp": "2026-12-19T01:49:55.344Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "model_call_started",
+      "payload": {
+        "trace_id": "tr_a7ff223e",
+        "agent_id": "shape_modeler_1",
+        "task_id": "task_c7ff46cf",
+        "alias": "mock-fast",
+        "provider": "mock",
+        "attempt": 1
+      }
+    },
+    {
+      "event_id": "evt_1dcff150",
+      "timestamp": "2026-12-19T01:49:55.345Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "model_call_succeeded",
+      "payload": {
+        "trace_id": "tr_a7ff223e",
+        "agent_id": "shape_modeler_1",
+        "task_id": "task_c7ff46cf",
+        "alias": "mock-fast",
+        "provider": "mock",
+        "latency_ms": 1,
+        "usage": {
+          "input_tokens": 1600,
+          "output_tokens": 400
+        },
+        "model_calls": 1
+      }
+    },
+    {
+      "event_id": "evt_e6952ea3",
+      "timestamp": "2026-12-19T01:49:55.345Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "task_state_changed",
+      "payload": {
+        "task_id": "task_c7ff46cf",
+        "from": "running",
+        "to": "awaiting_review"
+      }
+    },
+    {
+      "event_id": "evt_1645c8a3",
+      "timestamp": "2026-12-19T01:49:55.345Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "task_completed",
+      "payload": {
+        "task_id": "task_c7ff46cf",
+        "status": "awaiting_review"
+      }
+    },
+    {
+      "event_id": "evt_ce170d94",
+      "timestamp": "2026-12-19T01:49:55.347Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "autonomy_task_dispatched",
+      "payload": {
+        "team_id": "shape",
+        "task_id": "task_c7ff46cf",
+        "agent_id": "shape_modeler_1",
+        "status": "awaiting_review",
+        "depends_on": []
+      }
+    },
+    {
+      "event_id": "evt_174bec1c",
+      "timestamp": "2026-12-19T01:49:55.347Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "task_state_changed",
+      "payload": {
+        "task_id": "task_86881b24",
+        "from": "queued",
+        "to": "running"
+      }
+    },
+    {
+      "event_id": "evt_1717c5ab",
+      "timestamp": "2026-12-19T01:49:55.347Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "task_started",
+      "payload": {
+        "task_id": "task_86881b24",
+        "agent_id": "finish_finisher_1",
+        "attempt": 1,
+        "upstream_artifacts": [],
+        "messages_consumed": 0
+      }
+    },
+    {
+      "event_id": "evt_80ee3c1c",
+      "timestamp": "2026-12-19T01:49:55.349Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "model_call_started",
+      "payload": {
+        "trace_id": "tr_84d73813",
+        "agent_id": "finish_finisher_1",
+        "task_id": "task_86881b24",
+        "alias": "mock-fast",
+        "provider": "mock",
+        "attempt": 1
+      }
+    },
+    {
+      "event_id": "evt_9e8c642f",
+      "timestamp": "2026-12-19T01:49:55.349Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "model_call_started",
+      "payload": {
+        "trace_id": "tr_8077a40b",
+        "agent_id": "shape_lead",
+        "alias": "mock-fast",
+        "provider": "mock",
+        "attempt": 1
+      }
+    },
+    {
+      "event_id": "evt_e19ea22b",
+      "timestamp": "2026-12-19T01:49:55.349Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "message_sent",
+      "payload": {
+        "message_id": "msg_46fca2cd",
+        "from": "finish_finisher_1",
+        "to": "finish_lead",
+        "channel": "intra_team",
+        "sender_provenance": "runtime"
+      }
+    },
+    {
+      "event_id": "evt_00845195",
+      "timestamp": "2026-12-19T01:49:55.351Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "model_call_succeeded",
+      "payload": {
+        "trace_id": "tr_8077a40b",
+        "agent_id": "shape_lead",
+        "alias": "mock-fast",
+        "provider": "mock",
+        "latency_ms": 1,
+        "usage": {
+          "input_tokens": 1600,
+          "output_tokens": 400
+        },
+        "model_calls": 1
+      }
+    },
+    {
+      "event_id": "evt_39c368c4",
+      "timestamp": "2026-12-19T01:49:55.351Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "model_call_succeeded",
+      "payload": {
+        "trace_id": "tr_84d73813",
+        "agent_id": "finish_finisher_1",
+        "task_id": "task_86881b24",
+        "alias": "mock-fast",
+        "provider": "mock",
+        "latency_ms": 1,
+        "usage": {
+          "input_tokens": 3200,
+          "output_tokens": 800
+        },
+        "model_calls": 2
+      }
+    },
+    {
+      "event_id": "evt_63a7ee9f",
+      "timestamp": "2026-12-19T01:49:55.351Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "autonomy_lead_review",
+      "payload": {
+        "team_id": "shape",
+        "task_id": "task_c7ff46cf",
+        "verdict": "revise",
+        "round": 1
+      }
+    },
+    {
+      "event_id": "evt_b46a890f",
+      "timestamp": "2026-12-19T01:49:55.351Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "task_state_changed",
+      "payload": {
+        "task_id": "task_c7ff46cf",
+        "from": "awaiting_review",
+        "to": "revision_requested"
+      }
+    },
+    {
+      "event_id": "evt_90665101",
+      "timestamp": "2026-12-19T01:49:55.351Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "review_failed",
+      "payload": {
+        "task_id": "task_c7ff46cf",
+        "rounds": 1,
+        "escalated": false
+      }
+    },
+    {
+      "event_id": "evt_08808d06",
+      "timestamp": "2026-12-19T01:49:55.351Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "task_state_changed",
+      "payload": {
+        "task_id": "task_c7ff46cf",
+        "from": "revision_requested",
+        "to": "queued"
+      }
+    },
+    {
+      "event_id": "evt_3712d830",
+      "timestamp": "2026-12-19T01:49:55.351Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "task_state_changed",
+      "payload": {
+        "task_id": "task_86881b24",
+        "from": "running",
+        "to": "awaiting_review"
+      }
+    },
+    {
+      "event_id": "evt_fb7c4b4c",
+      "timestamp": "2026-12-19T01:49:55.351Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "task_completed",
+      "payload": {
+        "task_id": "task_86881b24",
+        "status": "awaiting_review"
+      }
+    },
+    {
+      "event_id": "evt_1f15828d",
+      "timestamp": "2026-12-19T01:49:55.353Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "autonomy_task_dispatched",
+      "payload": {
+        "team_id": "finish",
+        "task_id": "task_86881b24",
+        "agent_id": "finish_finisher_1",
+        "status": "awaiting_review",
+        "depends_on": []
+      }
+    },
+    {
+      "event_id": "evt_8437fdce",
+      "timestamp": "2026-12-19T01:49:55.353Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "task_state_changed",
+      "payload": {
+        "task_id": "task_c7ff46cf",
+        "from": "queued",
+        "to": "running"
+      }
+    },
+    {
+      "event_id": "evt_1de83336",
+      "timestamp": "2026-12-19T01:49:55.353Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "task_started",
+      "payload": {
+        "task_id": "task_c7ff46cf",
+        "agent_id": "shape_modeler_1",
+        "attempt": 2,
+        "upstream_artifacts": [],
+        "messages_consumed": 0
+      }
+    },
+    {
+      "event_id": "evt_45583a17",
+      "timestamp": "2026-12-19T01:49:55.355Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "model_call_started",
+      "payload": {
+        "trace_id": "tr_e00f8ff5",
+        "agent_id": "shape_modeler_1",
+        "task_id": "task_c7ff46cf",
+        "alias": "mock-fast",
+        "provider": "mock",
+        "attempt": 1
+      }
+    },
+    {
+      "event_id": "evt_8f3f6999",
+      "timestamp": "2026-12-19T01:49:55.355Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "model_call_started",
+      "payload": {
+        "trace_id": "tr_2aced612",
+        "agent_id": "finish_lead",
+        "alias": "mock-fast",
+        "provider": "mock",
+        "attempt": 1
+      }
+    },
+    {
+      "event_id": "evt_b02f14e0",
+      "timestamp": "2026-12-19T01:49:55.355Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "model_call_succeeded",
+      "payload": {
+        "trace_id": "tr_e00f8ff5",
+        "agent_id": "shape_modeler_1",
+        "task_id": "task_c7ff46cf",
+        "alias": "mock-fast",
+        "provider": "mock",
+        "latency_ms": 1,
+        "usage": {
+          "input_tokens": 1600,
+          "output_tokens": 400
+        },
+        "model_calls": 1
+      }
+    },
+    {
+      "event_id": "evt_26a18ff9",
+      "timestamp": "2026-12-19T01:49:55.355Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "model_call_succeeded",
+      "payload": {
+        "trace_id": "tr_2aced612",
+        "agent_id": "finish_lead",
+        "alias": "mock-fast",
+        "provider": "mock",
+        "latency_ms": 1,
+        "usage": {
+          "input_tokens": 1600,
+          "output_tokens": 400
+        },
+        "model_calls": 1
+      }
+    },
+    {
+      "event_id": "evt_efaaa930",
+      "timestamp": "2026-12-19T01:49:55.355Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "task_state_changed",
+      "payload": {
+        "task_id": "task_c7ff46cf",
+        "from": "running",
+        "to": "awaiting_review"
+      }
+    },
+    {
+      "event_id": "evt_bfae8339",
+      "timestamp": "2026-12-19T01:49:55.355Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "task_completed",
+      "payload": {
+        "task_id": "task_c7ff46cf",
+        "status": "awaiting_review"
+      }
+    },
+    {
+      "event_id": "evt_6cde9cce",
+      "timestamp": "2026-12-19T01:49:55.358Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "autonomy_lead_review",
+      "payload": {
+        "team_id": "finish",
+        "task_id": "task_86881b24",
+        "verdict": "accept",
+        "round": 1
+      }
+    },
+    {
+      "event_id": "evt_592e9e78",
+      "timestamp": "2026-12-19T01:49:55.358Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "task_state_changed",
+      "payload": {
+        "task_id": "task_86881b24",
+        "from": "awaiting_review",
+        "to": "accepted"
+      }
+    },
+    {
+      "event_id": "evt_058dfeaa",
+      "timestamp": "2026-12-19T01:49:55.358Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "artifact_registered",
+      "payload": {
+        "task_id": "task_86881b24",
+        "artifact_id": "art_e3c4022b",
+        "version": 1
+      }
+    },
+    {
+      "event_id": "evt_c6c43257",
+      "timestamp": "2026-12-19T01:49:55.358Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "task_accepted",
+      "payload": {
+        "task_id": "task_86881b24",
+        "round": 1,
+        "artifact_version": 1
+      }
+    },
+    {
+      "event_id": "evt_2d2956b5",
+      "timestamp": "2026-12-19T01:49:55.361Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "queue_drained",
+      "payload": {
+        "remaining_queued": 0,
+        "pending_deps": 0
+      }
+    },
+    {
+      "event_id": "evt_2ca6bcc1",
+      "timestamp": "2026-12-19T01:49:55.361Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "model_call_started",
+      "payload": {
+        "trace_id": "tr_741f09a1",
+        "agent_id": "shape_lead",
+        "alias": "mock-fast",
+        "provider": "mock",
+        "attempt": 1
+      }
+    },
+    {
+      "event_id": "evt_1bd88928",
+      "timestamp": "2026-12-19T01:49:55.361Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "model_call_succeeded",
+      "payload": {
+        "trace_id": "tr_741f09a1",
+        "agent_id": "shape_lead",
+        "alias": "mock-fast",
+        "provider": "mock",
+        "latency_ms": 1,
+        "usage": {
+          "input_tokens": 1600,
+          "output_tokens": 400
+        },
+        "model_calls": 1
+      }
+    },
+    {
+      "event_id": "evt_de39c0ca",
+      "timestamp": "2026-12-19T01:49:55.364Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "autonomy_lead_review",
+      "payload": {
+        "team_id": "shape",
+        "task_id": "task_c7ff46cf",
+        "verdict": "accept",
+        "round": 2
+      }
+    },
+    {
+      "event_id": "evt_caa13812",
+      "timestamp": "2026-12-19T01:49:55.364Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "task_state_changed",
+      "payload": {
+        "task_id": "task_c7ff46cf",
+        "from": "awaiting_review",
+        "to": "accepted"
+      }
+    },
+    {
+      "event_id": "evt_a2b7063a",
+      "timestamp": "2026-12-19T01:49:55.364Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "artifact_registered",
+      "payload": {
+        "task_id": "task_c7ff46cf",
+        "artifact_id": "art_3c355502",
+        "version": 1
+      }
+    },
+    {
+      "event_id": "evt_b10be036",
+      "timestamp": "2026-12-19T01:49:55.364Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "task_accepted",
+      "payload": {
+        "task_id": "task_c7ff46cf",
+        "round": 2,
+        "artifact_version": 1
+      }
+    },
+    {
+      "event_id": "evt_880cb14d",
+      "timestamp": "2026-12-19T01:49:55.366Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "model_call_started",
+      "payload": {
+        "trace_id": "tr_3f35245d",
+        "agent_id": "finish_lead",
+        "alias": "mock-fast",
+        "provider": "mock",
+        "attempt": 1
+      }
+    },
+    {
+      "event_id": "evt_906ac84b",
+      "timestamp": "2026-12-19T01:49:55.366Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "model_call_succeeded",
+      "payload": {
+        "trace_id": "tr_3f35245d",
+        "agent_id": "finish_lead",
+        "alias": "mock-fast",
+        "provider": "mock",
+        "latency_ms": 1,
+        "usage": {
+          "input_tokens": 1600,
+          "output_tokens": 400
+        },
+        "model_calls": 1
+      }
+    },
+    {
+      "event_id": "evt_95574950",
+      "timestamp": "2026-12-19T01:49:55.366Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "message_consumed",
+      "payload": {
+        "message_id": "msg_46fca2cd",
+        "agent_id": "finish_lead",
+        "from": "finish_finisher_1"
+      }
+    },
+    {
+      "event_id": "evt_f82f6211",
+      "timestamp": "2026-12-19T01:49:55.368Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "autonomy_lead_round",
+      "payload": {
+        "team_id": "finish",
+        "round": 2,
+        "action": "complete"
+      }
+    },
+    {
+      "event_id": "evt_bd8c431f",
+      "timestamp": "2026-12-19T01:49:55.368Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "message_sent",
+      "payload": {
+        "message_id": "msg_ae90645c",
+        "from": "finish_lead",
+        "to": "sw_bca87e70_orchestrator",
+        "channel": "lead_orchestrator",
+        "sender_provenance": "runtime"
+      }
+    },
+    {
+      "event_id": "evt_6f167d40",
+      "timestamp": "2026-12-19T01:49:55.373Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "message_sent",
+      "payload": {
+        "message_id": "msg_a3df8d03",
+        "from": "shape_lead",
+        "to": "sw_bca87e70_orchestrator",
+        "channel": "lead_orchestrator",
+        "sender_provenance": "runtime"
+      }
+    },
+    {
+      "event_id": "evt_4f5f375e",
+      "timestamp": "2026-12-19T01:49:55.376Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "model_call_started",
+      "payload": {
+        "trace_id": "tr_a04cca2d",
+        "agent_id": "sw_bca87e70_orchestrator",
+        "alias": "mock-fast",
+        "provider": "mock",
+        "attempt": 1
+      }
+    },
+    {
+      "event_id": "evt_a5a99961",
+      "timestamp": "2026-12-19T01:49:55.378Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "model_call_succeeded",
+      "payload": {
+        "trace_id": "tr_a04cca2d",
+        "agent_id": "sw_bca87e70_orchestrator",
+        "alias": "mock-fast",
+        "provider": "mock",
+        "latency_ms": 1,
+        "usage": {
+          "input_tokens": 1600,
+          "output_tokens": 400
+        },
+        "model_calls": 1
+      }
+    },
+    {
+      "event_id": "evt_7aa5da3a",
+      "timestamp": "2026-12-19T01:49:55.378Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "message_consumed",
+      "payload": {
+        "message_id": "msg_ae90645c",
+        "agent_id": "sw_bca87e70_orchestrator",
+        "from": "finish_lead"
+      }
+    },
+    {
+      "event_id": "evt_80895f6e",
+      "timestamp": "2026-12-19T01:49:55.378Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "message_consumed",
+      "payload": {
+        "message_id": "msg_a3df8d03",
+        "agent_id": "sw_bca87e70_orchestrator",
+        "from": "shape_lead"
+      }
+    },
+    {
+      "event_id": "evt_50b7f30b",
+      "timestamp": "2026-12-19T01:49:55.379Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "autonomy_integration_decision",
+      "payload": {
+        "round": 1,
+        "action": "deliver",
+        "rationale": "Attempting delivery; shape lock evidence is incomplete on the first pass."
+      }
+    },
+    {
+      "event_id": "evt_5af70862",
+      "timestamp": "2026-12-19T01:49:55.379Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "autonomy_delivery_refused",
+      "payload": {
+        "round": 1,
+        "problems": [],
+        "failed_gates": [
+          "gate_shape_lock"
+        ]
+      }
+    },
+    {
+      "event_id": "evt_36363b06",
+      "timestamp": "2026-12-19T01:49:55.381Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "model_call_started",
+      "payload": {
+        "trace_id": "tr_99c13b2e",
+        "agent_id": "sw_bca87e70_orchestrator",
+        "alias": "mock-fast",
+        "provider": "mock",
+        "attempt": 1
+      }
+    },
+    {
+      "event_id": "evt_714c8e21",
+      "timestamp": "2026-12-19T01:49:55.381Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "model_call_succeeded",
+      "payload": {
+        "trace_id": "tr_99c13b2e",
+        "agent_id": "sw_bca87e70_orchestrator",
+        "alias": "mock-fast",
+        "provider": "mock",
+        "latency_ms": 1,
+        "usage": {
+          "input_tokens": 1600,
+          "output_tokens": 400
+        },
+        "model_calls": 1
+      }
+    },
+    {
+      "event_id": "evt_f93ab195",
+      "timestamp": "2026-12-19T01:49:55.383Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "autonomy_integration_decision",
+      "payload": {
+        "round": 2,
+        "action": "deliver",
+        "rationale": "All tasks accepted, handoffs consumed, gates pass."
+      }
+    },
+    {
+      "event_id": "evt_a51e692e",
+      "timestamp": "2026-12-19T01:49:55.383Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "gate_passed",
+      "payload": {
+        "gate_id": "gate_shape_lock"
+      }
+    },
+    {
+      "event_id": "evt_70bb1eda",
+      "timestamp": "2026-12-19T01:49:55.383Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "gate_passed",
+      "payload": {
+        "gate_id": "gate_final_parity"
+      }
+    },
+    {
+      "event_id": "evt_51e666d1",
+      "timestamp": "2026-12-19T01:49:55.383Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "swarm_delivered",
+      "payload": {
+        "teams": 2,
+        "issues": 1
+      }
+    },
+    {
+      "event_id": "evt_422d80ba",
+      "timestamp": "2026-12-19T01:49:55.386Z",
+      "swarm_id": "sw_bca87e70",
+      "type": "autonomy_completed",
+      "payload": {
+        "status": "delivered",
+        "calls": 12
+      }
+    }
+  ],
+  "call_logs": [
+    {
+      "trace_id": "tr_0b2b8794",
+      "swarm_id": "sw_bca87e70",
+      "agent_id": "sw_bca87e70_orchestrator",
+      "tier": "orchestrator",
+      "alias": "mock-fast",
+      "provider": "mock",
+      "model_used": "mock-fast",
+      "attempt": 1,
+      "fallback_from": null,
+      "usage": {
+        "input_tokens": 1600,
+        "output_tokens": 400
+      },
+      "latency_ms": 1,
+      "stop_reason": "end",
+      "error": null,
+      "cost_units": 0.4,
+      "timestamp": "2026-12-19T01:49:55.318Z"
+    },
+    {
+      "trace_id": "tr_514e212d",
+      "swarm_id": "sw_bca87e70",
+      "agent_id": "shape_lead",
+      "tier": "team_lead",
+      "team_id": "shape",
+      "alias": "mock-fast",
+      "provider": "mock",
+      "model_used": "mock-fast",
+      "attempt": 1,
+      "fallback_from": null,
+      "usage": {
+        "input_tokens": 1600,
+        "output_tokens": 400
+      },
+      "latency_ms": 1,
+      "stop_reason": "end",
+      "error": null,
+      "cost_units": 0.4,
+      "timestamp": "2026-12-19T01:49:55.328Z"
+    },
+    {
+      "trace_id": "tr_265481de",
+      "swarm_id": "sw_bca87e70",
+      "agent_id": "finish_lead",
+      "tier": "team_lead",
+      "team_id": "finish",
+      "alias": "mock-fast",
+      "provider": "mock",
+      "model_used": "mock-fast",
+      "attempt": 1,
+      "fallback_from": null,
+      "usage": {
+        "input_tokens": 1600,
+        "output_tokens": 400
+      },
+      "latency_ms": 1,
+      "stop_reason": "end",
+      "error": null,
+      "cost_units": 0.4,
+      "timestamp": "2026-12-19T01:49:55.328Z"
+    },
+    {
+      "trace_id": "tr_a7ff223e",
+      "swarm_id": "sw_bca87e70",
+      "agent_id": "shape_modeler_1",
+      "tier": "specialist",
+      "team_id": "shape",
+      "task_id": "task_c7ff46cf",
+      "alias": "mock-fast",
+      "provider": "mock",
+      "model_used": "mock-fast",
+      "attempt": 1,
+      "fallback_from": null,
+      "usage": {
+        "input_tokens": 1600,
+        "output_tokens": 400
+      },
+      "latency_ms": 1,
+      "stop_reason": "end",
+      "error": null,
+      "cost_units": 0.4,
+      "timestamp": "2026-12-19T01:49:55.345Z"
+    },
+    {
+      "trace_id": "tr_8077a40b",
+      "swarm_id": "sw_bca87e70",
+      "agent_id": "shape_lead",
+      "tier": "team_lead",
+      "team_id": "shape",
+      "alias": "mock-fast",
+      "provider": "mock",
+      "model_used": "mock-fast",
+      "attempt": 1,
+      "fallback_from": null,
+      "usage": {
+        "input_tokens": 1600,
+        "output_tokens": 400
+      },
+      "latency_ms": 1,
+      "stop_reason": "end",
+      "error": null,
+      "cost_units": 0.4,
+      "timestamp": "2026-12-19T01:49:55.351Z"
+    },
+    {
+      "trace_id": "tr_84d73813",
+      "swarm_id": "sw_bca87e70",
+      "agent_id": "finish_finisher_1",
+      "tier": "specialist",
+      "team_id": "finish",
+      "task_id": "task_86881b24",
+      "alias": "mock-fast",
+      "provider": "mock",
+      "model_used": "mock-fast",
+      "attempt": 1,
+      "fallback_from": null,
+      "usage": {
+        "input_tokens": 3200,
+        "output_tokens": 800
+      },
+      "latency_ms": 1,
+      "stop_reason": "end",
+      "error": null,
+      "cost_units": 0.8,
+      "timestamp": "2026-12-19T01:49:55.351Z"
+    },
+    {
+      "trace_id": "tr_e00f8ff5",
+      "swarm_id": "sw_bca87e70",
+      "agent_id": "shape_modeler_1",
+      "tier": "specialist",
+      "team_id": "shape",
+      "task_id": "task_c7ff46cf",
+      "alias": "mock-fast",
+      "provider": "mock",
+      "model_used": "mock-fast",
+      "attempt": 1,
+      "fallback_from": null,
+      "usage": {
+        "input_tokens": 1600,
+        "output_tokens": 400
+      },
+      "latency_ms": 1,
+      "stop_reason": "end",
+      "error": null,
+      "cost_units": 0.4,
+      "timestamp": "2026-12-19T01:49:55.355Z"
+    },
+    {
+      "trace_id": "tr_2aced612",
+      "swarm_id": "sw_bca87e70",
+      "agent_id": "finish_lead",
+      "tier": "team_lead",
+      "team_id": "finish",
+      "alias": "mock-fast",
+      "provider": "mock",
+      "model_used": "mock-fast",
+      "attempt": 1,
+      "fallback_from": null,
+      "usage": {
+        "input_tokens": 1600,
+        "output_tokens": 400
+      },
+      "latency_ms": 1,
+      "stop_reason": "end",
+      "error": null,
+      "cost_units": 0.4,
+      "timestamp": "2026-12-19T01:49:55.355Z"
+    },
+    {
+      "trace_id": "tr_741f09a1",
+      "swarm_id": "sw_bca87e70",
+      "agent_id": "shape_lead",
+      "tier": "team_lead",
+      "team_id": "shape",
+      "alias": "mock-fast",
+      "provider": "mock",
+      "model_used": "mock-fast",
+      "attempt": 1,
+      "fallback_from": null,
+      "usage": {
+        "input_tokens": 1600,
+        "output_tokens": 400
+      },
+      "latency_ms": 1,
+      "stop_reason": "end",
+      "error": null,
+      "cost_units": 0.4,
+      "timestamp": "2026-12-19T01:49:55.361Z"
+    },
+    {
+      "trace_id": "tr_3f35245d",
+      "swarm_id": "sw_bca87e70",
+      "agent_id": "finish_lead",
+      "tier": "team_lead",
+      "team_id": "finish",
+      "alias": "mock-fast",
+      "provider": "mock",
+      "model_used": "mock-fast",
+      "attempt": 1,
+      "fallback_from": null,
+      "usage": {
+        "input_tokens": 1600,
+        "output_tokens": 400
+      },
+      "latency_ms": 1,
+      "stop_reason": "end",
+      "error": null,
+      "cost_units": 0.4,
+      "timestamp": "2026-12-19T01:49:55.366Z"
+    },
+    {
+      "trace_id": "tr_a04cca2d",
+      "swarm_id": "sw_bca87e70",
+      "agent_id": "sw_bca87e70_orchestrator",
+      "tier": "orchestrator",
+      "alias": "mock-fast",
+      "provider": "mock",
+      "model_used": "mock-fast",
+      "attempt": 1,
+      "fallback_from": null,
+      "usage": {
+        "input_tokens": 1600,
+        "output_tokens": 400
+      },
+      "latency_ms": 1,
+      "stop_reason": "end",
+      "error": null,
+      "cost_units": 0.4,
+      "timestamp": "2026-12-19T01:49:55.378Z"
+    },
+    {
+      "trace_id": "tr_99c13b2e",
+      "swarm_id": "sw_bca87e70",
+      "agent_id": "sw_bca87e70_orchestrator",
+      "tier": "orchestrator",
+      "alias": "mock-fast",
+      "provider": "mock",
+      "model_used": "mock-fast",
+      "attempt": 1,
+      "fallback_from": null,
+      "usage": {
+        "input_tokens": 1600,
+        "output_tokens": 400
+      },
+      "latency_ms": 1,
+      "stop_reason": "end",
+      "error": null,
+      "cost_units": 0.4,
+      "timestamp": "2026-12-19T01:49:55.381Z"
+    }
+  ],
+  "data_disclosure": {
+    "mock": [
+      "tier:orchestrator [mock-fast]",
+      "tier:specialist [mock-fast]",
+      "tier:team_lead [mock-fast]"
+    ]
+  },
+  "created_at": "2026-12-19T01:49:55.303Z",
+  "updated_at": "2026-12-19T01:49:55.386Z",
+  "checkpoint_path": "checkpoint-autonomy.json",
+  "artifacts": {
+    "task_86881b24": {
+      "artifact_id": "art_e3c4022b",
+      "task_id": "task_86881b24",
+      "swarm_id": "sw_bca87e70",
+      "team_id": "finish",
+      "role_id": "finisher",
+      "version": 1,
+      "deliverable": {
+        "summary": "done:Apply the finish pass [SEND_MESSAGE]",
+        "marker": "ARTIFACT:Apply the finish pass [SEND_MESSAGE]"
+      },
+      "produced_by": {
+        "alias": "mock-fast",
+        "provider": "mock",
+        "model_used": "mock-fast",
+        "fallback_from": null
+      },
+      "objective": "Apply the finish pass [SEND_MESSAGE]",
+      "accepted_at": "2026-12-19T01:49:55.358Z"
+    },
+    "task_c7ff46cf": {
+      "artifact_id": "art_3c355502",
+      "task_id": "task_c7ff46cf",
+      "swarm_id": "sw_bca87e70",
+      "team_id": "shape",
+      "role_id": "modeler",
+      "version": 1,
+      "deliverable": {
+        "summary": "done:Block out the base shape [REVISION_TARGET]",
+        "marker": "ARTIFACT:Block out the base shape [REVISION_TARGET]",
+        "fixed": "REVISION_FIXED"
+      },
+      "produced_by": {
+        "alias": "mock-fast",
+        "provider": "mock",
+        "model_used": "mock-fast",
+        "fallback_from": null
+      },
+      "objective": "Block out the base shape [REVISION_TARGET]",
+      "accepted_at": "2026-12-19T01:49:55.364Z"
+    }
+  },
+  "schema_version": 2,
+  "budget_snapshot": {
+    "total_tokens": 26000,
+    "token_budget_total": 200000,
+    "token_pct": 13,
+    "total_cost": 5.2,
+    "cost_ceiling": 50,
+    "cost_pct": 10.4,
+    "warning_80_triggered": false,
+    "freeze_95_triggered": false,
+    "by_alias": {
+      "mock-fast": {
+        "input_tokens": 20800,
+        "output_tokens": 5200,
+        "total_tokens": 26000,
+        "cost_units": 5.2,
+        "calls": 13,
+        "errors": 0,
+        "fallbacks": 0
+      }
+    },
+    "by_team": {
+      "shape": {
+        "input_tokens": 8000,
+        "output_tokens": 2000,
+        "total_tokens": 10000,
+        "cost_units": 2,
+        "calls": 5,
+        "errors": 0,
+        "fallbacks": 0
+      },
+      "finish": {
+        "input_tokens": 8000,
+        "output_tokens": 2000,
+        "total_tokens": 10000,
+        "cost_units": 2,
+        "calls": 5,
+        "errors": 0,
+        "fallbacks": 0
+      }
+    },
+    "by_tier": {
+      "orchestrator": {
+        "input_tokens": 4800,
+        "output_tokens": 1200,
+        "total_tokens": 6000,
+        "cost_units": 1.2,
+        "calls": 3,
+        "errors": 0,
+        "fallbacks": 0
+      },
+      "team_lead": {
+        "input_tokens": 9600,
+        "output_tokens": 2400,
+        "total_tokens": 12000,
+        "cost_units": 2.4,
+        "calls": 6,
+        "errors": 0,
+        "fallbacks": 0
+      },
+      "specialist": {
+        "input_tokens": 6400,
+        "output_tokens": 1600,
+        "total_tokens": 8000,
+        "cost_units": 1.6,
+        "calls": 4,
+        "errors": 0,
+        "fallbacks": 0
+      }
+    }
+  },
+  "final": {
+    "swarm_id": "sw_bca87e70",
+    "request": "viewer_autonomy: compact two-team asset pass with review, mailbox handoffs and gated delivery",
+    "domain": "Viewer Autonomy Checkpoint",
+    "complexity": "S",
+    "status": "delivered",
+    "summary": "Compact checkpoint package from both teams.",
+    "integration_order": [
+      "shape",
+      "finish"
+    ],
+    "team_deliverables": [
+      {
+        "team_id": "shape",
+        "summary": "Shape: 1/1 task(s) accepted.",
+        "artifacts": [
+          {
+            "task_id": "task_c7ff46cf",
+            "role_id": "modeler",
+            "objective": "Block out the base shape [REVISION_TARGET]",
+            "deliverable": {
+              "summary": "done:Block out the base shape [REVISION_TARGET]",
+              "marker": "ARTIFACT:Block out the base shape [REVISION_TARGET]",
+              "fixed": "REVISION_FIXED"
+            },
+            "produced_by": {
+              "alias": "mock-fast",
+              "provider": "mock",
+              "model_used": "mock-fast",
+              "fallback_from": null
+            }
+          }
+        ],
+        "contract_compliance": {},
+        "known_issues": [],
+        "handoff_notes": "Team shape handoff: 1/1 task(s) accepted. Mandate: Produce the accepted base shape artifact.",
+        "submitted_at": "2026-12-19T01:49:55.383Z"
+      },
+      {
+        "team_id": "finish",
+        "summary": "Finish: 1/1 task(s) accepted.",
+        "artifacts": [
+          {
+            "task_id": "task_86881b24",
+            "role_id": "finisher",
+            "objective": "Apply the finish pass [SEND_MESSAGE]",
+            "deliverable": {
+              "summary": "done:Apply the finish pass [SEND_MESSAGE]",
+              "marker": "ARTIFACT:Apply the finish pass [SEND_MESSAGE]"
+            },
+            "produced_by": {
+              "alias": "mock-fast",
+              "provider": "mock",
+              "model_used": "mock-fast",
+              "fallback_from": null
+            }
+          }
+        ],
+        "contract_compliance": {},
+        "known_issues": [],
+        "handoff_notes": "Team finish handoff: 1/1 task(s) accepted. Mandate: Produce the accepted finish pass artifact.",
+        "submitted_at": "2026-12-19T01:49:55.383Z"
+      }
+    ],
+    "gate_results": [
+      {
+        "gate_id": "gate_shape_lock",
+        "passed": true,
+        "notes": "Evidence verified against accepted artifacts."
+      },
+      {
+        "gate_id": "gate_final_parity",
+        "passed": true,
+        "notes": "Evidence verified against accepted artifacts."
+      }
+    ],
+    "known_issues": [
+      "[warning] orchestrator: Delivery refused by runtime gates"
+    ],
+    "usage": {
+      "total_tokens": 26000,
+      "token_budget_total": 200000,
+      "token_pct": 13,
+      "total_cost": 5.2,
+      "cost_ceiling": 50,
+      "cost_pct": 10.4,
+      "warning_80_triggered": false,
+      "freeze_95_triggered": false,
+      "by_alias": {
+        "mock-fast": {
+          "input_tokens": 20800,
+          "output_tokens": 5200,
+          "total_tokens": 26000,
+          "cost_units": 5.2,
+          "calls": 13,
+          "errors": 0,
+          "fallbacks": 0
+        }
+      },
+      "by_team": {
+        "shape": {
+          "input_tokens": 8000,
+          "output_tokens": 2000,
+          "total_tokens": 10000,
+          "cost_units": 2,
+          "calls": 5,
+          "errors": 0,
+          "fallbacks": 0
+        },
+        "finish": {
+          "input_tokens": 8000,
+          "output_tokens": 2000,
+          "total_tokens": 10000,
+          "cost_units": 2,
+          "calls": 5,
+          "errors": 0,
+          "fallbacks": 0
+        }
+      },
+      "by_tier": {
+        "orchestrator": {
+          "input_tokens": 4800,
+          "output_tokens": 1200,
+          "total_tokens": 6000,
+          "cost_units": 1.2,
+          "calls": 3,
+          "errors": 0,
+          "fallbacks": 0
+        },
+        "team_lead": {
+          "input_tokens": 9600,
+          "output_tokens": 2400,
+          "total_tokens": 12000,
+          "cost_units": 2.4,
+          "calls": 6,
+          "errors": 0,
+          "fallbacks": 0
+        },
+        "specialist": {
+          "input_tokens": 6400,
+          "output_tokens": 1600,
+          "total_tokens": 8000,
+          "cost_units": 1.6,
+          "calls": 4,
+          "errors": 0,
+          "fallbacks": 0
+        }
+      }
+    },
+    "models_used": {
+      "mock-fast": {
+        "provider": "mock",
+        "model_used": "mock-fast",
+        "calls": 12
+      }
+    },
+    "created_at": "2026-12-19T01:49:55.383Z"
+  }
+}

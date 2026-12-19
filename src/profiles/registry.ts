@@ -259,6 +259,22 @@ export class ProfileRegistry {
       }
     }
 
+    // Brief-aware adaptations for data_analysis
+    if (profile.profile_id === "data_analysis" && complexity === "L") {
+      // The non-modeling (descriptive) L plan otherwise staffs 13 specialists,
+      // one short of the published L floor (14). Add a segmentation/cohort pass
+      // to Exploration so the floor is reachable without the optional modeling
+      // team, which stays dropped for purely descriptive briefs.
+      const exploration = teams.find((t) => t.team_id === "exploration");
+      if (exploration && !exploration.specialists.some((s) => s.role_id === "segmentation_specialist")) {
+        const total = exploration.specialists.reduce((acc, s) => acc + s.count, 0);
+        if (total < maxSpecialistsPerTeam) {
+          exploration.specialists.push({ role_id: "segmentation_specialist", title: "Segmentation & Cohort Specialist", count: 1 });
+          adaptationNotes.push("Added segmentation_specialist to Exploration so the descriptive L plan meets the 14-specialist floor without the optional modeling team.");
+        }
+      }
+    }
+
     // Respect maxTeams without dropping cross-cutting QA teams
     if (teams.length > maxTeams) {
       const qaIds = new Set(profile.cross_cutting_teams.map((t) => t.team_id));
@@ -311,13 +327,20 @@ function estimateComplexity(lower: string): Complexity {
 }
 
 function inferDeliverableType(lower: string): string {
-  if (lower.includes("3d") || lower.includes("model") || lower.includes("character")) return "3d_asset_package";
-  if (lower.includes("api") || lower.includes("app") || lower.includes("server") || lower.includes("mcp")) return "software_system";
-  if (lower.includes("report") || lower.includes("research") || lower.includes("whitepaper")) return "research_report";
-  if (lower.includes("story") || lower.includes("novel") || lower.includes("script")) return "manuscript";
-  if (lower.includes("campaign") || lower.includes("marketing")) return "campaign_kit";
-  if (lower.includes("game") || lower.includes("gdd")) return "game_design_package";
-  if (lower.includes("dataset") || lower.includes("analytics") || lower.includes("forecast")) return "analytics_delivery";
+  // Word-boundary matching avoids substring leaks ("characters" != "character",
+  // "modeling" != "model", "rapid" != "api"). A manuscript brief that merely
+  // mentions literary "characters" must not be labeled a 3D asset, so creative
+  // signals win unless an explicit 3D production signal is present.
+  const creative = /\b(story|novel|novella|fiction|script|screenplay|manuscript|worldbuilding|anthology)\b/;
+  const threeDProduction = /\b(3d|sculpt|mesh|blender|zbrush|maya|topology|uv|pbr|rig|rigging|groom)\b/;
+  if (creative.test(lower) && !threeDProduction.test(lower)) return "manuscript";
+  if (/\b3d\b|\bmodel\b|\bcharacter\b/.test(lower)) return "3d_asset_package";
+  if (/\b(api|app|server|mcp)\b/.test(lower)) return "software_system";
+  if (/\b(report|research|whitepaper)\b/.test(lower)) return "research_report";
+  if (creative.test(lower)) return "manuscript";
+  if (/\b(campaign|marketing)\b/.test(lower)) return "campaign_kit";
+  if (/\b(game|gdd)\b/.test(lower)) return "game_design_package";
+  if (/\b(dataset|analytics|forecast)\b/.test(lower)) return "analytics_delivery";
   return "integrated_deliverable";
 }
 
@@ -327,17 +350,24 @@ function shouldIncludeOptionalTeam(
   lower: string,
   complexity: Complexity
 ): boolean {
+  // Optional-team triggers use word boundaries so substrings cannot force a
+  // team in (e.g. /ui/ must not match "build"; /model/ must not match "modeling"
+  // in a purely descriptive brief). Prefix stems are kept where the domain
+  // genuinely inflects (animat*, classif*, predict*, model/modeling/models).
   if (profileId === "3d_character" && tmpl.team_id === "rigging") {
-    return /rig|animat|pose|playable|skeleton|blendshape/.test(lower);
+    return /\brig(?:ging|ged)?\b|\banimat|\bpos(?:e|es|ed|ing)\b|\bplayable\b|\bskeleton\b|\bblendshape/.test(lower);
+  }
+  if (profileId === "3d_character" && tmpl.team_id === "presentation_export") {
+    return /\b(bust|statue|statuette|display|static|print|figurine|figure|collectible|turntable|render|export|gltf|fbx|usd|lod)\b/.test(lower);
   }
   if (profileId === "software_project" && tmpl.team_id === "frontend") {
-    return /frontend|ui|web|react|dashboard|page|app|fullstack|full-stack|vue|svelte|next/.test(lower);
+    return /\b(frontend|ui|web|react|dashboard|pages?|app|full-?stack|vue|svelte|next)\b/.test(lower);
   }
   if (profileId === "data_analysis" && tmpl.team_id === "modeling") {
-    return /model|predict|forecast|ml|machine learning|churn|regression|classif|causal/.test(lower);
+    return /\bmodel(?:ing|s)?\b|\bpredict|\bforecast|\bml\b|\bmachine learning\b|\bchurn\b|\bregression\b|\bclassif|\bcausal\b/.test(lower);
   }
   if (profileId === "game_design" && tmpl.team_id === "narrative") {
-    return complexity === "L" || complexity === "XL" || /story|rpg|quest|narrative|dialogue|campaign|lore/.test(lower);
+    return complexity === "L" || complexity === "XL" || /\b(story|rpg|quest|narrative|dialogue|campaign|lore)\b/.test(lower);
   }
   return complexity === "XL";
 }

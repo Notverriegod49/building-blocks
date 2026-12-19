@@ -1,0 +1,277 @@
+{
+  "swarm_id": "sw_legacy02",
+  "request": "Legacy delivered snapshot with integrity failures",
+  "phase": "DELIVER",
+  "config": {
+    "models": {
+      "fast": { "provider": "mock", "model": "mock-fast", "alias": "fast" }
+    },
+    "model_bindings": {
+      "tiers": { "orchestrator": "fast", "team_lead": "fast", "specialist": "fast" }
+    },
+    "model_selection": "static"
+  },
+  "orchestrator": {
+    "agent_id": "sw_legacy02_orchestrator",
+    "tier": "orchestrator",
+    "role_id": "orchestrator",
+    "title": "Overall Supervisor",
+    "status": "idle",
+    "resolved_alias": "fast"
+  },
+  "teams": {
+    "concept": {
+      "team_id": "concept",
+      "name": "Concept",
+      "lead_title": "Concept Lead",
+      "mandate": "Establish the silhouette.",
+      "optional": false,
+      "status": "active",
+      "lead": {
+        "agent_id": "concept_lead",
+        "tier": "team_lead",
+        "team_id": "concept",
+        "role_id": "team_lead",
+        "title": "Concept Lead",
+        "status": "idle",
+        "resolved_alias": "fast"
+      },
+      "specialists": [
+        {
+          "agent_id": "concept_artist_1",
+          "tier": "specialist",
+          "team_id": "concept",
+          "role_id": "artist",
+          "title": "Concept Artist",
+          "status": "idle",
+          "resolved_alias": "fast"
+        }
+      ],
+      "consumes": [],
+      "produces": ["concept_sheet"],
+      "owns": ["Concept deliverables"],
+      "does_not_own": [],
+      "tasks": ["task_ran", "task_unreviewed", "task_hollow"]
+    }
+  },
+  "tasks": {
+    "task_ran": {
+      "task_id": "task_ran",
+      "swarm_id": "sw_legacy02",
+      "team_id": "concept",
+      "specialist_role": "artist",
+      "agent_id": "concept_artist_1",
+      "spec": { "objective": "Draw the turnaround", "output_spec": "JSON", "acceptance": ["Ready"] },
+      "status": "accepted",
+      "review_rounds": 1,
+      "reviews": [
+        {
+          "round": 1,
+          "reviewer": "concept_lead",
+          "verdict": "accept",
+          "feedback": ["Reads well."],
+          "timestamp": "2026-12-01T10:05:00.000Z"
+        }
+      ],
+      "envelope": {
+        "status": "complete",
+        "deliverable": { "sheet": "turnaround-v1" },
+        "assumptions": [],
+        "needs": [],
+        "self_check": { "passed": true, "notes": "ok" }
+      },
+      "produced_by": { "alias": "fast", "provider": "mock", "model_used": "mock-fast" },
+      "created_at": "2026-12-01T10:01:00.000Z",
+      "updated_at": "2026-12-01T10:05:00.000Z"
+    },
+    "task_unreviewed": {
+      "task_id": "task_unreviewed",
+      "swarm_id": "sw_legacy02",
+      "team_id": "concept",
+      "specialist_role": "artist",
+      "agent_id": "concept_artist_1",
+      "spec": { "objective": "Paint the color script", "output_spec": "JSON", "acceptance": ["Ready"] },
+      "status": "awaiting_review",
+      "review_rounds": 0,
+      "reviews": [],
+      "envelope": {
+        "status": "complete",
+        "deliverable": { "palette": "blue-copper" },
+        "assumptions": [],
+        "needs": [],
+        "self_check": { "passed": true, "notes": "ok" }
+      },
+      "produced_by": { "alias": "fast", "provider": "mock", "model_used": "mock-fast" },
+      "created_at": "2026-12-01T10:02:00.000Z",
+      "updated_at": "2026-12-01T10:04:00.000Z"
+    },
+    "task_hollow": {
+      "task_id": "task_hollow",
+      "swarm_id": "sw_legacy02",
+      "team_id": "concept",
+      "specialist_role": "artist",
+      "agent_id": "concept_artist_1",
+      "spec": {
+        "objective": "Detail the greaves",
+        "output_spec": "JSON",
+        "acceptance": ["Ready"],
+        "depends_on": ["task_missing"]
+      },
+      "status": "accepted",
+      "review_rounds": 1,
+      "reviews": [
+        {
+          "round": 1,
+          "reviewer": "concept_lead",
+          "verdict": "accept",
+          "feedback": [],
+          "timestamp": "2026-12-01T10:06:00.000Z"
+        }
+      ],
+      "deliverable": null,
+      "created_at": "2026-12-01T10:03:00.000Z",
+      "updated_at": "2026-12-01T10:06:00.000Z"
+    }
+  },
+  "blackboard": {
+    "contracts": {},
+    "contract_change_requests": [],
+    "style_guide": {},
+    "decisions": [],
+    "issues": [],
+    "messages": [
+      {
+        "message_id": "msg_legacy1",
+        "swarm_id": "sw_legacy02",
+        "from": "concept_lead",
+        "from_tier": "team_lead",
+        "from_team": "concept",
+        "to": "concept_artist_1",
+        "to_tier": "specialist",
+        "to_team": "concept",
+        "channel": "intra_team",
+        "body": "Use the approved proportions.",
+        "timestamp": "2026-12-01T10:00:30.000Z"
+      }
+    ],
+    "kv": {}
+  },
+  "events": [
+    {
+      "event_id": "evt_legacy1",
+      "timestamp": "2026-12-01T10:00:00.000Z",
+      "swarm_id": "sw_legacy02",
+      "type": "team_spawned",
+      "payload": { "team_id": "concept", "lead_alias": "fast", "specialist_count": 1 }
+    }
+  ],
+  "call_logs": [
+    {
+      "trace_id": "tr_legacy1",
+      "swarm_id": "sw_legacy02",
+      "agent_id": "concept_artist_1",
+      "tier": "specialist",
+      "team_id": "concept",
+      "task_id": "task_ran",
+      "alias": "fast",
+      "provider": "mock",
+      "model_used": "mock-fast",
+      "attempt": 1,
+      "fallback_from": null,
+      "usage": { "input_tokens": 1600, "output_tokens": 400 },
+      "latency_ms": 12,
+      "stop_reason": "end",
+      "error": null,
+      "cost_units": 0.4,
+      "timestamp": "2026-12-01T10:01:30.000Z"
+    },
+    {
+      "trace_id": "tr_legacy2",
+      "swarm_id": "sw_legacy02",
+      "agent_id": "concept_artist_1",
+      "tier": "specialist",
+      "team_id": "concept",
+      "task_id": "task_unreviewed",
+      "alias": "fast",
+      "provider": "mock",
+      "model_used": "mock-fast",
+      "attempt": 1,
+      "fallback_from": null,
+      "usage": { "input_tokens": 1500, "output_tokens": 350 },
+      "latency_ms": 10,
+      "stop_reason": "end",
+      "error": null,
+      "cost_units": 0.37,
+      "timestamp": "2026-12-01T10:04:00.000Z"
+    }
+  ],
+  "final": {
+    "swarm_id": "sw_legacy02",
+    "request": "Legacy delivered snapshot with integrity failures",
+    "domain": "3D Character & Asset Production",
+    "complexity": "S",
+    "status": "delivered",
+    "summary": "Integrated 1 team deliverable(s).",
+    "integration_order": ["concept"],
+    "team_deliverables": [
+      {
+        "team_id": "concept",
+        "summary": "Concept: 2/3 task(s) accepted/ready.",
+        "artifacts": [
+          {
+            "task_id": "task_ran",
+            "role_id": "artist",
+            "objective": "Draw the turnaround",
+            "deliverable": { "sheet": "turnaround-v1" },
+            "produced_by": { "alias": "fast", "provider": "mock", "model_used": "mock-fast" }
+          },
+          {
+            "task_id": "task_unreviewed",
+            "role_id": "artist",
+            "objective": "Paint the color script",
+            "deliverable": { "palette": "blue-copper" },
+            "produced_by": { "alias": "fast", "provider": "mock", "model_used": "mock-fast" }
+          },
+          {
+            "task_id": "task_hollow",
+            "role_id": "artist",
+            "objective": "Detail the greaves",
+            "deliverable": null
+          }
+        ],
+        "contract_compliance": {},
+        "known_issues": [],
+        "handoff_notes": "Merged in integration order.",
+        "submitted_at": "2026-12-01T10:07:00.000Z"
+      }
+    ],
+    "gate_results": [
+      { "gate_id": "gate_concept_lock", "passed": false, "notes": "Silhouette lock rejected." },
+      { "gate_id": "gate_export", "passed": true, "notes": "Auto-evaluated against open issues." }
+    ],
+    "known_issues": [],
+    "usage": {
+      "total_tokens": 3850,
+      "token_budget_total": 500000,
+      "token_pct": 0.77,
+      "total_cost": 0.77,
+      "cost_ceiling": 0,
+      "cost_pct": 0,
+      "warning_80_triggered": false,
+      "freeze_95_triggered": false,
+      "by_alias": {
+        "fast": { "input_tokens": 3100, "output_tokens": 750, "total_tokens": 3850, "cost_units": 0.77, "calls": 2, "errors": 0, "fallbacks": 0 }
+      },
+      "by_team": {
+        "concept": { "input_tokens": 3100, "output_tokens": 750, "total_tokens": 3850, "cost_units": 0.77, "calls": 2, "errors": 0, "fallbacks": 0 }
+      },
+      "by_tier": {
+        "specialist": { "input_tokens": 3100, "output_tokens": 750, "total_tokens": 3850, "cost_units": 0.77, "calls": 2, "errors": 0, "fallbacks": 0 }
+      }
+    },
+    "models_used": { "fast": { "provider": "mock", "model_used": "mock-fast", "calls": 2 } },
+    "created_at": "2026-12-01T10:07:00.000Z"
+  },
+  "created_at": "2026-12-01T09:59:00.000Z",
+  "updated_at": "2026-12-01T10:07:00.000Z"
+}

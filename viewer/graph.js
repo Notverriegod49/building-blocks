@@ -1,9 +1,9 @@
+import { lifecycle, timeline } from "./observability.js";
 export function graph(run) {
   if (!run?.swarm_id || !run.teams || !run.blackboard)
     throw Error("Choose a Building Blocks swarm checkpoint.");
   const nodes = [],
-    edges = [],
-    events = [];
+    edges = [];
   const tasks = Object.values(run.tasks || {});
   const teams = Object.values(run.teams);
   function add(agent, parent, team, tier, color, y) {
@@ -38,6 +38,7 @@ export function graph(run) {
       x: tier * 398,
       y,
       status: job?.status || agent.status || team?.status || run.phase,
+      state: lifecycle(job?.status || agent.status || team?.status || run.phase),
       provider: job?.produced_by?.provider || model?.provider || alias,
       model: job?.produced_by?.model_used || model?.model || alias,
       alias,
@@ -85,67 +86,10 @@ export function graph(run) {
       : id?.startsWith("team:")
         ? leads.get(id.slice(5))
         : id;
-  for (const e of run.events || []) {
-    if (e.type !== "team_spawned") continue;
-    const id = e.payload.team_id;
-    events.push({
-      from: root.id,
-      to: leads.get(id),
-      text: run.teams[id]?.mandate || "Team spawned",
-      time: e.timestamp,
-      type: "Team spawned",
-    });
-  }
-  for (const m of run.blackboard.messages || [])
-    events.push({
-      from: resolve(m.from),
-      to: m.to === "lead" ? leads.get(m.from_team) : resolve(m.to),
-      text: [m.subject, m.body].filter(Boolean).join(" · "),
-      time: m.timestamp,
-      type: "Message",
-    });
-  for (const t of tasks) {
-    const lead = leads.get(t.team_id);
-    events.push({
-      from: lead,
-      to: t.agent_id,
-      text: t.spec.objective,
-      time: t.created_at,
-      type: "Task",
-    });
-    if (t.envelope)
-      events.push({
-        from: t.agent_id,
-        to: lead,
-        text:
-          t.envelope.status +
-          " · " +
-          (t.envelope.self_check?.notes || t.spec.objective),
-        time: t.envelope.produced_at || t.updated_at,
-        type: "Result",
-      });
-    for (const r of t.reviews || [])
-      events.push({
-        from: lead,
-        to: t.agent_id,
-        text: r.verdict + " · " + r.feedback.join(" "),
-        time: r.timestamp,
-        type: "Review",
-      });
-  }
-  for (const c of run.call_logs || [])
-    events.push({
-      from: c.agent_id,
-      to: c.provider,
-      text:
-        c.model_used +
-        " · " +
-        c.latency_ms +
-        " ms · " +
-        (c.error ? "Error" : c.stop_reason || "Completed"),
-      type: "Model call",
-      time: c.timestamp,
-    });
-  events.sort((a, b) => Date.parse(b.time) - Date.parse(a.time));
+  const events = timeline(run, {
+    rootId: root.id,
+    leadOf: (teamId) => leads.get(teamId),
+    resolve,
+  });
   return { nodes, edges, events };
 }

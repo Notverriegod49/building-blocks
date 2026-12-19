@@ -13,8 +13,9 @@ import { SwarmAdapterError } from "../types.js";
 import { readApiKey } from "../security.js";
 import {
   contentToPlainText,
+  effectiveMaxOutputTokens,
+  estimateOutputTokens,
   estimateRequestTokens,
-  estimateTextTokens,
   httpJsonPost,
   mapHttpError,
   mergeCapabilities,
@@ -27,7 +28,9 @@ const DEFAULT_GOOGLE_CAPS: Capabilities = {
   parallel_tool_calls: true,
   structured_output: "native_schema",
   vision: true,
-  streaming: true,
+  // Flags describe this adapter, not the provider API: only complete() is
+  // implemented (no stream()), so streaming must not be claimed.
+  streaming: false,
   system_prompt: "native",
   supports_stop_sequences: true,
   token_counting: "local_estimate",
@@ -63,6 +66,16 @@ export class GoogleAdapter implements ProviderAdapter {
     const started = Date.now();
     const caps = this.capabilities(entry);
 
+    // Gemini matches a functionResponse to its functionCall by function NAME,
+    // not by call id; recover the name from the assistant tool_use history.
+    const toolNameById = new Map<string, string>();
+    for (const m of req.messages) {
+      if (m.role !== "assistant") continue;
+      for (const part of m.content) {
+        if (part.type === "tool_use") toolNameById.set(part.id, part.name);
+      }
+    }
+
     const contents = req.messages.map((m) => {
       if (m.role === "tool") {
         return {
@@ -70,7 +83,7 @@ export class GoogleAdapter implements ProviderAdapter {
           parts: [
             {
               functionResponse: {
-                name: m.tool_call_id,
+                name: toolNameById.get(m.tool_call_id) ?? m.tool_call_id,
                 response: { result: contentToPlainText(m.content) },
               },
             },
@@ -87,8 +100,7 @@ export class GoogleAdapter implements ProviderAdapter {
     });
 
     const generationConfig: Record<string, unknown> = {};
-    const maxTokens = req.params?.max_tokens ?? entry.params?.max_tokens;
-    if (maxTokens !== undefined) generationConfig.maxOutputTokens = maxTokens;
+    generationConfig.maxOutputTokens = effectiveMaxOutputTokens(req, entry, caps, caps.max_output_tokens);
     const temp = req.params?.temperature ?? entry.params?.temperature;
     if (temp !== undefined) generationConfig.temperature = temp;
     const topP = req.params?.top_p ?? entry.params?.top_p;
@@ -149,12 +161,27 @@ export class GoogleAdapter implements ProviderAdapter {
 
       const text = textParts.join("\n");
       const meta = raw.usageMetadata as Record<string, unknown> | undefined;
+      // Thinking models report reasoning tokens separately; they are billed as
+      // output, so dropping them would undercount spend.
+      const thoughts =
+        meta && typeof meta.thoughtsTokenCount === "number" && Number.isFinite(meta.thoughtsTokenCount) && meta.thoughtsTokenCount >= 0
+          ? meta.thoughtsTokenCount
+          : 0;
       const usage =
         meta && typeof meta.promptTokenCount === "number" && typeof meta.candidatesTokenCount === "number"
-          ? { input_tokens: meta.promptTokenCount, output_tokens: meta.candidatesTokenCount }
-          : { input_tokens: estimateRequestTokens(req), output_tokens: estimateTextTokens(text), estimated: true };
+          ? { input_tokens: meta.promptTokenCount, output_tokens: meta.candidatesTokenCount + thoughts }
+          : { input_tokens: estimateRequestTokens(req), output_tokens: estimateOutputTokens(text, toolCalls), estimated: true };
 
       const finish = String(first.finishReason ?? "");
+      const safetyFinish = new Set(["SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY"]);
+      const promptBlocked = Boolean((raw.promptFeedback as Record<string, unknown> | undefined)?.blockReason);
+      if (safetyFinish.has(finish) || promptBlocked) {
+        throw new SwarmAdapterError({
+          code: "content_filtered",
+          message: `Provider blocked the content (finishReason=${finish || "none"}${promptBlocked ? ", promptFeedback.blockReason set" : ""}).`,
+          retryable: false,
+        });
+      }
       const stopReason: NormalizedResponse["stop_reason"] =
         finish === "MAX_TOKENS"
           ? "max_tokens"

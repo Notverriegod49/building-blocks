@@ -12,8 +12,8 @@ import { SwarmAdapterError } from "../types.js";
 import {
   CONSERVATIVE_CAPABILITIES,
   contentToPlainText,
+  estimateOutputTokens,
   estimateRequestTokens,
-  estimateTextTokens,
   mapHttpError,
   mergeCapabilities,
 } from "./base.js";
@@ -89,7 +89,7 @@ export class MockAdapter implements ProviderAdapter {
         json: partial.json,
         tool_calls: partial.tool_calls ?? [],
         stop_reason: partial.stop_reason ?? "end",
-        usage: partial.usage ?? { input_tokens: inputTokens, output_tokens: estimateTextTokens(text), estimated: true },
+        usage: partial.usage ?? { input_tokens: inputTokens, output_tokens: estimateOutputTokens(text, partial.tool_calls ?? []), estimated: true },
         model_used: partial.model_used ?? entry.model ?? "mock-model",
         alias: entry.alias ?? this.id,
         provider: this.id,
@@ -114,11 +114,12 @@ export class MockAdapter implements ProviderAdapter {
 
     // If forced tool call is requested, return it as a tool call
     if (req.tool_choice && typeof req.tool_choice === "object") {
+      const forcedCalls = [{ id: "mock_tc_1", name: req.tool_choice.name, input: envelope }];
       return {
         text: "",
-        tool_calls: [{ id: "mock_tc_1", name: req.tool_choice.name, input: envelope }],
+        tool_calls: forcedCalls,
         stop_reason: "tool_use",
-        usage: { input_tokens: inputTokens, output_tokens: estimateTextTokens(text) },
+        usage: { input_tokens: inputTokens, output_tokens: estimateOutputTokens("", forcedCalls) },
         model_used: entry.model ?? "mock-model",
         alias: entry.alias ?? this.id,
         provider: this.id,
@@ -131,7 +132,7 @@ export class MockAdapter implements ProviderAdapter {
       json: req.response_format?.type === "json" ? envelope : undefined,
       tool_calls: [],
       stop_reason: "end",
-      usage: { input_tokens: inputTokens, output_tokens: estimateTextTokens(text) },
+      usage: { input_tokens: inputTokens, output_tokens: estimateOutputTokens(text) },
       model_used: entry.model ?? "mock-model",
       alias: entry.alias ?? this.id,
       provider: this.id,

@@ -13,8 +13,9 @@ import { SwarmAdapterError } from "../types.js";
 import { readApiKey } from "../security.js";
 import {
   contentToPlainText,
+  effectiveMaxOutputTokens,
+  estimateOutputTokens,
   estimateRequestTokens,
-  estimateTextTokens,
   httpJsonPost,
   mapHttpError,
   mergeCapabilities,
@@ -27,7 +28,9 @@ const DEFAULT_OPENAI_CAPS: Capabilities = {
   parallel_tool_calls: true,
   structured_output: "native_schema",
   vision: true,
-  streaming: true,
+  // Flags describe this adapter, not the provider API: only complete() is
+  // implemented (no stream()), so streaming must not be claimed.
+  streaming: false,
   system_prompt: "native",
   supports_stop_sequences: true,
   token_counting: "local_estimate",
@@ -97,8 +100,9 @@ export async function runOpenAiChatCompletion(
     messages,
   };
 
-  const maxTokens = req.params?.max_tokens ?? entry.params?.max_tokens;
-  if (maxTokens !== undefined) body.max_tokens = maxTokens;
+  // Always send an explicit, capability-clamped output cap so the provider's
+  // own default can never exceed what the budget reservation covers.
+  body.max_tokens = effectiveMaxOutputTokens(req, entry, caps, caps.max_output_tokens);
   const temp = req.params?.temperature ?? entry.params?.temperature;
   if (temp !== undefined) body.temperature = temp;
   const topP = req.params?.top_p ?? entry.params?.top_p;
@@ -168,7 +172,18 @@ export async function runOpenAiChatCompletion(
     const usage =
       rawUsage && typeof rawUsage.prompt_tokens === "number" && typeof rawUsage.completion_tokens === "number"
         ? { input_tokens: rawUsage.prompt_tokens, output_tokens: rawUsage.completion_tokens }
-        : { input_tokens: estimateRequestTokens(req), output_tokens: estimateTextTokens(text), estimated: true };
+        : { input_tokens: estimateRequestTokens(req), output_tokens: estimateOutputTokens(text, toolCalls), estimated: true };
+
+    // A safety-blocked completion is a provider error, not a successful empty
+    // response: normalizing it here prevents wasted repair attempts and stops
+    // the pipeline from resending the same content to a fallback provider.
+    if (String(first.finish_reason ?? "") === "content_filter") {
+      throw new SwarmAdapterError({
+        code: "content_filtered",
+        message: "Provider blocked the output (finish_reason=content_filter).",
+        retryable: false,
+      });
+    }
 
     const finishMap: Record<string, NormalizedResponse["stop_reason"]> = {
       stop: "end",

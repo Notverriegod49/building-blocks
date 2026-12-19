@@ -1,0 +1,266 @@
+{
+  "swarm_id": "sw_xss01",
+  "request": "<img src=x onerror=\"window.__xss=(window.__xss||0)+1\"> Request with hostile markup",
+  "phase": "DELIVER",
+  "classification": {
+    "profile_id": "<script>window.__xss=(window.__xss||0)+1</script>",
+    "domain": "<svg onload=window.__xss=(window.__xss||0)+1>",
+    "complexity": "S",
+    "deliverable_type": "asset",
+    "confidence": 1,
+    "matched_keywords": [],
+    "requires_meta_prompt": false,
+    "rationale": "<img src=x onerror=window.__xss=(window.__xss||0)+1>"
+  },
+  "config": {
+    "models": {
+      "fast": { "provider": "mock", "model": "<b onmouseover=window.__xss=(window.__xss||0)+1>mock</b>", "alias": "fast" }
+    },
+    "model_bindings": { "tiers": { "orchestrator": "fast", "team_lead": "fast", "specialist": "fast" } },
+    "model_selection": "static"
+  },
+  "orchestrator": {
+    "agent_id": "o_x",
+    "tier": "orchestrator",
+    "role_id": "orchestrator",
+    "title": "<script>window.__xss=(window.__xss||0)+1</script>",
+    "persona": "\"><img src=x onerror=window.__xss=(window.__xss||0)+1>",
+    "status": "idle",
+    "resolved_alias": "fast"
+  },
+  "teams": {
+    "t<x>": {
+      "team_id": "t<x>",
+      "name": "<img src=x onerror=window.__xss=(window.__xss||0)+1>",
+      "lead_title": "Lead <script>window.__xss=(window.__xss||0)+1</script>",
+      "mandate": "</div><script>window.__xss=(window.__xss||0)+1</script>",
+      "optional": false,
+      "status": "completed",
+      "lead": {
+        "agent_id": "t<x>_lead",
+        "tier": "team_lead",
+        "team_id": "t<x>",
+        "role_id": "team_lead",
+        "title": "<svg onload=window.__xss=(window.__xss||0)+1>",
+        "status": "idle",
+        "resolved_alias": "fast"
+      },
+      "specialists": [
+        {
+          "agent_id": "sp_x",
+          "tier": "specialist",
+          "team_id": "t<x>",
+          "role_id": "artist",
+          "title": "\" onmouseover=\"window.__xss=(window.__xss||0)+1",
+          "persona": "<img src=x onerror=window.__xss=(window.__xss||0)+1>",
+          "status": "idle",
+          "resolved_alias": "fast"
+        }
+      ],
+      "consumes": [],
+      "produces": [],
+      "owns": [],
+      "does_not_own": [],
+      "tasks": ["task_x"]
+    }
+  },
+  "tasks": {
+    "task_x": {
+      "task_id": "task_x",
+      "swarm_id": "sw_xss01",
+      "team_id": "t<x>",
+      "specialist_role": "artist",
+      "agent_id": "sp_x",
+      "spec": {
+        "objective": "<img src=x onerror=window.__xss=(window.__xss||0)+1> objective",
+        "output_spec": "JSON",
+        "acceptance": ["<script>window.__xss=(window.__xss||0)+1</script>"]
+      },
+      "status": "accepted",
+      "review_rounds": 1,
+      "reviews": [
+        {
+          "round": 1,
+          "reviewer": "<img src=x onerror=window.__xss=(window.__xss||0)+1>",
+          "verdict": "accept",
+          "feedback": ["</button><script>window.__xss=(window.__xss||0)+1</script>"],
+          "timestamp": "2026-12-01T10:05:00.000Z"
+        }
+      ],
+      "envelope": {
+        "status": "complete",
+        "deliverable": { "text": "<script>window.__xss=(window.__xss||0)+1</script>" },
+        "assumptions": [],
+        "needs": [],
+        "self_check": { "passed": true, "notes": "<img src=x onerror=window.__xss=(window.__xss||0)+1>" }
+      },
+      "raw_text": "<script>window.__xss=(window.__xss||0)+1</script>",
+      "produced_by": { "alias": "fast", "provider": "mock", "model_used": "<b>x</b>" },
+      "created_at": "2026-12-01T10:01:00.000Z",
+      "updated_at": "2026-12-01T10:05:00.000Z"
+    }
+  },
+  "blackboard": {
+    "contracts": {},
+    "contract_change_requests": [],
+    "style_guide": {},
+    "decisions": [
+      {
+        "decision_id": "dec_x",
+        "timestamp": "2026-12-01T10:00:00.000Z",
+        "author": "orchestrator",
+        "category": "planning",
+        "summary": "<img src=x onerror=window.__xss=(window.__xss||0)+1>",
+        "rationale": "<script>window.__xss=(window.__xss||0)+1</script>"
+      }
+    ],
+    "issues": [
+      {
+        "issue_id": "iss_x",
+        "timestamp": "2026-12-01T10:02:00.000Z",
+        "severity": "error",
+        "source": "sp_x",
+        "summary": "<svg onload=window.__xss=(window.__xss||0)+1>",
+        "details": "<img src=x onerror=window.__xss=(window.__xss||0)+1>",
+        "status": "open"
+      }
+    ],
+    "messages": [
+      {
+        "message_id": "msg_x",
+        "swarm_id": "sw_xss01",
+        "from": "t<x>_lead",
+        "from_tier": "team_lead",
+        "from_team": "t<x>",
+        "to": "sp_x",
+        "to_tier": "specialist",
+        "to_team": "t<x>",
+        "channel": "intra_team",
+        "subject": "<script>window.__xss=(window.__xss||0)+1</script>",
+        "body": "</div><img src=x onerror=window.__xss=(window.__xss||0)+1>",
+        "timestamp": "2026-12-01T10:00:30.000Z",
+        "consumed_by": "sp_x",
+        "consumed_at": "2026-12-01T10:01:00.000Z"
+      }
+    ],
+    "kv": {}
+  },
+  "events": [
+    {
+      "event_id": "evt_x",
+      "timestamp": "2026-12-01T10:00:00.000Z",
+      "swarm_id": "sw_xss01",
+      "type": "team_spawned",
+      "payload": { "team_id": "t<x>", "lead_alias": "fast", "specialist_count": 1 }
+    },
+    {
+      "event_id": "evt_x2",
+      "timestamp": "2026-12-01T10:06:00.000Z",
+      "swarm_id": "sw_xss01",
+      "type": "custom_runtime_event",
+      "payload": { "note": "<img src=x onerror=window.__xss=(window.__xss||0)+1>" }
+    }
+  ],
+  "call_logs": [
+    {
+      "trace_id": "tr_x",
+      "swarm_id": "sw_xss01",
+      "agent_id": "sp_x",
+      "tier": "specialist",
+      "team_id": "t<x>",
+      "task_id": "task_x",
+      "alias": "fast",
+      "provider": "mock",
+      "model_used": "<img src=x onerror=window.__xss=(window.__xss||0)+1>",
+      "attempt": 1,
+      "fallback_from": null,
+      "usage": { "input_tokens": 10, "output_tokens": 5 },
+      "latency_ms": 3,
+      "stop_reason": "end",
+      "error": null,
+      "cost_units": 0.01,
+      "timestamp": "2026-12-01T10:01:30.000Z"
+    },
+    {
+      "trace_id": "tr_x2",
+      "swarm_id": "sw_xss01",
+      "agent_id": "sp_x",
+      "tier": "specialist",
+      "team_id": "t<x>",
+      "task_id": "task_x",
+      "alias": "fast",
+      "provider": "mock",
+      "model_used": "mock",
+      "attempt": 2,
+      "fallback_from": null,
+      "usage": { "input_tokens": 0, "output_tokens": 0 },
+      "latency_ms": 0,
+      "stop_reason": "error",
+      "error": { "code": "unknown", "message": "<script>window.__xss=(window.__xss||0)+1</script>", "retryable": false },
+      "cost_units": 0,
+      "timestamp": "2026-12-01T10:01:40.000Z"
+    }
+  ],
+  "artifacts": {
+    "task_x": {
+      "artifact_id": "art_x",
+      "task_id": "task_x",
+      "swarm_id": "sw_xss01",
+      "team_id": "t<x>",
+      "role_id": "artist",
+      "version": 1,
+      "deliverable": { "text": "<script>window.__xss=(window.__xss||0)+1</script>" },
+      "objective": "<img src=x onerror=window.__xss=(window.__xss||0)+1>",
+      "accepted_at": "2026-12-01T10:05:00.000Z"
+    }
+  },
+  "final": {
+    "swarm_id": "sw_xss01",
+    "request": "<img src=x onerror=window.__xss=(window.__xss||0)+1>",
+    "domain": "<script>window.__xss=(window.__xss||0)+1</script>",
+    "complexity": "S",
+    "status": "delivered",
+    "summary": "<svg onload=window.__xss=(window.__xss||0)+1>",
+    "integration_order": ["t<x>"],
+    "team_deliverables": [
+      {
+        "team_id": "t<x>",
+        "summary": "<img src=x onerror=window.__xss=(window.__xss||0)+1>",
+        "artifacts": [
+          {
+            "task_id": "task_x",
+            "role_id": "artist",
+            "objective": "<script>window.__xss=(window.__xss||0)+1</script>",
+            "deliverable": { "text": "<img src=x onerror=window.__xss=(window.__xss||0)+1>" }
+          }
+        ],
+        "contract_compliance": {},
+        "known_issues": ["<script>window.__xss=(window.__xss||0)+1</script>"],
+        "handoff_notes": "<img src=x onerror=window.__xss=(window.__xss||0)+1>",
+        "submitted_at": "2026-12-01T10:07:00.000Z"
+      }
+    ],
+    "gate_results": [
+      { "gate_id": "gate_<x>", "passed": false, "notes": "<img src=x onerror=window.__xss=(window.__xss||0)+1>" }
+    ],
+    "known_issues": ["<script>window.__xss=(window.__xss||0)+1</script>"],
+    "usage": {
+      "total_tokens": 15,
+      "token_budget_total": 1000,
+      "token_pct": 1.5,
+      "total_cost": 0.01,
+      "cost_ceiling": 0,
+      "cost_pct": 0,
+      "warning_80_triggered": false,
+      "freeze_95_triggered": false,
+      "by_alias": {},
+      "by_team": {},
+      "by_tier": {}
+    },
+    "models_used": {},
+    "created_at": "2026-12-01T10:07:00.000Z"
+  },
+  "schema_version": 2,
+  "created_at": "2026-12-01T09:59:00.000Z",
+  "updated_at": "2026-12-01T10:07:00.000Z"
+}
