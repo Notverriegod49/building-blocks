@@ -271,7 +271,10 @@ async function setupHostDriven(
 }
 
 async function runAutonomous(client: Client, coordinator: ReturnType<typeof createBuildingBlocksServer>["coordinator"]) {
-  coordinator.profiles.register(BOUNDARY_PROFILE);
+  // Pause at approval so the mailbox stays open during sender checks.
+  const profile = structuredClone(BOUNDARY_PROFILE);
+  profile.acceptance_gates[0].requires_human = true;
+  coordinator.profiles.register(profile);
   const res = await client.callTool({
     name: "swarm_run_autonomous",
     arguments: {
@@ -285,7 +288,7 @@ async function runAutonomous(client: Client, coordinator: ReturnType<typeof crea
   });
   assert.ok(!res.isError, `autonomous run failed: ${JSON.stringify(res.content)}`);
   const data = toolJson(res);
-  assert.equal(data.status, "delivered");
+  assert.equal(data.status, "awaiting_human");
   return String(data.swarm_id);
 }
 

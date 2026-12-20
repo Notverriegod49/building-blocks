@@ -4,7 +4,8 @@ import { createDefaultAdapterRegistry, type AdapterRegistry, type McpSamplingBri
 import { MEDIEVAL_KNIGHT_EXAMPLE } from "./profiles/examples.js";
 import { ProfileRegistry } from "./profiles/registry.js";
 import { SwarmCoordinator, parseBroadcastAddress, resolveSafeCheckpointPath } from "./swarm/coordinator.js";
-import { runAutonomousSwarm, type AutonomyInitOptions, type AutonomyOptions } from "./swarm/autonomy.js";
+import { AutonomousJobs, type JobLimits } from "./swarm/jobs.js";
+import type { AutonomyInitOptions, AutonomyOptions } from "./swarm/autonomy.js";
 import { getCoordinatorInternals } from "./swarm/autonomy-runtime.js";
 import { budgetTrackerOptionsFromConfig } from "./routing/pipeline.js";
 import type { BudgetConfig, ModelEntry, RoleProfile, SwarmPlan } from "./types.js";
@@ -64,6 +65,8 @@ const BudgetsSchema = z
   );
 
 export interface CreateServerOptions {
+  jobLimits?: JobLimits;
+  requireUserMessages?: boolean;
   adapters?: AdapterRegistry;
   profiles?: ProfileRegistry;
   initialModels?: Record<string, ModelEntry>;
@@ -73,6 +76,7 @@ export interface CreateServerOptions {
 export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
   server: McpServer;
   coordinator: SwarmCoordinator;
+  jobs: AutonomousJobs;
 } {
   const server = new McpServer(
     { name: "building-blocks", version: "1.0.0" },
@@ -112,9 +116,12 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     profiles: opts.profiles,
     initialModels: opts.initialModels,
   });
+  const jobs = new AutonomousJobs(coordinator, opts.jobLimits);
+  const priorClose = server.server.onclose;
+  server.server.onclose = () => { jobs.close(); priorClose?.(); };
 
   // ---------------------------------------------------------------------------
-  // TOOLS (15 core tools matching SWARM_MCP.md §6.1 + 3 autonomous runtime tools)
+  // TOOLS (15 core tools matching SWARM_MCP.md §6.1 + 5 autonomous runtime tools)
   // ---------------------------------------------------------------------------
 
   server.registerTool(
@@ -272,6 +279,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     },
     async (args) => {
       try {
+        coordinator.assertManualMutation(args.swarm_id);
         return jsonText(coordinator.spawnTeam(args.swarm_id, args.team_id));
       } catch (e) {
         return errorResult(e);
@@ -307,6 +315,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     },
     async (args) => {
       try {
+        coordinator.assertManualMutation(args.swarm_id);
         const record = await coordinator.dispatchTask(args as Parameters<SwarmCoordinator["dispatchTask"]>[0]);
         return jsonText(record);
       } catch (e) {
@@ -346,6 +355,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     },
     async (args) => {
       try {
+        coordinator.assertManualMutation(args.swarm_id);
         return jsonText(await coordinator.reviewTask(args));
       } catch (e) {
         return errorResult(e);
@@ -357,10 +367,10 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     "swarm_message",
     {
       description:
-        "Send a message along an allowed swarm channel (mechanically enforced: specialists -> lead only; leads -> specialists, orchestrator, and contract-paired leads only). `to: \"team:<id>\"` addresses that team's lead only; `to: \"team:<id>:all\"` is an explicit broadcast fanned out into one direct record per recipient (lead + specialists) with independent receipts — orchestrator/user may broadcast to any team, leads only to their own team, specialists never. Sender trust boundary: external callers are not authenticated. On autonomous swarms only `from: \"user\"` is accepted (agent impersonation is rejected); host-driven swarms allow host-asserted agent senders for manual delegation, marked `sender_provenance: \"host_asserted\"`, unless message_policy is user_only. Logged to the blackboard with secret redaction.",
+        "Send a message along an allowed swarm channel (mechanically enforced: specialists -> lead only; leads -> specialists, orchestrator, and contract-paired leads only). `to: \"team:<id>\"` addresses that team's lead only; `to: \"team:<id>:all\"` is an explicit broadcast fanned out into one direct record per recipient (lead + specialists) with independent receipts — orchestrator/user may broadcast to any team, leads only to their own team, specialists never. Sender trust boundary: external callers are not authenticated. Delivered and terminated swarms reject all mail. On open autonomous swarms, including queued continuations, only `from: \"user\"` is accepted (agent impersonation is rejected); host-driven swarms allow host-asserted agent senders for manual delegation, marked `sender_provenance: \"host_asserted\"`, unless message_policy is user_only. Logged to the blackboard with secret redaction.",
       inputSchema: {
         swarm_id: z.string(),
-        from: z.string().describe("Sender identity. External callers: \"user\" is always accepted; agent ids are host assertions (host-driven swarms only)."),
+        from: z.string().describe("Sender identity. External callers: \"user\" can send while the swarm is open; agent ids are host assertions (host-driven swarms only)."),
         to: z.string().describe("agent_id, \"lead\", \"orchestrator\", \"team:<id>\" (lead only), or \"team:<id>:all\" (explicit per-recipient fanout)."),
         body: z.string(),
         subject: z.string().optional(),
@@ -369,6 +379,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     },
     async (args) => {
       try {
+        if (opts.requireUserMessages && args.from !== "user") throw new Error("External messages require user sender");
         if (parseBroadcastAddress(args.to)) {
           return jsonText(coordinator.broadcastToTeam(args, { origin: "mcp" }));
         }
@@ -571,8 +582,10 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     "swarm_run_autonomous",
     {
       description:
-        "One-request autonomous swarm run. The orchestrator plans via a real model call, team leads independently decompose/dispatch/review specialist work (with feedback/revision and mailbox consumption), and the orchestrator integrates with strict acceptance gates. Human-required gates pause the run (status awaiting_human); continue with swarm_id + human_gate_results. All tiers share one budget/call cap. Cancelling the request stops queued and future model-call admissions (bounded by timeout_seconds_per_task while queued); provider calls already running finish normally and are not aborted. Returns a redacted run summary, never raw prompts or model registry secrets.",
+        "One-request autonomous swarm run. Set background=true for a job handle, then poll swarm_job_status or call swarm_job_cancel. The orchestrator plans via a real model call, team leads independently decompose/dispatch/review specialist work (with feedback/revision and mailbox consumption), and the orchestrator integrates with strict acceptance gates. Human-required gates pause the run (status awaiting_human); continue with swarm_id + human_gate_results. All tiers share one budget/call cap. Cancelling the request stops queued and future model-call admissions (bounded by timeout_seconds_per_task while queued); provider calls already running finish normally and are not aborted. Returns a redacted run summary, never raw prompts or model registry secrets.",
       inputSchema: {
+        background: z.boolean().optional(),
+        job_timeout_ms: z.number().int().positive().max(2147483647).optional().describe("Background deadline including queue wait, capped by server policy."),
         request: z.string().min(1).optional().describe("Mission for a NEW run. Mutually exclusive with swarm_id."),
         swarm_id: z.string().optional().describe("Continue an existing run (after awaiting_human pause or swarm_resume). Mutually exclusive with request."),
         profile_hint: z.string().optional(),
@@ -699,11 +712,44 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
         if (typeof args.retry_interrupted === "boolean") {
           options.retry_interrupted = args.retry_interrupted;
         }
-        const result = await runAutonomousSwarm(coordinator, options);
-        return jsonText(result);
+        if (args.background) return jsonText(jobs.enqueue(options, args.job_timeout_ms));
+        if (args.job_timeout_ms !== undefined) throw new Error("job_timeout_ms requires background=true");
+        const token = extra._meta?.progressToken;
+        return jsonText(await jobs.foreground(options, token === undefined ? undefined :
+          (progress, message) => extra.sendNotification({
+            method: "notifications/progress", params: { progressToken: token, progress, message },
+          })));
       } catch (e) {
         return errorResult(e);
       }
+    }
+  );
+
+  server.registerTool(
+    "swarm_job_status",
+    {
+      description: "Poll a session-local background job. Pass next_cursor as cursor for more event metadata. A completed job may require human input. Check result.status for delivery.",
+      inputSchema: {
+        job_id: z.string(),
+        cursor: z.number().int().nonnegative().optional(),
+        limit: z.number().int().min(1).max(100).optional(),
+      },
+    },
+    async args => {
+      try { return jsonText(jobs.status(args.job_id, args.cursor, args.limit)); }
+      catch (e) { return errorResult(e); }
+    }
+  );
+
+  server.registerTool(
+    "swarm_job_cancel",
+    {
+      description: "Cancel a queued background job or stop future admissions for a running job. In-flight calls may finish. Idempotent while retained.",
+      inputSchema: { job_id: z.string() },
+    },
+    async args => {
+      try { return jsonText(jobs.cancel(args.job_id)); }
+      catch (e) { return errorResult(e); }
     }
   );
 
@@ -722,6 +768,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
             "swarm_run_queued is unavailable: coordinator.runQueued(swarm_id) is not implemented in this build yet."
           );
         }
+        coordinator.assertManualMutation(args.swarm_id);
         await internals.runQueued(args.swarm_id);
         return jsonText(coordinator.getStatus(args.swarm_id));
       } catch (e) {
@@ -980,5 +1027,5 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     })
   );
 
-  return { server, coordinator };
+  return { server, coordinator, jobs };
 }

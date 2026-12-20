@@ -198,6 +198,10 @@ export function evidenceLine(e, esc) {
     add("delivery recorded", "done");
     if (v.agent_id) plain(`consumed by ${v.agent_id}`);
   } else if (e.kind === "call") {
+    if (e.type === "Model stream progress") {
+      if (v.trace_id) plain(`trace ${v.trace_id}`);
+      if (v.task_id) plain(`task ${v.task_id}`);
+    }
     if (v.in_flight) add("in flight · no completion recorded", "wait");
     if (v.tier) add(v.tier.replaceAll("_", " "));
     if (v.alias) plain(v.alias);
@@ -229,6 +233,7 @@ export function evidenceLine(e, esc) {
     if (v.status) add(String(v.status).replaceAll("_", " "));
     if (v.from && v.to) plain(`${v.from} → ${v.to}`);
     if (v.attempt != null) plain(`attempt ${v.attempt}`);
+    if (v.issue_id) plain(`issue ${v.issue_id}`);
     if (v.reason) plain(v.reason);
     if (v.messages_consumed != null) plain(`${v.messages_consumed} message(s) consumed`);
     if (v.upstream_artifacts?.length) plain(`upstream ${v.upstream_artifacts.join(", ")}`);

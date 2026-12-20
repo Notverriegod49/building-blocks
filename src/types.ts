@@ -174,6 +174,7 @@ export interface NormalizedChunk {
 }
 
 export interface CallContext {
+  onStreamProgress?: (chunks: number, bytes: number) => void;
   swarm_id: string;
   agent_id: string;
   tier: Tier;
@@ -241,6 +242,8 @@ export interface PromptAdapterConfig {
 }
 
 export interface SwarmLimits {
+  /** Require explicit passing gate_results for non-human gates on manual merge. */
+  require_gate_evidence?: boolean;
   max_teams: number;
   max_specialists_per_team: number;
   max_concurrent_specialists: number;
@@ -715,6 +718,11 @@ export interface SwarmRecord {
   config: SwarmConfig;
   limits: SwarmLimits;
   classification: ClassificationResult;
+  /** Trusted mission requirements at initialization, retained across profile changes. */
+  plan_requirements?: {
+    floor?: { min_teams: number; min_specialists: number };
+    gates: AcceptanceGate[];
+  };
   reference_material: string[];
   constraints?: {
     max_teams?: number;
@@ -729,6 +737,8 @@ export interface SwarmRecord {
   events: SwarmEvent[];
   call_logs: CallLogEntry[];
   final?: FinalDeliverable;
+  /** Explicit gate failures awaiting a superseding decision, including after recovery. */
+  failed_gate_results?: FinalDeliverable["gate_results"];
   data_disclosure: Record<string, string[]>;
   created_at: string;
   updated_at: string;

@@ -1,0 +1,42 @@
+import { z } from "zod";
+
+const id = z.string().trim().min(1);
+const strings = z.array(z.string());
+const dictionary = z.record(z.string(), z.unknown());
+
+// One structural contract for model output, local submissions and recovered plans.
+// Do not coerce counts, flags or identifiers from model-supplied data.
+export const planSchema = z.strictObject({
+  swarm_id: id,
+  profile_id: id.optional(),
+  domain: id,
+  complexity: z.enum(["S", "M", "L", "XL"]),
+  deliverables: z.array(z.strictObject({ id, description: z.string(), acceptance: strings })),
+  teams: z.array(z.strictObject({
+    team_id: id, name: z.string().optional(), lead_title: id, lead_model: id.optional(), mandate: id,
+    specialists: z.array(z.strictObject({
+      role_id: id, title: z.string().optional(), count: z.int().positive(), model: id.optional(),
+      task_seeds: strings.optional(),
+    })).min(1),
+    consumes: strings, produces: strings, optional: z.boolean().optional(),
+    owns: strings.optional(), does_not_own: strings.optional(),
+  })).min(1),
+  contracts: z.array(z.strictObject({
+    contract_id: id, from_team: id, to_team: id, artifact: id, format: id,
+    fields: z.array(z.strictObject({
+      name: id, type: id, required: z.boolean().optional(), description: z.string().optional(),
+    })).optional(),
+    conventions: dictionary.optional(), due_phase: z.int().nonnegative().optional(), version: z.int().positive().optional(),
+  })),
+  integration_order: strings,
+  gates: z.array(z.strictObject({
+    gate_id: id, owner: z.enum(["orchestrator", "team_lead"]), criteria: strings,
+    requires_human: z.boolean().optional(),
+    phase: z.enum(["INIT", "CLASSIFY", "PLAN", "CONTRACT", "SPAWN", "EXECUTE", "REVIEW",
+      "INTEGRATE", "FINAL_GATE", "DELIVER", "TERMINATED"]).optional(),
+  })),
+  style_guide: dictionary,
+  adaptation_notes: strings.optional(),
+});
+
+export const planJsonSchema = z.toJSONSchema(planSchema, { target: "draft-7" });

@@ -1,0 +1,219 @@
+import { it } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { MockAdapter, createDefaultAdapterRegistry } from "../src/adapters/index.js";
+import { createBuildingBlocksServer } from "../src/server.js";
+import { runAutonomousSwarm } from "../src/swarm/autonomy.js";
+import type { RoleProfile } from "../src/types.js";
+const floor = { min_teams: 1, min_specialists: 1 };
+const profile: RoleProfile = {
+  profile_id: "clarification", domain: "Editing", description: "Copy editing", keywords: ["clarification"],
+  orchestrator_title: "Editor", orchestrator_persona: "Coordinate review.",
+  team_templates: [{
+    team_id: "copy", name: "Copy", lead_title: "Lead", lead_persona: "Lead editors.",
+    mandate: "Proofread", specialists: [{ role_id: "editor", title: "Editor", persona: "Edit text.",
+      skills: ["Editing"], typical_tasks: ["Edit"], outputs: ["Article"], default_count: 4 }],
+    produces: ["Article"], consumes: [], optional: false, scale_rule: "four editors",
+  }],
+  cross_cutting_teams: [], integration_order: ["copy"],
+  acceptance_gates: [{ gate_id: "quality", owner: "orchestrator", criteria: ["Reviewed"] }],
+  min_staffing: { S: floor, M: floor, L: floor, XL: floor },
+};
+const init = {
+  models: { local: { provider: "mock", model: "local" } },
+  model_bindings: { tiers: { orchestrator: "local", team_lead: "local", specialist: "local" } },
+  skip_validation_pings: true, budgets: { token_budget_total: 100000 },
+};
+const request = "Edit the article using UK spelling.";
+const task = { specialist_role: "editor", objective: "Draft article", acceptance: ["Reviewed"], output_spec: "JSON" };
+const pass = { gate_id: "quality", passed: true };
+const fail = { ...pass, passed: false };
+const human = { gate_id: "approval", passed: true };
+const unknown = { gate_id: "unknown", passed: true };
+const options = { request, profile_hint: profile.profile_id, complexity: "M" as const };
+
+function setup(gate_results = [pass], requiresHuman = false, beforeExecution?: () => Promise<void>) {
+  const { registry } = createDefaultAdapterRegistry();
+  registry.register(new MockAdapter("mock", async (req, _entry, ctx) => {
+    const part = req.messages.at(-1)!.content[0];
+    const text = part.type === "text" ? part.text : "";
+    const reply = (json: Record<string, unknown>) => ({ json, text: JSON.stringify(json), usage: { input_tokens: 100, output_tokens: 100 } });
+    if (ctx.tier === "orchestrator") {
+      return reply(text.includes("REQUEST: PLAN") ? { action: "approve_suggested", rationale: "OK" } :
+        { action: "deliver", gate_results, rationale: "Reviewed" });
+    }
+    if (ctx.tier === "team_lead") {
+      if (text.includes("REQUEST: REVIEW")) return reply({ verdict: "accept", feedback: [], rationale: "OK" });
+      return reply({ action: "dispatch_tasks", tasks: [task], rationale: "Edit" });
+    }
+    await beforeExecution?.();
+    return reply({ status: "complete", deliverable: { result: "edited" }, assumptions: [], needs: [],
+      self_check: { passed: true, notes: "check" } });
+  }));
+  const { coordinator } = createBuildingBlocksServer({ adapters: registry });
+  const p = structuredClone(profile);
+  if (requiresHuman) {
+    for (const gate_id of [human.gate_id, "release"]) {
+      p.acceptance_gates.push({ ...p.acceptance_gates[0], gate_id, requires_human: true });
+    }
+  }
+  coordinator.profiles.register(p);
+  return coordinator;
+}
+
+const invalid = [[pass, fail], [fail, pass], [pass, pass], [pass, unknown]];
+
+it("manual gate validation rejects invalid plans and evidence without changing the swarm", async () => {
+  const c = setup();
+  const { swarm_id, suggested_plan } = await c.initSwarm({ ...init, ...options, limits: { require_gate_evidence: true } });
+  const sw = c.getSwarm(swarm_id);
+  const plan = suggested_plan!;
+  const initial = JSON.stringify(sw);
+  assert.throws(() => c.submitPlan({ ...plan, gates: [...plan.gates, ...plan.gates] }), /Duplicate gate_id/);
+  assert.equal(JSON.stringify(sw), initial);
+  c.submitPlan(plan);
+  c.spawnTeam(swarm_id);
+  const { task_id } = await c.dispatchTask({ swarm_id, team_id: "copy", specialist_role: "editor", task });
+  await c.reviewTask({ swarm_id, task_id, verdict: "accept" });
+  const before = JSON.stringify(sw);
+  for (const gate_results of invalid) {
+    assert.throws(() => c.mergeSwarm({ swarm_id, gate_results }), /Duplicate|Unknown/);
+    assert.equal(JSON.stringify(sw), before);
+  }
+  assert.throws(() => c.mergeSwarm({ swarm_id, gate_results: [] }), /require_gate_evidence/);
+  assert.equal(c.mergeSwarm({ swarm_id, gate_results: [pass] }).status, "delivered");
+});
+
+it("autonomous integration rejects the entire invalid decision, even with relaxed gates", async () => {
+  for (const batch of invalid) {
+    const c = setup(batch);
+    const result = await runAutonomousSwarm(c, { ...options, init, strict_gates: false });
+    assert.equal(result.status, "failed");
+    const sw = c.getSwarm(result.swarm_id);
+    assert.ok(sw.blackboard.issues.some(i => /Duplicate|Unknown/.test(i.summary)));
+    assert.equal(sw.final?.gate_results[0].passed, false);
+    assert.ok(!sw.events.some(e => e.type === "autonomy_integration_decision"));
+  }
+});
+
+it("human approval validates all IDs before recording decisions or starting another round", async () => {
+  const c = setup([pass], true);
+  const first = await runAutonomousSwarm(c, { ...options, init });
+  assert.equal(first.status, "awaiting_human");
+  const { swarm_id } = first;
+  const sw = c.getSwarm(swarm_id);
+  const no = { ...human, passed: false };
+  const second = await runAutonomousSwarm(c, { swarm_id, human_gate_results: [no] });
+  assert.equal(second.status, "awaiting_human");
+  assert.deepEqual(second.pending_human_gates.map(g => g.gate_id), ["release"]);
+  const before = JSON.stringify(sw);
+  for (const human_gate_results of [[human, no], [no, human], [human, unknown], [human, pass]]) {
+    await assert.rejects(runAutonomousSwarm(c, { swarm_id, human_gate_results }), /Duplicate|Unknown|does not require/);
+    assert.equal(JSON.stringify(sw), before);
+  }
+  const revision = [human, { gate_id: "release", passed: true }];
+  assert.equal((await runAutonomousSwarm(c, { swarm_id, human_gate_results: revision })).status, "delivered");
+});
+
+it("failed autonomous gates survive attempts to replace the final or restart work", async () => {
+  const c = setup([fail]);
+  const { status, swarm_id } = await runAutonomousSwarm(c, { ...options, init });
+  assert.equal(status, "terminated");
+  const sw = c.getSwarm(swarm_id);
+  assert.equal(sw.final?.gate_results[0].passed, false);
+  const before = JSON.stringify(sw);
+  assert.throws(() => c.mergeSwarm({ swarm_id }), /already final/);
+  assert.throws(() => c.terminateSwarm(swarm_id, "replace"), /already final/);
+  assert.throws(() => c.spawnTeam(swarm_id), /already final/);
+  await assert.rejects(c.dispatchTask({ swarm_id, team_id: "copy", specialist_role: "editor", task }), /already final/);
+  await assert.rejects(c.reviewTask({ swarm_id, task_id: Object.keys(sw.tasks)[0], verdict: "accept" }), /already final/);
+  await assert.rejects(c.runQueued(swarm_id), /already final/);
+  assert.equal(JSON.stringify(sw), before);
+});
+
+it("pending autonomous approvals cannot be replaced by explicit manual evidence", async () => {
+  const c = setup([pass], true);
+  const { status, swarm_id } = await runAutonomousSwarm(c, { ...options, init });
+  assert.equal(status, "awaiting_human");
+  const sw = c.getSwarm(swarm_id);
+  const before = JSON.stringify(sw);
+  const human_gate_results = [human, { gate_id: "release", passed: true }];
+  assert.throws(() => c.mergeSwarm({ swarm_id, gate_results: [pass, ...human_gate_results] }), /autonomous swarm/);
+  assert.throws(() => c.terminateSwarm(swarm_id), /autonomous swarm/);
+  assert.equal(JSON.stringify(sw), before);
+  assert.equal((await runAutonomousSwarm(c, { swarm_id, human_gate_results })).status, "delivered");
+  const delivered = JSON.stringify(sw);
+  await assert.rejects(runAutonomousSwarm(c, { swarm_id, human_gate_results }), /already final/);
+  assert.throws(() => c.terminateSwarm(swarm_id), /already final/);
+  assert.equal(JSON.stringify(sw), delivered);
+});
+
+it("manual failures survive omission, unrelated decisions and checkpoint resume until explicitly passed", async t => {
+  const previous = process.env.BUILDING_BLOCKS_CHECKPOINT_DIR;
+  const dir = mkdtempSync(join(tmpdir(), "manual-gate-"));
+  process.env.BUILDING_BLOCKS_CHECKPOINT_DIR = dir;
+  t.after(() => {
+    if (previous === undefined) delete process.env.BUILDING_BLOCKS_CHECKPOINT_DIR;
+    else process.env.BUILDING_BLOCKS_CHECKPOINT_DIR = previous;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const c = setup();
+  const checkpoint_path = "failed.json";
+  const { swarm_id, suggested_plan } = await c.initSwarm({ ...init, ...options, checkpoint_path });
+  const plan = suggested_plan!;
+  plan.gates.push({ ...plan.gates[0], gate_id: "other" });
+  c.submitPlan(plan);
+  c.spawnTeam(swarm_id);
+  const { task_id } = await c.dispatchTask({ swarm_id, team_id: "copy", specialist_role: "editor", task });
+  await c.reviewTask({ swarm_id, task_id, verdict: "accept" });
+  const decision = { ...fail, notes: "Needs correction" };
+  assert.throws(() => c.mergeSwarm({ swarm_id, gate_results: [decision] }), /Needs correction/);
+  decision.passed = true;
+  assert.throws(() => c.mergeSwarm({ swarm_id }), /Needs correction/);
+  assert.throws(() => c.mergeSwarm({ swarm_id, gate_results: [{ gate_id: "other", passed: true }] }), /Needs correction/);
+  assert.throws(() => c.mergeSwarm({ swarm_id, gate_results: [pass, unknown] }), /Unknown/);
+  const saved = JSON.parse(readFileSync(join(dir, checkpoint_path), "utf8"));
+  assert.deepEqual(saved.failed_gate_results, [{ ...fail, notes: "Needs correction" }]);
+  const resumed = setup();
+  await resumed.resumeSwarm(checkpoint_path);
+  assert.throws(() => resumed.mergeSwarm({ swarm_id, gate_results: [] }), /Needs correction/);
+  assert.equal(resumed.mergeSwarm({ swarm_id, gate_results: [pass] }).status, "delivered");
+});
+
+for (const action of ["merge", "terminate"] as const) {
+  it(action + " waits for optional work, including the pump's initial queue and provider settlement", async () => {
+    let release!: () => void;
+    let started!: () => void;
+    const running = new Promise<void>(resolve => { started = resolve; });
+    const pause = new Promise<void>(resolve => { release = resolve; });
+    let count = 0;
+    const c = setup([pass], false, async () => {
+      if (++count === 2) { started(); await pause; }
+    });
+    const { swarm_id, suggested_plan } = await c.initSwarm({ ...init, ...options });
+    c.submitPlan(suggested_plan!);
+    c.spawnTeam(swarm_id);
+    const params = { swarm_id, team_id: "copy", specialist_role: "editor", task };
+    const { task_id } = await c.dispatchTask(params);
+    await c.reviewTask({ swarm_id, task_id, verdict: "accept" });
+    const sw = c.getSwarm(swarm_id);
+    const finish = () => action === "merge" ? c.mergeSwarm({ swarm_id }) : c.terminateSwarm(swarm_id);
+    const pending = c.dispatchTask({ ...params, task: { ...task, optional: true } });
+    try {
+      assert.throws(finish, /queued or running/);
+      await running;
+      assert.throws(finish, /queued or running/);
+      assert.equal(sw.final, undefined);
+    } finally { release(); }
+    const done = await pending;
+    assert.equal(done.status, "awaiting_review");
+    const final = finish();
+    assert.equal(final.usage.total_tokens, 400);
+    assert.equal(final.status, action === "merge" ? "delivered" : "partial_terminated");
+    const snapshot = JSON.stringify(sw);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(JSON.stringify(sw), snapshot);
+  });
+}

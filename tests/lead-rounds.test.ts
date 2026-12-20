@@ -134,11 +134,11 @@ function leadRoundsHandler(
       }
       const context = parseContext(req);
       const isFollowUp = context.blocked_tasks !== undefined || Number(context.round ?? 1) > 1;
-      if (isFollowUp) {
+      if (isFollowUp && !context.required_rework) {
         return { json: { action: "complete", rationale: "Mailbox consumed; no remaining work." }, usage: FIXED_USAGE };
       }
       const specialist = (context.specialists as Array<{ agent_id: string; role_id: string }>)[0];
-      const objective = opts.specialistMessages ? "Produce artifact and report status [SEND_MANY]" : "Produce the artifact";
+      const objective = context.required_rework ?? (opts.specialistMessages ? "Produce artifact and report status [SEND_MANY]" : "Produce the artifact");
       return {
         json: {
           action: "dispatch_tasks",

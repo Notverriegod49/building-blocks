@@ -1,4 +1,6 @@
+import { planSchema } from "./plan-schema.js";
 import crypto from "node:crypto";
+import { indexGateResults } from "./gates.js";
 import fs from "node:fs";
 import path from "node:path";
 import type {
@@ -100,11 +102,11 @@ export class SwarmCoordinator {
   public readonly pipeline: CallPipeline;
 
   private swarms = new Map<string, SwarmRecord>();
+  /** Includes queued continuations that haven't emitted autonomy_started yet. */
+  private readonly autonomousOwners = new Set<string>();
   private budgets = new Map<string, BudgetTracker>();
-  /** swarm_id -> task_id -> in-flight execution promise (running tasks). */
-  private inflight = new Map<string, Map<string, Promise<void>>>();
-  /** swarm_id -> active scheduler pump promise (continuous queue drain). */
-  private pumps = new Map<string, Promise<void>>();
+  /** One drain promise and one coalesced wakeup per active swarm. */
+  private pumps = new Map<string, { done: Promise<void>; wake: () => void }>();
   /** swarm_id -> task_id -> completion deferred, resolved when the task settles. */
   private completions = new Map<string, Map<string, { promise: Promise<void>; resolve: () => void }>>();
   /** checkpoint safePath -> ownership token from this coordinator's latest acquire. */
@@ -146,6 +148,21 @@ export class SwarmCoordinator {
     return Array.from(this.swarms.keys());
   }
 
+  private assertOpen(sw: SwarmRecord): void {
+    if (sw.final || sw.phase === "DELIVER" || sw.phase === "TERMINATED") {
+      throw new Error("Swarm is already final. Its work and gate decisions cannot be changed.");
+    }
+  }
+
+  /** MCP lifecycle commands must not race a job or bypass a paused autonomous run. */
+  assertManualMutation(swarmId: string): void {
+    const sw = this.getSwarm(swarmId);
+    this.assertOpen(sw);
+    if (this.isAutonomousSwarm(sw)) {
+      throw new Error("Manual lifecycle changes are unavailable for an autonomous swarm. Use swarm_run_autonomous to continue.");
+    }
+  }
+
   getBudget(swarmId: string): BudgetSnapshot {
     const sw = this.getSwarm(swarmId);
     const tracker = this.budgets.get(swarmId)!;
@@ -157,6 +174,7 @@ export class SwarmCoordinator {
     entry: Omit<ModelEntry, "alias">,
     opts?: { skip_validate?: boolean; swarm_id?: string }
   ): Promise<{ ok: boolean; alias: string; entry: ModelEntry; validation_warning?: string }> {
+    if (opts?.swarm_id) this.assertManualMutation(opts.swarm_id);
     const idErr = validateSafeIdentifier(alias, "Model alias");
     if (idErr) throw new Error(idErr);
     const envErr = validateApiKeyEnvName(entry.api_key_env);
@@ -181,6 +199,8 @@ export class SwarmCoordinator {
       }
     }
 
+    // Validation may have yielded while the swarm changed owner.
+    if (opts?.swarm_id) this.assertManualMutation(opts.swarm_id);
     this.globalModels[alias] = full;
     if (opts?.swarm_id) {
       const sw = this.getSwarm(opts.swarm_id);
@@ -233,6 +253,7 @@ export class SwarmCoordinator {
     alias: string;
   }): { ok: boolean; bindings: SwarmConfig["model_bindings"] } {
     const sw = params.swarm_id ? this.getSwarm(params.swarm_id) : null;
+    if (sw) this.assertManualMutation(sw.swarm_id);
     const models = sw ? sw.config.models : this.globalModels;
     const bindings = sw ? sw.config.model_bindings : this.globalBindings;
 
@@ -338,6 +359,9 @@ export class SwarmCoordinator {
     });
 
     const limits: SwarmLimits = { ...DEFAULT_LIMITS, ...(config.limits ?? {}) };
+    if (limits.require_gate_evidence !== undefined && typeof limits.require_gate_evidence !== "boolean") {
+      throw new Error("require_gate_evidence must be a boolean");
+    }
 
     // Reject invalid conservative-budget config before the validation checklist
     // (which may issue adapter validation pings) or any provider call. The
@@ -411,7 +435,11 @@ export class SwarmCoordinator {
       phase: "CLASSIFY",
       config,
       limits,
-      classification,
+      classification: structuredClone(classification),
+      plan_requirements: structuredClone({
+        floor: profile?.min_staffing?.[classification.complexity],
+        gates: profile?.acceptance_gates ?? [],
+      }),
       reference_material: input.reference_material ?? [],
       constraints: input.constraints,
       orchestrator,
@@ -485,7 +513,15 @@ export class SwarmCoordinator {
     warnings: string[];
     plan: SwarmPlan;
   } {
-    const sw = this.getSwarm(plan.swarm_id);
+    this.assertManualMutation(plan.swarm_id);
+    return this.installPlan(plan, opts, false);
+  }
+
+  private validatePlan(sw: SwarmRecord, plan: SwarmPlan, opts: { strict_staffing?: boolean } | undefined, autonomous: boolean) {
+    const shape = planSchema.safeParse(plan);
+    if (!shape.success) throw new Error(`Invalid SwarmPlan: ${shape.error.message}`);
+    if (plan.swarm_id !== sw.swarm_id) throw new Error("Plan belongs to a different swarm.");
+    indexGateResults(plan.gates);
     const errors: string[] = [];
     const warnings: string[] = [];
 
@@ -526,6 +562,13 @@ export class SwarmCoordinator {
       }
     }
 
+    errors.push(...rosterErrors(plan));
+    if (!Array.isArray(plan.integration_order) || plan.integration_order.length !== teamIds.size ||
+        new Set(plan.integration_order).size !== teamIds.size ||
+        plan.integration_order.some((id) => !teamIds.has(id))) {
+      errors.push("integration_order must contain every planned team exactly once and no unknown teams.");
+    }
+
     // Check must_include / must_exclude constraints
     for (const reqTeam of sw.constraints?.must_include_teams ?? []) {
       if (!teamIds.has(reqTeam)) errors.push(`Required team "${reqTeam}" (must_include_teams) is missing from plan.`);
@@ -535,7 +578,10 @@ export class SwarmCoordinator {
     }
 
     // Check contracts reference valid teams
+    const contractIds = new Set<string>();
     for (const c of plan.contracts ?? []) {
+      if (contractIds.has(c.contract_id)) errors.push(`Duplicate contract_id "${c.contract_id}".`);
+      contractIds.add(c.contract_id);
       const cErr = validateSafeIdentifier(c.contract_id, "contract_id");
       if (cErr) errors.push(cErr);
       if (!teamIds.has(c.from_team)) errors.push(`Contract "${c.contract_id}" references unknown from_team "${c.from_team}".`);
@@ -552,25 +598,46 @@ export class SwarmCoordinator {
     // not silently satisfied by lowering the bar to the cap. Non-strict
     // planning keeps the advisory clamped comparison (compatible manual
     // workflow) but surfaces an impossible floor as a warning.
-    const profile = plan.profile_id ? this.profiles.get(plan.profile_id) : this.profiles.get(sw.classification.profile_id);
-    const minFloor = profile?.min_staffing?.[plan.complexity];
+    const { profile_id, complexity, requires_meta_prompt } = sw.classification;
+    const profile = requires_meta_prompt ? undefined : this.profiles.get(profile_id);
+    // Legacy records predate the snapshot. Never accept a proposed profile as
+    // the source of its own requirements.
+    const requirements = sw.plan_requirements ?? {
+      floor: profile?.min_staffing?.[complexity], gates: profile?.acceptance_gates ?? [],
+    };
+    if ((autonomous || opts?.strict_staffing) && !sw.plan_requirements && !requires_meta_prompt && !profile) {
+      errors.push(`Cannot verify requirements for missing profile "${profile_id}".`);
+    }
+    if (autonomous) {
+      if (plan.profile_id !== undefined && plan.profile_id !== profile_id) errors.push("PLAN cannot change profile_id.");
+      if (plan.complexity !== complexity) errors.push("PLAN cannot change mission complexity.");
+      for (const gate of requirements.gates) {
+        const proposed = plan.gates.find((g) => g.gate_id === gate.gate_id);
+        if (!proposed || proposed.owner !== gate.owner || proposed.phase !== gate.phase ||
+            (gate.requires_human && !proposed.requires_human) ||
+            !gate.criteria.every((criterion) => proposed.criteria.includes(criterion))) {
+          errors.push(`PLAN must preserve required gate "${gate.gate_id}" and its approval requirements.`);
+        }
+      }
+    }
+    const minFloor = requirements.floor;
     if (minFloor) {
       const strict = opts?.strict_staffing === true;
       if (sw.limits.max_teams < minFloor.min_teams) {
         const msg =
-          `max_teams (${sw.limits.max_teams}) is below the published ${plan.complexity} minimum of ${minFloor.min_teams} teams for "${profile!.profile_id}"; ` +
+          `max_teams (${sw.limits.max_teams}) is below the published ${complexity} minimum of ${minFloor.min_teams} teams for "${profile_id}"; ` +
           `the full staffing floor is impossible under these limits (floors are never clamped to limits).`;
         if (strict) errors.push(msg);
         else warnings.push(msg);
       }
       const effectiveMinTeams = strict ? minFloor.min_teams : Math.min(minFloor.min_teams, sw.limits.max_teams);
       if (plan.teams.length < effectiveMinTeams) {
-        const msg = `Plan has ${plan.teams.length} team(s), below recommended minimum (${effectiveMinTeams}) for ${plan.complexity} complexity in "${profile!.profile_id}".`;
+        const msg = `Plan has ${plan.teams.length} team(s), below recommended minimum (${effectiveMinTeams}) for ${complexity} complexity in "${profile_id}".`;
         if (strict) errors.push(msg);
         else warnings.push(msg);
       }
       if (totalSpecialists < minFloor.min_specialists) {
-        const msg = `Plan has ${totalSpecialists} specialist(s), below recommended minimum (${minFloor.min_specialists}) for ${plan.complexity} complexity in "${profile!.profile_id}".`;
+        const msg = `Plan has ${totalSpecialists} specialist(s), below recommended minimum (${minFloor.min_specialists}) for ${complexity} complexity in "${profile_id}".`;
         if (strict) errors.push(msg);
         else warnings.push(msg);
       }
@@ -579,6 +646,19 @@ export class SwarmCoordinator {
     if (errors.length > 0) {
       throw new Error(`SwarmPlan validation failed (${errors.length} issue(s)):\n- ${errors.join("\n- ")}`);
     }
+
+    return { warnings, totalSpecialists, assistedCheck };
+  }
+
+  private installPlan(plan: SwarmPlan, opts: { strict_staffing?: boolean } | undefined, autonomous: boolean) {
+    const sw = this.getSwarm(plan.swarm_id);
+    this.assertOpen(sw);
+    if ((autonomous && sw.blackboard.plan) || Object.keys(sw.tasks).length ||
+        Object.values(sw.teams).some((team) => team.lead || team.specialists.length || team.status !== "planned")) {
+      throw new Error("The plan is frozen after spawning or starting work. Initialize a new swarm to change it.");
+    }
+    const { warnings, totalSpecialists, assistedCheck } = this.validatePlan(sw, plan, opts, autonomous);
+    indexGateResults(plan.gates, sw.failed_gate_results);
 
     // Store plan, contracts, style guide on blackboard
     sw.blackboard.plan = structuredClone(plan);
@@ -642,6 +722,7 @@ export class SwarmCoordinator {
     }>;
   } {
     const sw = this.getSwarm(swarmId);
+    this.assertOpen(sw);
     const plan = sw.blackboard.plan;
     if (!plan) throw new Error("No SwarmPlan submitted yet. Call swarm_plan first.");
 
@@ -773,6 +854,7 @@ export class SwarmCoordinator {
     task_id?: string;
   }): Promise<TaskRecord> {
     const sw = this.getSwarm(params.swarm_id);
+    this.assertOpen(sw);
     const team = sw.teams[params.team_id];
     if (!team) throw new Error(`Unknown team_id "${params.team_id}".`);
 
@@ -783,6 +865,10 @@ export class SwarmCoordinator {
       if (existing) {
         if (existing.team_id !== team.team_id) {
           throw new Error(`task_id "${params.task_id}" belongs to team "${existing.team_id}", not "${team.team_id}".`);
+        }
+        if (existing.specialist_role !== params.specialist_role ||
+            (params.agent_id !== undefined && existing.agent_id !== params.agent_id)) {
+          throw new Error(`task_id "${params.task_id}" already belongs to ${existing.agent_id} with role "${existing.specialist_role}".`);
         }
         // Idempotent adoption: recorded work is never duplicated. Accepted or
         // reviewable tasks are returned as-is; live work settles through the
@@ -818,11 +904,26 @@ export class SwarmCoordinator {
 
     // Pick matching specialist instance (prefer idle instance of the requested role)
     let agent: AgentInstance | undefined;
-    if (params.agent_id) {
+    if (params.agent_id !== undefined) {
       agent = team.specialists.find((s) => s.agent_id === params.agent_id);
+      if (!agent || agent.role_id !== params.specialist_role) {
+        throw new Error(`agent_id "${params.agent_id}" does not match role "${params.specialist_role}" in team "${team.team_id}".`);
+      }
     } else {
       const roleMatches = team.specialists.filter((s) => s.role_id === params.specialist_role);
-      agent = roleMatches.find((s) => s.status === "idle" && !this.isAgentBusy(sw, s.agent_id)) ?? roleMatches[0];
+      // New dispatches can arrive before the pump starts. Count assigned work
+      // synchronously so a burst does not pin every task to the first idle agent.
+      const loads = new Map<string, number>();
+      for (const id of team.tasks) {
+        const t = sw.tasks[id];
+        if (t.status === "running" || t.status === "queued" || t.status === "pending_deps") {
+          loads.set(t.agent_id, (loads.get(t.agent_id) ?? 0) + 1);
+        }
+      }
+      agent = roleMatches.sort((a, b) =>
+        (loads.get(a.agent_id) ?? 0) - (loads.get(b.agent_id) ?? 0) ||
+        Number(b.status === "idle") - Number(a.status === "idle")
+      )[0];
     }
     if (!agent) {
       throw new Error(
@@ -1002,6 +1103,7 @@ export class SwarmCoordinator {
    */
   consumeMessages(swarmId: string, agentId: string): SwarmMessage[] {
     const sw = this.getSwarm(swarmId);
+    this.assertOpen(sw);
     const out: SwarmMessage[] = [];
     for (const m of sw.blackboard.messages) {
       if (m.consumed_by) continue;
@@ -1021,7 +1123,7 @@ export class SwarmCoordinator {
 
   private async executeTask(sw: SwarmRecord, record: TaskRecord, priorFeedback?: string[]): Promise<void> {
     const team = sw.teams[record.team_id];
-    const agent = team.specialists.find((s) => s.agent_id === record.agent_id) ?? team.specialists[0];
+    const agent = assignedSpecialist(team, record);
     const budget = this.budgets.get(sw.swarm_id)!;
 
     const snap = budget.snapshot(sw.config);
@@ -1148,6 +1250,7 @@ export class SwarmCoordinator {
         },
       });
 
+      if (sw.final) return this.reconcileLateUsage(sw);
       const env = (result.parsed_json ?? {
         status: "complete",
         deliverable: { text: result.response.text },
@@ -1174,6 +1277,7 @@ export class SwarmCoordinator {
         this.emit(sw, "task_completed", { task_id: record.task_id, status: "awaiting_review" });
       }
     } catch (e) {
+      if (sw.final) return this.reconcileLateUsage(sw);
       const err = e as Error & { code?: string; retryable?: boolean };
       const msg = redactSecrets(err.message);
       record.error = { code: (err.code as never) ?? "unknown", message: msg, retryable: Boolean(err.retryable) };
@@ -1262,6 +1366,7 @@ export class SwarmCoordinator {
     reviewer_prompt_hint?: string;
   }> {
     const sw = this.getSwarm(params.swarm_id);
+    this.assertOpen(sw);
     const task = sw.tasks[params.task_id];
     if (!task) throw new Error(`Unknown task_id "${params.task_id}".`);
     const team = sw.teams[task.team_id];
@@ -1294,6 +1399,15 @@ export class SwarmCoordinator {
 
     if (params.verdict === "accept") {
       this.transition(sw, task, "accepted");
+      // A prior blocked envelope is resolved only by acceptance of that exact
+      // task. Unrelated blockers (including those from the same agent) remain.
+      for (const issue of sw.blackboard.issues) {
+        if (issue.status === "open" && issue.severity === "blocker" &&
+            issue.source === task.agent_id && issue.summary === `Task ${task.task_id} blocked`) {
+          issue.status = "resolved";
+          this.emit(sw, "issue_resolved", { issue_id: issue.issue_id, task_id: task.task_id });
+        }
+      }
       const version = this.registerArtifact(sw, task);
       message = `Task ${task.task_id} accepted on round ${task.review_rounds} (artifact v${version}).`;
       this.emit(sw, "task_accepted", { task_id: task.task_id, round: task.review_rounds, artifact_version: version });
@@ -1378,13 +1492,8 @@ export class SwarmCoordinator {
   }
 
   /** Start a task through the pipeline; settle its completion when it finishes. */
-  private startTask(sw: SwarmRecord, task: TaskRecord): void {
-    let inflight = this.inflight.get(sw.swarm_id);
-    if (!inflight) {
-      inflight = new Map();
-      this.inflight.set(sw.swarm_id, inflight);
-    }
-    const p = this.executeTask(sw, task)
+  private startTask(sw: SwarmRecord, task: TaskRecord, onSettled: () => void): void {
+    void this.executeTask(sw, task)
       .catch((e) => {
         // executeTask handles provider errors internally; this guards against an
         // unexpected failure so a dispatched task never hangs or retries forever.
@@ -1397,83 +1506,98 @@ export class SwarmCoordinator {
         }
       })
       .finally(() => {
-        inflight!.delete(task.task_id);
         this.settleCompletion(sw, task.task_id);
+        onSettled();
       });
-    inflight.set(task.task_id, p);
   }
 
-  /**
-   * Kick the per-swarm scheduler pump. A single pump drains eligible queued tasks
-   * up to the concurrency cap; when it winds down it re-kicks if work arrived in
-   * the meantime, so no dispatched task is left waiting (closes the exit race).
-   */
   private kickPump(sw: SwarmRecord): void {
-    if (this.pumps.has(sw.swarm_id)) return;
-    const p = this.pumpLoop(sw).catch((e) => {
-      this.addIssue(sw, "error", "scheduler", `Scheduler pump failed: ${redactSecrets((e as Error).message)}`);
-    });
-    this.pumps.set(sw.swarm_id, p);
-    void p.finally(() => {
-      if (this.pumps.get(sw.swarm_id) === p) this.pumps.delete(sw.swarm_id);
-      // Close the exit race: re-kick only if eligible work arrived while the pump
-      // was winding down. Re-kicking on merely-queued (ineligible) work would spin.
-      if (Object.values(sw.tasks).some((t) => t.status === "queued" && this.canRun(sw, t).ok)) this.kickPump(sw);
-    });
+    const current = this.pumps.get(sw.swarm_id);
+    if (current) {
+      current.wake();
+      return;
+    }
+
+    // Register before starting tasks. A wake during a synchronous scan sets
+    // dirty, while a wake during the wait also resolves that single waiter.
+    let dirty = false;
+    let resume: (() => void) | undefined;
+    const wake = () => {
+      dirty = true;
+      resume?.();
+    };
+    let active = 0;
+    const settled = () => {
+      active--;
+      wake();
+    };
+    const drain = async () => {
+      try {
+        do {
+          dirty = false;
+          active += this.fillSlots(sw, settled);
+          if (!dirty && active > 0) {
+            await new Promise<void>((resolve) => { resume = resolve; });
+            resume = undefined;
+          }
+        } while (dirty);
+        if (sw.final) return;
+        this.checkpoint(sw);
+        this.emit(sw, "queue_drained", {
+          remaining_queued: Object.values(sw.tasks).filter((t) => t.status === "queued").length,
+          pending_deps: Object.values(sw.tasks).filter((t) => t.status === "pending_deps").length,
+        });
+      } catch (e) {
+        this.addIssue(sw, "error", "scheduler", `Scheduler pump failed: ${redactSecrets((e as Error).message)}`);
+      } finally {
+        this.pumps.delete(sw.swarm_id);
+        if (dirty) this.kickPump(sw);
+      }
+    };
+    this.pumps.set(sw.swarm_id, { done: Promise.resolve().then(drain), wake });
   }
 
-  private async pumpLoop(sw: SwarmRecord): Promise<void> {
-    let inflight = this.inflight.get(sw.swarm_id);
-    if (!inflight) {
-      inflight = new Map();
-      this.inflight.set(sw.swarm_id, inflight);
-    }
-
-    for (;;) {
-      const queued = Object.values(sw.tasks).filter((t) => t.status === "queued");
-      for (const task of queued) {
-        const eligibility = this.canRun(sw, task);
-        if (!eligibility.ok) {
-          if (eligibility.reason === "frozen_budget") {
-            this.transition(sw, task, "frozen_budget");
-            this.addIssue(sw, "warning", task.team_id, `Optional task ${task.task_id} frozen due to >=95% budget usage.`);
-            this.settleCompletion(sw, task.task_id);
-            this.checkpoint(sw);
-          }
-          continue;
-        }
-        // executeTask marks the task running synchronously before its first await,
-        // so later canRun checks in this loop observe the taken slot/agent.
-        this.startTask(sw, task);
+  private fillSlots(sw: SwarmRecord, settled: () => void): number {
+    let started = 0;
+    for (const task of Object.values(sw.tasks)) {
+      if (task.status !== "queued") continue;
+      if (sw.final || sw.phase === "DELIVER" || sw.phase === "TERMINATED") {
+        this.settleCompletion(sw, task.task_id);
+        continue;
       }
-
-      if (inflight.size === 0) break;
-      await Promise.all(Array.from(inflight.values()));
+      const eligibility = this.canRun(sw, task);
+      if (!eligibility.ok) {
+        if (eligibility.reason === "frozen_budget") {
+          this.transition(sw, task, "frozen_budget");
+          this.addIssue(sw, "warning", task.team_id, `Optional task ${task.task_id} frozen due to >=95% budget usage.`);
+          this.settleCompletion(sw, task.task_id);
+          this.checkpoint(sw);
+        }
+        continue;
+      }
+      // executeTask marks the task running synchronously before its first await,
+      // so later canRun checks in this loop observe the taken slot/agent.
+      this.startTask(sw, task, settled);
+      started++;
     }
-
-    this.checkpoint(sw);
-    this.emit(sw, "queue_drained", {
-      remaining_queued: Object.values(sw.tasks).filter((t) => t.status === "queued").length,
-      pending_deps: Object.values(sw.tasks).filter((t) => t.status === "pending_deps").length,
-    });
+    return started;
   }
 
   /** Integration contract: drain all eligible queued tasks and return the swarm record. */
   async runQueued(swarmId: string): Promise<SwarmRecord> {
     const sw = this.getSwarm(swarmId);
+    this.assertOpen(sw);
     this.unblockReady(sw);
-    for (;;) {
-      const hasWork = Object.values(sw.tasks).some((t) => t.status === "queued" || t.status === "running");
-      if (!hasWork) {
-        const pendingPump = this.pumps.get(sw.swarm_id);
-        if (pendingPump) await pendingPump.catch(() => {});
-        break;
-      }
-      this.kickPump(sw);
-      const p = this.pumps.get(sw.swarm_id);
-      if (p) await p.catch(() => {});
-    }
+    if (Object.values(sw.tasks).some((t) => t.status === "queued")) this.kickPump(sw);
+    await this.waitForPump(swarmId);
     return sw;
+  }
+
+  /** Join existing work without scheduling additional tasks during cancellation. */
+  private async waitForPump(swarmId: string): Promise<void> {
+    // Join any replacement drain started while the previous one was exiting.
+    let pump;
+    while ((pump = this.pumps.get(swarmId))) await pump.done;
   }
 
   /**
@@ -1486,6 +1610,7 @@ export class SwarmCoordinator {
    */
   retryInterruptedTask(swarmId: string, taskId: string): { task: TaskRecord; retried: boolean; reason?: string } {
     const sw = this.getSwarm(swarmId);
+    this.assertOpen(sw);
     const task = sw.tasks[taskId];
     if (!task) throw new Error(`Unknown task_id "${taskId}".`);
     if (!isInterruptedTask(task)) {
@@ -1514,14 +1639,13 @@ export class SwarmCoordinator {
   }
 
   /**
-   * A swarm is autonomous once its run registered autonomy state. The
-   * `autonomy_started` event is emitted synchronously before the run's first
-   * awaited model call (and the swarm is not externally addressable before
-   * initSwarm returns), so the event covers the window before the first
-   * kv.autonomy checkpoint; the persisted state covers pauses and resumes.
+   * A queued continuation owns its swarm before any runtime state exists.
+   * Cancelling it before startup releases that claim. The event and persisted
+   * state keep the boundary in force across pauses and checkpoint recovery.
    */
   private isAutonomousSwarm(sw: SwarmRecord): boolean {
-    return getAutonomyState(sw) !== undefined || sw.events.some((e) => e.type === "autonomy_started");
+    return this.autonomousOwners.has(sw.swarm_id) || getAutonomyState(sw) !== undefined ||
+      sw.events.some((e) => e.type === "autonomy_started");
   }
 
   /**
@@ -1568,6 +1692,7 @@ export class SwarmCoordinator {
     contract_id?: string;
   }, opts?: { origin?: "runtime" | "mcp" }): SwarmMessage {
     const sw = this.getSwarm(params.swarm_id);
+    this.assertOpen(sw);
     const sender = this.identifyParticipant(sw, params.from);
     const origin = opts?.origin ?? "runtime";
     if (origin === "mcp") this.assertExternalSender(sw, sender, params.from);
@@ -1687,6 +1812,7 @@ export class SwarmCoordinator {
     subject?: string;
   }, opts?: { origin?: "runtime" | "mcp" }): { broadcast_id: string; team_id: string; messages: SwarmMessage[] } {
     const sw = this.getSwarm(params.swarm_id);
+    this.assertOpen(sw);
     const teamId = parseBroadcastAddress(params.to);
     if (!teamId) {
       throw new Error(`broadcastToTeam requires the explicit broadcast address "team:<id>:all", got "${params.to}".`);
@@ -1766,6 +1892,7 @@ export class SwarmCoordinator {
     decision_notes?: string;
   }): { request: ContractChangeRequest; contract?: InterfaceContract; notified_teams: string[] } {
     const sw = this.getSwarm(params.swarm_id);
+    this.assertManualMutation(sw.swarm_id);
 
     if (params.action === "propose") {
       const existing = sw.blackboard.contracts[params.contract_id];
@@ -1824,7 +1951,38 @@ export class SwarmCoordinator {
     gate_results?: Array<{ gate_id: string; passed: boolean; notes?: string }>;
     handoff_notes?: Record<string, string>;
   }): FinalDeliverable {
+    this.assertManualMutation(params.swarm_id);
+    return this.completeMerge(params);
+  }
+
+  private modelsUsed(sw: SwarmRecord): FinalDeliverable["models_used"] {
+    const models: FinalDeliverable["models_used"] = {};
+    for (const log of sw.call_logs) {
+      models[log.alias] ??= { provider: log.provider, model_used: log.model_used, calls: 0 };
+      models[log.alias].calls++;
+    }
+    return models;
+  }
+
+  /** A provider admitted before cancellation still incurs a charge. Its output
+   * cannot reopen the task or change the terminal evidence. */
+  private reconcileLateUsage(sw: SwarmRecord): void {
+    if (!sw.final) return;
+    sw.final.usage = this.getBudget(sw.swarm_id);
+    sw.final.models_used = this.modelsUsed(sw);
+    this.checkpoint(sw);
+  }
+
+  private assertIdle(sw: SwarmRecord): void {
+    if (this.pumps.has(sw.swarm_id) || Object.values(sw.tasks).some(t => t.status === "queued" || t.status === "running")) {
+      throw new Error("Cannot finalize while tasks are queued or running. Await execution or use swarm_run_queued first.");
+    }
+  }
+
+  private completeMerge(params: Parameters<SwarmCoordinator["mergeSwarm"]>[0]): FinalDeliverable {
     const sw = this.getSwarm(params.swarm_id);
+    this.assertOpen(sw);
+    this.assertIdle(sw);
     const final = this.integrate(sw, params, true);
     sw.final = final;
     sw.phase = "DELIVER";
@@ -1855,9 +2013,21 @@ export class SwarmCoordinator {
   ): FinalDeliverable {
     const plan = sw.blackboard.plan;
     if (!plan) throw new Error("Cannot merge swarm without a plan.");
+    const batch = indexGateResults(plan.gates, params.gate_results);
+    // Only negative decisions persist. A previous approval cannot supply
+    // missing human or strict evidence on a subsequent merge attempt.
+    const evidence = new Map(indexGateResults(plan.gates, sw.failed_gate_results));
+    for (const [id, result] of batch) evidence.set(id, result);
+    sw.failed_gate_results = Array.from(evidence.values())
+      .filter(result => !result.passed)
+      .map(({ gate_id, passed, notes }) => ({ gate_id, passed, notes }));
 
     sw.phase = "INTEGRATE";
-    const order = plan.integration_order.length > 0 ? plan.integration_order : Object.keys(sw.teams);
+    // Older checkpoints could specify incomplete, duplicated or unknown IDs.
+    // Use the order only for presentation, never as a list of required work.
+    const planned = new Set(plan.teams.map((t) => t.team_id));
+    const order = [...new Set([...(plan.integration_order ?? []).filter((id) => planned.has(id)), ...planned])];
+    const ranks = new Map(order.map((id, index) => [id, index]));
     const teamDeliverables: TeamDeliverable[] = [];
     const knownIssues: string[] = sw.blackboard.issues
       .filter((i) => i.status === "open")
@@ -1866,17 +2036,26 @@ export class SwarmCoordinator {
     let totalAccepted = 0;
     const incompleteRequired: string[] = [];
 
-    for (const teamId of order) {
+    const byTeam = new Map<string, TaskRecord[]>();
+    for (const task of Object.values(sw.tasks)) {
+      const tasks = byTeam.get(task.team_id) ?? [];
+      tasks.push(task);
+      byTeam.set(task.team_id, tasks);
+    }
+    for (const { team_id: teamId, optional } of plan.teams) {
       const team = sw.teams[teamId];
-      if (!team) continue;
-      const tasks = team.tasks.map((id) => sw.tasks[id]).filter(Boolean);
+      if (!team) {
+        if (!optional) incompleteRequired.push(teamId);
+        continue;
+      }
+      const tasks = byTeam.get(teamId) ?? [];
       const accepted = tasks.filter((t) => t.status === "accepted");
       const requiredTasks = tasks.filter((t) => !t.spec.optional);
       const requiredAccepted = requiredTasks.filter((t) => t.status === "accepted");
       totalAccepted += accepted.length;
 
       const teamComplete = accepted.length > 0 && requiredAccepted.length === requiredTasks.length;
-      if (!team.optional && !teamComplete) {
+      if (!optional && !teamComplete) {
         incompleteRequired.push(team.team_id);
       }
 
@@ -1912,19 +2091,15 @@ export class SwarmCoordinator {
       teamDeliverables.push(td);
     }
 
-    const modelsUsed: FinalDeliverable["models_used"] = {};
-    for (const log of sw.call_logs) {
-      if (!modelsUsed[log.alias]) {
-        modelsUsed[log.alias] = { provider: log.provider, model_used: log.model_used, calls: 0 };
-      }
-      modelsUsed[log.alias].calls += 1;
-    }
+    teamDeliverables.sort((a, b) => ranks.get(a.team_id)! - ranks.get(b.team_id)!);
+
+    const modelsUsed = this.modelsUsed(sw);
 
     // On the enforced merge path, non-human gates without explicit evidence may
     // auto-pass against open issues. On the partial-termination path they must
     // NOT: a terminated run's deliverable may never show a gate as passed
     // without recorded evidence (failed or missing gates stay failed).
-    const gateEval = this.evaluateGates(sw, plan, params.gate_results, knownIssues, enforce);
+    const gateEval = this.evaluateGates(sw, plan, evidence, knownIssues, enforce);
 
     if (enforce) {
       const problems: string[] = [];
@@ -1967,7 +2142,7 @@ export class SwarmCoordinator {
   private evaluateGates(
     sw: SwarmRecord,
     plan: SwarmPlan,
-    provided: Array<{ gate_id: string; passed: boolean; notes?: string }> | undefined,
+    provided: ReturnType<typeof indexGateResults>,
     knownIssues: string[],
     autoPassAbsent = true
   ): { results: Array<{ gate_id: string; passed: boolean; notes?: string }>; failures: string[] } {
@@ -1976,7 +2151,7 @@ export class SwarmCoordinator {
     const hasBlockingIssues = knownIssues.some((i) => i.startsWith("[blocker]") || i.startsWith("[error]"));
 
     for (const g of plan.gates) {
-      const explicit = provided?.find((r) => r.gate_id === g.gate_id);
+      const explicit = provided.get(g.gate_id);
       let passed: boolean;
       let notes: string;
       if (explicit) {
@@ -1987,6 +2162,9 @@ export class SwarmCoordinator {
       } else if (g.requires_human) {
         passed = false;
         notes = "requires_human: must be explicitly confirmed with a passing gate_results entry (human sign-off).";
+      } else if (autoPassAbsent && (sw.limits.require_gate_evidence || this.isAutonomousSwarm(sw))) {
+        passed = false;
+        notes = "Explicit passing gate_results required by require_gate_evidence.";
       } else if (autoPassAbsent) {
         passed = !hasBlockingIssues;
         notes = "Auto-evaluated against open issues.";
@@ -2006,7 +2184,25 @@ export class SwarmCoordinator {
     reason = "Terminated by caller",
     opts?: { gate_results?: Array<{ gate_id: string; passed: boolean; notes?: string }> }
   ): FinalDeliverable {
+    this.assertManualMutation(swarmId);
+    this.assertIdle(this.getSwarm(swarmId));
+    return this.completeTermination(swarmId, reason, opts);
+  }
+
+  private completeTermination(swarmId: string, reason: string, opts?: Parameters<SwarmCoordinator["terminateSwarm"]>[2]): FinalDeliverable {
     const sw = this.getSwarm(swarmId);
+    this.assertOpen(sw);
+    // Only an autonomous cancellation may reach here with unsettled work.
+    // Close it now, retaining just the eventual provider accounting.
+    for (const task of Object.values(sw.tasks)) {
+      if (task.status !== "queued" && task.status !== "running") continue;
+      const running = task.status === "running";
+      task.error = { code: "unknown", message: "Swarm terminated before task completion.", retryable: false };
+      task.completed_at = nowIso();
+      this.transition(sw, task, "failed");
+      if (running) assignedSpecialist(sw.teams[task.team_id], task).status = "idle";
+      this.settleCompletion(sw, task.task_id);
+    }
     const partial = sw.blackboard.plan
       ? this.integrate(sw, { summary: `Partial results on termination: ${reason}`, gate_results: opts?.gate_results }, false)
       : {
@@ -2127,7 +2323,6 @@ export class SwarmCoordinator {
 
     this.swarms.set(sw.swarm_id, sw);
     this.budgets.set(sw.swarm_id, budget);
-    this.inflight.delete(sw.swarm_id);
     this.pumps.delete(sw.swarm_id);
     this.completions.delete(sw.swarm_id);
     sw.checkpoint_path = safePath;
@@ -2221,6 +2416,24 @@ export class SwarmCoordinator {
       }
     }
     const sw = rec as SwarmRecord;
+    if (sw.failed_gate_results !== undefined) {
+      const failures = indexGateResults(sw.blackboard.plan?.gates ?? [], sw.failed_gate_results);
+      if (Array.from(failures.values()).some(result => result.passed)) {
+        throw new Error("Checkpoint contains a passing result in failed_gate_results.");
+      }
+    }
+    if (sw.blackboard.plan) {
+      const errors = rosterErrors(sw.blackboard.plan);
+      if (errors.length) throw new Error(`Invalid checkpoint roster: ${errors.join(" ")}`);
+    }
+    const agents = new Set<string>();
+    for (const team of Object.values(sw.teams)) {
+      for (const agent of team.specialists) {
+        if (agents.has(agent.agent_id)) throw new Error(`Duplicate checkpoint agent_id "${agent.agent_id}".`);
+        agents.add(agent.agent_id);
+      }
+    }
+    for (const task of Object.values(tasks)) assignedSpecialist(sw.teams[task.team_id], task);
     sw.schema_version = CHECKPOINT_SCHEMA_VERSION;
     sw.artifacts = sw.artifacts ?? {};
     sw.events = sw.events ?? [];
@@ -2480,6 +2693,31 @@ export function resolveSafeCheckpointPath(requestedPath: string): string {
     throw new Error("checkpoint_path must end with .json.");
   }
   return candidate;
+}
+
+function assignedSpecialist(team: SwarmRecord["teams"][string] | undefined, task: TaskRecord): AgentInstance {
+  const agent = team?.specialists.find((s) => s.agent_id === task.agent_id);
+  if (!agent || agent.role_id !== task.specialist_role) {
+    throw new Error(`Task "${task.task_id}" has an invalid agent_id or role for team "${task.team_id}".`);
+  }
+  return agent;
+}
+
+function rosterErrors(plan: SwarmPlan): string[] {
+  const errors: string[] = [];
+  const firstIds = new Set<string>();
+  for (const team of plan.teams) {
+    for (const group of team.specialists) {
+      const roleError = validateSafeIdentifier(group.role_id, "role_id");
+      if (roleError) errors.push(roleError);
+      if (!Number.isSafeInteger(group.count) || group.count < 1) errors.push("Specialist count must be a positive integer.");
+      // Each group starts at 1, so any collision also collides on its first ID.
+      const id = `${team.team_id}_${group.role_id}_1`;
+      if (firstIds.has(id)) errors.push(`Duplicate generated agent_id "${id}".`);
+      firstIds.add(id);
+    }
+  }
+  return errors;
 }
 
 function findTeamTemplate(profile: RoleProfile | undefined, teamId: string) {

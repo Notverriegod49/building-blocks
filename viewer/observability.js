@@ -60,6 +60,12 @@ const EVENT_LABELS = {
   message_sent: "Message sent",
   message_consumed: "Message consumed",
   model_call_started: "Model call started",
+  model_stream_progress: "Model stream progress",
+  autonomy_recovery_started: "Recovery started",
+  autonomy_recovery_result: "Recovery result",
+  autonomy_recovery_stalled: "Recovery stalled",
+  autonomy_recovery_refused: "Recovery refused",
+  issue_resolved: "Issue resolved",
   model_call_succeeded: "Model call succeeded",
   model_call_failed: "Model call failed",
   fallback_taken: "Fallback taken",
@@ -105,6 +111,12 @@ const EVENT_KINDS = {
   artifact_registered: "task",
   queue_drained: "task",
   model_call_started: "call",
+  model_stream_progress: "call",
+  autonomy_recovery_started: "task",
+  autonomy_recovery_result: "task",
+  autonomy_recovery_stalled: "task",
+  autonomy_recovery_refused: "task",
+  issue_resolved: "task",
   model_call_succeeded: "call",
   model_call_failed: "call",
   fallback_taken: "call",
@@ -572,6 +584,11 @@ export function timeline(run, { rootId, leadOf, resolve }) {
       to = m ? resolve(m.from) : null;
       text = m ? [m.subject, m.body].filter(Boolean).join(" · ") : p.message_id || label;
       evidence = { message_id: p.message_id, agent_id: p.agent_id, consumed: true };
+    } else if (e.type === "model_stream_progress") {
+      from = p.agent_id || null;
+      text = [p.chunks != null && `${p.chunks} chunk${p.chunks === 1 ? "" : "s"}`,
+        p.bytes != null && `${p.bytes} bytes`].filter(Boolean).join(" · ") || label;
+      evidence = { trace_id: p.trace_id, task_id: p.task_id, attempt: p.attempt, chunks: p.chunks, bytes: p.bytes };
     } else if (e.type === "model_call_started") {
       const inFlight = !logged.has(`${p.trace_id}:${p.attempt ?? 1}`);
       if (!inFlight) continue;
@@ -656,6 +673,21 @@ export function timeline(run, { rootId, leadOf, resolve }) {
     } else if (e.type === "autonomy_completed") {
       text = `${p.status || label} · ${p.calls ?? 0} recorded call(s)`;
       evidence = { status: p.status, calls: p.calls };
+    } else if (e.type === "autonomy_recovery_refused") {
+      from = leads(p.team_id) || null;
+      text = [p.team_id, p.round != null && `round ${p.round}`].filter(Boolean).join(" · ") || label;
+      evidence = { team_id: p.team_id, round: p.round };
+    } else if (e.type === "autonomy_recovery_started" || e.type === "autonomy_recovery_result" ||
+               e.type === "autonomy_recovery_stalled" || e.type === "issue_resolved") {
+      const r = taskRoute(p.task_id);
+      from = r.from || leads(p.team_id) || null;
+      if (e.type === "autonomy_recovery_started") to = r.to;
+      if (e.type === "autonomy_recovery_stalled") to = rootId;
+      text = r.task?.spec?.objective || p.task_id || label;
+      evidence = {
+        team_id: p.team_id, task_id: p.task_id, attempt: p.attempt,
+        status: p.status, reason: p.reason, issue_id: p.issue_id,
+      };
     } else if (e.type === "autonomy_interrupted_pause") {
       text = `${(p.tasks || []).length} interrupted task(s) · explicit retry required`;
     } else if (e.type === "autonomy_interrupted_retry") {

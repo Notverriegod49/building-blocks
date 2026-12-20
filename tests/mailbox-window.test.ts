@@ -594,14 +594,10 @@ describe("End-to-end bounded mailbox windows through MCP", () => {
   });
 
   it("a failed lead follow-up leaves its mail unacknowledged and the cursor unchanged", async () => {
-    // strict_gates is disabled so the contained per-team failure (which records
-    // an open error issue) does not by itself block delivery; this isolates the
-    // receipt-on-failure contract from gate strictness.
+    // A failed lead decision can conceal required work even with relaxed gates.
     const { client, server, sw, data } = await runScenario({ specialistMessages: 1, failFollowUp: true, strictGates: false });
     try {
-      // The run still delivers (the failure is contained per team), but the mail
-      // the failed follow-up never saw must carry no receipt.
-      assert.equal(data.status, "delivered", `run failed: ${JSON.stringify(data.notes)}`);
+      assert.equal(data.status, "failed", "unresolved follow-up must prevent delivery");
       const lead = sw.teams.alpha.lead!;
       const pending = sw.blackboard.messages.find((m) => m.body === "OVERFLOW:0");
       assert.ok(pending, "specialist message recorded");
@@ -613,8 +609,7 @@ describe("End-to-end bounded mailbox windows through MCP", () => {
         (state.mailbox_cursors[lead.agent_id] ?? 0) <= sw.blackboard.messages.indexOf(pending!),
         "cursor must not advance past undelivered mail on failure"
       );
-      // The failure is contained and recorded (escalation + open error issue),
-      // not silently ignored; the team's accepted work still merges.
+      // Preserve the escalation and open error issue alongside the partial work.
       const escalations = data.escalations as Array<{ team_id: string }>;
       assert.ok(escalations.some((e) => e.team_id === "alpha"), "failed lead loop must record an escalation");
       assert.ok(
