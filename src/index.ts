@@ -32,6 +32,10 @@ function loadConfigFile(): {
 }
 
 async function main() {
+  if (process.argv.includes("--http")) {
+    const { runGateway } = await import("./gateway/http.js");
+    return runGateway();
+  }
   const cfg = loadConfigFile();
   const { server, coordinator } = createBuildingBlocksServer({
     initialModels: cfg.models,

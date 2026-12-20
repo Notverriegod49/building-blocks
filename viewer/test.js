@@ -445,3 +445,35 @@ test("demo runs are flagged simulated and record no tier calls", () => {
   assert.match(view, /Simulated demo/);
   assert.match(view, /No recorded model calls/);
 });
+
+test("stream samples and recovery events preserve recorded outcomes and escape evidence", () => {
+  const task = { team_id: "alpha", task_id: "t" };
+  const events = [
+    ["model_stream_progress", { agent_id: "worker", task_id: "t", trace_id: "<trace>", attempt: 1, chunks: 2, bytes: 81 }],
+    ["autonomy_recovery_started", { ...task, attempt: 2 }],
+    ["autonomy_recovery_result", { ...task, status: "blocked" }],
+    ["autonomy_recovery_stalled", { ...task, reason: "<unresolved>" }],
+    ["autonomy_recovery_refused", { team_id: "alpha", round: 3 }],
+    ["issue_resolved", { task_id: "t", issue_id: "<issue>" }],
+  ].map(([type, payload]) => ({ type, payload, timestamp: "2026-01-01T00:00:00Z" }));
+  const rows = timeline({
+    events,
+    tasks: { t: { ...task, agent_id: "worker", spec: { objective: "Draw" } } },
+  }, { rootId: "root", leadOf: (id) => id === "alpha" ? "lead" : null });
+  const row = (type) => rows.find((r) => r.type === type);
+  const line = (type) => evidenceLine(row(type), esc);
+  const sample = row("Model stream progress");
+  assert.equal(sample.kind, "call");
+  assert.equal(sample.from, "worker");
+  assert.equal(sample.text, "2 chunks · 81 bytes");
+  assert.match(line(sample.type), /trace &lt;trace&gt;/);
+  assert.doesNotMatch(line(sample.type), /in flight|tokens/);
+  assert.equal(row("Recovery started").to, "worker");
+  assert.match(line("Recovery started"), /attempt 2/);
+  assert.equal(row("Recovery result").text, "Draw");
+  assert.match(line("Recovery result"), /blocked/);
+  assert.match(line("Recovery stalled"), /&lt;unresolved&gt;/);
+  assert.equal(row("Recovery refused").text, "alpha · round 3");
+  assert.equal(row("Recovery refused").to, null);
+  assert.match(line("Issue resolved"), /&lt;issue&gt;/);
+});

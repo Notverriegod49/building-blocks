@@ -14,9 +14,25 @@ import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import { AutonomyCallGuard, AutonomyLimitError } from "../src/swarm/autonomy-runtime.js";
 import { SwarmAdapterError } from "../src/types.js";
-import type { CallLogEntry, SwarmRecord } from "../src/types.js";
+import type { SwarmRecord } from "../src/types.js";
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+function barrier() {
+  let release!: () => void;
+  const promise = new Promise<void>(resolve => { release = resolve; });
+  return { promise, release };
+}
+
+async function holdSlot(guard: AutonomyCallGuard, sw: SwarmRecord) {
+  const started = barrier();
+  const gate = barrier();
+  const holder = guard.run(sw, async () => {
+    started.release();
+    await gate.promise;
+    return "holder";
+  });
+  await started.promise;
+  return { holder, releaseHolder: gate.release };
+}
 
 function swarmFixture(): SwarmRecord {
   return {
@@ -42,13 +58,15 @@ describe("AutonomyCallGuard: real concurrency cap (non-vacuous)", () => {
     let active = 0;
     let peak = 0;
     const order: number[] = [];
+    const full = barrier();
     const results = await Promise.all(
       Array.from({ length: 8 }, (_, i) =>
         guard.run(sw, async () => {
           order.push(i);
           active += 1;
           peak = Math.max(peak, active);
-          await sleep(5);
+          if (active === 2) full.release();
+          await full.promise;
           active -= 1;
           return i;
         })
@@ -77,15 +95,16 @@ describe("AutonomyCallGuard: AbortSignal cancellation of queued waiters", () => 
     const guard = new AutonomyCallGuard(1, 10);
     const sw = swarmFixture();
     const ran: string[] = [];
-    let releaseHolder!: () => void;
-    const gate = new Promise<void>((r) => (releaseHolder = r));
+    const started = barrier();
+    const { promise: gate, release: releaseHolder } = barrier();
 
     const holder = guard.run(sw, async () => {
       ran.push("holder");
+      started.release();
       await gate;
       return "holder";
     });
-    await sleep(5); // holder holds the only slot; the next three dispatches queue
+    await started.promise;
 
     const controllers = [new AbortController(), new AbortController(), new AbortController()];
     const waiters = controllers.map((c, i) =>
@@ -98,7 +117,7 @@ describe("AutonomyCallGuard: AbortSignal cancellation of queued waiters", () => 
         { abort: c.signal }
       )
     );
-    await sleep(5); // all three are queued behind the holder
+    for (const c of controllers) assert.equal(getEventListeners(c.signal, "abort").length, 1);
     assert.equal(guard.activeCalls, 1, "only the holder holds a slot while waiters queue");
 
     const middleCheck = assert.rejects(waiters[1], /abort/i);
@@ -144,9 +163,17 @@ describe("AutonomyCallGuard: AbortSignal cancellation of queued waiters", () => 
     const guard = new AutonomyCallGuard(1, 5);
     const sw = swarmFixture();
     const controller = new AbortController();
-    const call = guard.run(sw, async () => { await sleep(20); return "done"; }, { abort: controller.signal });
-    await sleep(5); // the call is admitted and running
-    controller.abort(); // abort bounds admission only; the running call finishes
+    const started = barrier();
+    const gate = barrier();
+    const call = guard.run(sw, async () => {
+      started.release();
+      await gate.promise;
+      return "done";
+    }, { abort: controller.signal });
+    await started.promise;
+    controller.abort();
+    assert.equal(guard.activeCalls, 1);
+    gate.release();
     assert.equal(await call, "done");
     assert.equal(guard.activeCalls, 0, "the running call still releases its slot");
     assert.equal(getEventListeners(controller.signal, "abort").length, 0, "listener removed once the call settles");
@@ -155,10 +182,7 @@ describe("AutonomyCallGuard: AbortSignal cancellation of queued waiters", () => 
   it("cancelled waiters do not consume the max_model_calls budget", { timeout: 10000 }, async () => {
     const guard = new AutonomyCallGuard(1, 3);
     const sw = swarmFixture();
-    let releaseHolder!: () => void;
-    const gate = new Promise<void>((r) => (releaseHolder = r));
-    const holder = guard.run(sw, async () => { await gate; return "holder"; });
-    await sleep(5);
+    const { holder, releaseHolder } = await holdSlot(guard, sw);
 
     const c1 = new AbortController();
     const c2 = new AbortController();
@@ -166,7 +190,6 @@ describe("AutonomyCallGuard: AbortSignal cancellation of queued waiters", () => 
     const w1Check = assert.rejects(w1, /abort/i);
     const w2 = guard.run(sw, async () => "w2", { abort: c2.signal });
     const w2Check = assert.rejects(w2, /abort/i);
-    await sleep(5);
     assert.equal(guard.admittedCalls, 3, "holder + two queued waiters fill maxCalls=3");
 
     c1.abort();
@@ -197,14 +220,15 @@ describe("AutonomyCallGuard: bounded admission timeout", () => {
     const guard = new AutonomyCallGuard(1, 10);
     const sw = swarmFixture();
     let ran = false;
-    const holder = guard.run(sw, async () => { await sleep(40); return "holder"; });
-    await sleep(5); // holder holds the slot
+    const { holder, releaseHolder } = await holdSlot(guard, sw);
 
     const queued = guard.run(sw, async () => { ran = true; return "queued"; }, { timeoutMs: 10 });
     await assert.rejects(() => queued, /timed out/i);
     assert.equal(ran, false, "a timed-out waiter never executes its fn");
     assert.equal(guard.admittedCalls, 1, "timed-out admission is refunded");
 
+    assert.equal(guard.activeCalls, 1);
+    releaseHolder();
     assert.equal(await holder, "holder");
     assert.equal(guard.activeCalls, 0, "timeout must not leak a slot");
     assert.equal(await guard.run(sw, async () => "reuse"), "reuse");
@@ -215,12 +239,13 @@ describe("AutonomyCallGuard: bounded admission timeout", () => {
     const guard = new AutonomyCallGuard(1, 10);
     const sw = swarmFixture();
     const controller = new AbortController();
-    const holder = guard.run(sw, async () => { await sleep(10); return "holder"; });
-    await sleep(2);
+    const { holder, releaseHolder } = await holdSlot(guard, sw);
 
     // A long timeout that must be CANCELLED by the handoff (not left pending),
     // plus an abort listener that must also be removed on admission.
     const queued = guard.run(sw, async () => "queued", { abort: controller.signal, timeoutMs: 5000 });
+    assert.equal(guard.activeCalls, 1);
+    releaseHolder();
     assert.equal(await holder, "holder");
     assert.equal(await queued, "queued");
     assert.equal(guard.activeCalls, 0);
@@ -237,13 +262,14 @@ describe("AutonomyCallGuard: bounded admission timeout", () => {
     const guard = new AutonomyCallGuard(1, 10);
     const sw = swarmFixture();
     const controller = new AbortController();
-    const holder = guard.run(sw, async () => { await sleep(30); return "holder"; });
-    await sleep(2);
+    const { holder, releaseHolder } = await holdSlot(guard, sw);
     const queued = guard.run(sw, async () => "queued", { abort: controller.signal, timeoutMs: 8 });
-    // The timeout (8ms) fires before the holder frees the slot (30ms).
+    // Keep the slot occupied until the admission timeout wins.
     await assert.rejects(() => queued, (e) => isCancelled(e) && /timed out/i.test((e as Error).message));
     controller.abort(); // late abort after the timeout already settled the waiter
     assert.equal(getEventListeners(controller.signal, "abort").length, 0, "timeout removes the abort listener");
+    assert.equal(guard.activeCalls, 1);
+    releaseHolder();
     assert.equal(await holder, "holder");
     assert.equal(guard.activeCalls, 0);
     assert.equal(guard.admittedCalls, 1);

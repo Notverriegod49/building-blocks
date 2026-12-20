@@ -715,10 +715,16 @@ describe("Partial termination: failed or missing gates never appear passed (G2)"
     assert.equal(g1.passed, false, "missing evidence must never auto-pass on termination");
     assert.match(g1.notes ?? "", /No gate evidence/);
 
-    // Explicit evidence supplied at termination is honored.
     const sw = c.getSwarm(swarm_id);
     assert.equal(sw.phase, "TERMINATED");
-    const withEvidence = c.terminateSwarm(swarm_id, "stopped with evidence", {
+    assert.throws(() => c.terminateSwarm(swarm_id, "replace evidence", {
+      gate_results: [{ gate_id: "g1", passed: true }],
+    }), /already final/);
+    assert.equal(sw.final, partial);
+
+    // Explicit evidence supplied at the original termination is honored.
+    const other = await initWithCheckpoint(c, "with-evidence.json", gates);
+    const withEvidence = c.terminateSwarm(other, "stopped with evidence", {
       gate_results: [{ gate_id: "g1", passed: true, notes: "Host sign-off." }],
     });
     assert.equal(withEvidence.gate_results.find((g) => g.gate_id === "g1")?.passed, true);

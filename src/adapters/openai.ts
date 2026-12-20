@@ -10,6 +10,7 @@ import type {
   ValidationResult,
 } from "../types.js";
 import { SwarmAdapterError } from "../types.js";
+import { readOpenAiEvents } from "./openai-events.js";
 import { readApiKey } from "../security.js";
 import {
   contentToPlainText,
@@ -28,8 +29,7 @@ const DEFAULT_OPENAI_CAPS: Capabilities = {
   parallel_tool_calls: true,
   structured_output: "native_schema",
   vision: true,
-  // Flags describe this adapter, not the provider API: only complete() is
-  // implemented (no stream()), so streaming must not be claimed.
+  // Streaming transport is opt-in. complete() returns one validated response.
   streaming: false,
   system_prompt: "native",
   supports_stop_sequences: true,
@@ -132,6 +132,11 @@ export async function runOpenAiChatCompletion(
   }
 
   const headers: Record<string, string> = {};
+  if (caps.streaming) {
+    headers.accept = "text/event-stream";
+    body.stream = true;
+    body.stream_options = { include_usage: true };
+  }
   if (apiKey) headers.authorization = `Bearer ${apiKey}`;
   const secrets = apiKey ? [apiKey] : [];
 
@@ -141,7 +146,8 @@ export async function runOpenAiChatCompletion(
       headers,
       body,
       ctx,
-      secrets
+      secrets,
+      caps.streaming ? (response, maxBytes) => readOpenAiEvents(response, maxBytes, ctx) : undefined
     )) as Record<string, unknown>;
 
     const choices = Array.isArray(raw.choices) ? (raw.choices as Array<Record<string, unknown>>) : [];

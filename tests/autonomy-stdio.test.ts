@@ -90,10 +90,10 @@ async function assertInitializeAndTools(child: ChildProcessWithoutNullStreams): 
     const tools = await session.request("tools/list", {});
     assert.ok(tools.result, `tools/list failed: ${JSON.stringify(tools.error)}`);
     const names = (tools.result.tools as Array<{ name: string }>).map((t) => t.name);
-    for (const expected of ["swarm_run_autonomous", "swarm_run_queued", "swarm_resume"]) {
+    for (const expected of ["swarm_run_autonomous", "swarm_run_queued", "swarm_resume", "swarm_job_status", "swarm_job_cancel"]) {
       assert.ok(names.includes(expected), `stdio server missing tool ${expected}`);
     }
-    assert.equal(names.length, 18);
+    assert.equal(names.length, 20);
 
     // Graceful errors, never crashes: unknown swarm and unavailable coordinator methods.
     const queued = await session.request("tools/call", { name: "swarm_run_queued", arguments: { swarm_id: "sw_missing" } });

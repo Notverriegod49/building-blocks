@@ -27,6 +27,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createDefaultAdapterRegistry } from "../src/adapters/index.js";
@@ -204,10 +207,13 @@ describe("swarm_run_autonomous over MCP: extra.signal admission cancellation", (
   it("cancelling the request rejects queued admissions, never delivers, and never aborts the running call", { timeout: 20000 }, async () => {
     const state = makeState();
     const env = await makeEnv(state);
+    const dir = mkdtempSync(join(tmpdir(), "cancel-usage-"));
+    const previous = process.env.BUILDING_BLOCKS_CHECKPOINT_DIR;
+    process.env.BUILDING_BLOCKS_CHECKPOINT_DIR = dir;
     try {
       const controller = new AbortController();
       const call = env.client.callTool(
-        { name: "swarm_run_autonomous", arguments: runArgs({ max_concurrent_specialists: 1 }) },
+        { name: "swarm_run_autonomous", arguments: { ...runArgs({ max_concurrent_specialists: 1 }), checkpoint_path: "cancel.json" } },
         undefined,
         { signal: controller.signal }
       );
@@ -243,10 +249,17 @@ describe("swarm_run_autonomous over MCP: extra.signal admission cancellation", (
       // Admission-only semantics: the already-admitted provider call was NOT
       // aborted. Release it and prove it completes normally and releases its slot.
       state.resolveGate();
-      await waitFor(() => Object.values(sw.tasks).every((t) => t.status === "awaiting_review"));
+      await waitFor(() => sw.call_logs.length === 3 && sw.final?.usage.total_tokens === env.coordinator.getBudget(sw.swarm_id).total_tokens);
       assert.deepEqual(state.specialistAborts, [false], "the running call's pipeline abort signal must stay unaborted");
       const holder = Object.values(sw.tasks)[0];
-      assert.equal(holder.envelope?.status, "complete");
+      assert.equal(holder.status, "failed");
+      assert.equal(holder.envelope, undefined, "late output cannot reopen a cancelled task");
+      assert.equal(Object.values(sw.final!.models_used).reduce((n, model) => n + model.calls, 0), 3);
+      const saved = JSON.parse(readFileSync(join(dir, "cancel.json"), "utf8"));
+      assert.equal(saved.tasks[holder.task_id].status, "failed");
+      assert.equal(saved.final.usage.total_tokens, sw.final!.usage.total_tokens);
+      assert.equal(saved.budget_snapshot.total_tokens, sw.final!.usage.total_tokens);
+      assert.equal(saved.call_logs.length, 3);
       assert.equal(sw.call_logs.length, 3, "the running call settles and is logged truthfully after cancellation");
       assert.ok(sw.call_logs.some((l) => l.tier === "specialist" && !l.error));
       assert.equal(sw.final!.status, "partial_terminated", "the late completion must not deliver");
@@ -265,6 +278,9 @@ describe("swarm_run_autonomous over MCP: extra.signal admission cancellation", (
     } finally {
       state.resolveGate();
       await closeEnv(env);
+      if (previous === undefined) delete process.env.BUILDING_BLOCKS_CHECKPOINT_DIR;
+      else process.env.BUILDING_BLOCKS_CHECKPOINT_DIR = previous;
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 
@@ -295,7 +311,8 @@ describe("swarm_run_autonomous over MCP: extra.signal admission cancellation", (
 
       // The running holder is untouched by the admission timeouts.
       state.resolveGate();
-      await waitFor(() => Object.values(sw.tasks).every((t) => t.status === "awaiting_review"));
+      await waitFor(() => sw.call_logs.length === 3 && sw.final?.usage.total_tokens === env.coordinator.getBudget(sw.swarm_id).total_tokens);
+      assert.equal(Object.values(sw.tasks)[0].status, "failed");
       assert.deepEqual(state.specialistAborts, [false]);
       assert.equal(sw.call_logs.length, 3);
     } finally {

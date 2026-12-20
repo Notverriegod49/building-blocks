@@ -130,12 +130,13 @@ export async function httpJsonPost(
   headers: Record<string, string>,
   body: unknown,
   ctx: Pick<CallContext, "timeout_ms" | "abort">,
-  secretsToRedact: string[] = []
+  secretsToRedact: string[] = [],
+  readStream?: (response: Response, maxBytes: number) => Promise<unknown>
 ): Promise<unknown> {
   const controller = new AbortController();
   const onParentAbort = () => controller.abort(ctx.abort.reason ?? new Error("Aborted by caller"));
   if (ctx.abort.aborted) {
-    onParentAbort();
+    throw new SwarmAdapterError({ code: "timeout", message: "Request aborted by caller", retryable: false });
   } else {
     ctx.abort.addEventListener("abort", onParentAbort, { once: true });
   }
@@ -168,6 +169,8 @@ export async function httpJsonPost(
       throw err;
     }
 
+    // Await here so the request timeout and abort handler remain active until EOF.
+    if (res.ok && readStream) return await readStream(res, MAX_RESPONSE_BYTES);
     const rawText = await res.text();
     if (Buffer.byteLength(rawText, "utf8") > MAX_RESPONSE_BYTES) {
       const err: HttpError = new Error(`Provider response exceeds max size (${MAX_RESPONSE_BYTES} bytes)`);
@@ -195,6 +198,9 @@ export async function httpJsonPost(
       throw err;
     }
   } catch (e) {
+    if (ctx.abort.aborted) {
+      throw new SwarmAdapterError({ code: "timeout", message: "Request aborted by caller", retryable: false });
+    }
     if (timedOut) {
       const err = new Error(`Timed out after ${timeoutMs}ms`);
       err.name = "TimeoutError";
@@ -226,7 +232,7 @@ export function mapHttpError(err: unknown, secretsToRedact: string[] = []): Norm
     return { code: "timeout", message: msg, retryable: true };
   }
   if (e?.name === "AbortError" || lower.includes("aborted")) {
-    return { code: "timeout", message: "Request aborted or timed out", retryable: true };
+    return { code: "timeout", message: "Request aborted", retryable: false };
   }
   if (status === 429 || lower.includes("rate limit") || lower.includes("quota")) {
     return { code: "rate_limit", message: msg, retryable: true, retry_after_ms: e?.retryAfterMs, provider_status: status };
@@ -239,6 +245,10 @@ export function mapHttpError(err: unknown, secretsToRedact: string[] = []): Norm
   }
   if (lower.includes("context length") || lower.includes("maximum context") || lower.includes("too many tokens") || lower.includes("prompt is too long")) {
     return { code: "context_exceeded", message: msg, retryable: false, provider_status: status };
+  }
+  // A refused TCP connection is not a refusal by the model.
+  if (!status && /econnrefused|connection refused/i.test(msg + " " + (e as NodeJS.ErrnoException)?.code)) {
+    return { code: "server_error", message: msg, retryable: true };
   }
   if (lower.includes("content_filter") || lower.includes("safety") || lower.includes("blocked") || lower.includes("refused")) {
     return { code: "content_filtered", message: msg, retryable: false, provider_status: status };
@@ -254,7 +264,6 @@ export function mapHttpError(err: unknown, secretsToRedact: string[] = []): Norm
   // availability problems, not unclassifiable errors.
   if (
     lower.includes("fetch failed") ||
-    lower.includes("econnrefused") ||
     lower.includes("econnreset") ||
     lower.includes("enotfound") ||
     lower.includes("eai_again") ||

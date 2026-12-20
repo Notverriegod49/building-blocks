@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { indexGateResults } from "./gates.js";
 import type {
   AcceptanceGate,
   AgentInstance,
@@ -16,10 +17,11 @@ import { SwarmAdapterError } from "../types.js";
 import type { BudgetTracker } from "../routing/pipeline.js";
 import { scalePlanStaffing, type StaffingTargets } from "../profiles/staffing.js";
 import { buildModelCatalogText } from "../prompts/assembler.js";
-import { redactSecrets } from "../security.js";
+import { redactSecrets, validateSafeIdentifier } from "../security.js";
 import { isInterruptedTask, type SwarmCoordinator } from "./coordinator.js";
 import {
   AUTONOMY_KV_KEY,
+  AdmissionCancelled,
   AutonomyCallGuard,
   AutonomyLimitError,
   LEAD_REVIEW_SCHEMA,
@@ -53,6 +55,7 @@ import {
 export type AutonomyInitOptions = Omit<Parameters<SwarmCoordinator["initSwarm"]>[0], "request">;
 
 export interface AutonomyOptions {
+  onSwarm?: (swarmId: string) => void;
   /** New run: the mission. Mutually exclusive with swarm_id. */
   request?: string;
   /** Continue an existing run (e.g. after a human-gate pause or checkpoint resume). */
@@ -257,9 +260,16 @@ function handleInterruptedTasks(ctx: RunContext, retryInterrupted: boolean): boo
   return false;
 }
 
+/** Never finalize or release a job while a sibling can still spend or publish work. */
+async function joinBranches(branches: Promise<void>[]): Promise<void> {
+  const results = await Promise.allSettled(branches);
+  const failure = results.find((r) => r.status === "rejected");
+  if (failure) throw failure.reason;
+}
+
 /** Terminate carrying the run's last gate evidence so failed gates never appear passed. */
 function terminateWithEvidence(ctx: RunContext, reason: string): void {
-  ctx.coordinator.terminateSwarm(ctx.sw.swarm_id, reason, { gate_results: ctx.state.last_gate_results });
+  ctx.internals.completeTermination(ctx.sw.swarm_id, reason, { gate_results: ctx.state.last_gate_results });
 }
 
 /**
@@ -294,12 +304,16 @@ export async function runAutonomousSwarm(
 
   if (opts.swarm_id) {
     sw = coordinator.getSwarm(opts.swarm_id);
+    indexGateResults(sw.blackboard.plan?.gates ?? [], opts.human_gate_results, true);
     state = getAutonomyState(sw) ?? freshAutonomyState();
     if (sw.final) {
-      state.status = sw.final.status === "delivered" ? "delivered" : "terminated";
+      if (opts.human_gate_results?.length) throw new Error("Swarm is already final.");
+      state = { ...state, status: sw.final.status === "delivered" ? "delivered" : "terminated" };
       return buildResult(sw, state, new AutonomyCallGuard(sw.limits.max_concurrent_specialists, 0), coordinator.getBudget(sw.swarm_id), internals.budgets.get(sw.swarm_id));
     }
   } else {
+    // Human approval must refer to an already submitted plan.
+    indexGateResults([], opts.human_gate_results, true);
     const init = await coordinator.initSwarm({
       ...(opts.init ?? {}),
       request: opts.request!,
@@ -312,6 +326,19 @@ export async function runAutonomousSwarm(
     state.notes.push(...(init.warnings ?? []));
   }
 
+  if (sw.blackboard.plan) {
+    internals.validatePlan(sw, sw.blackboard.plan, resolved, true);
+  }
+  if (opts.swarm_id) {
+    validateStoredWork(sw, state);
+    const pending = unresolvedRework(sw, state).length > 0;
+    if (pending && opts.human_gate_results?.some((d) => d.passed)) {
+      throw new Error("Cannot approve human gates while rework is outstanding.");
+    }
+    invalidateStaleApprovals(state, pending);
+  }
+  saveAutonomyState(sw, state, internals);
+  opts.onSwarm?.(sw.swarm_id);
   applyHumanGateDecisions(sw, state, internals, opts.human_gate_results);
 
   const guard = new AutonomyCallGuard(
@@ -351,9 +378,9 @@ export async function runAutonomousSwarm(
     if (!sw.blackboard.plan) {
       await planningRound(ctx, suggestedPlan, opts.staffing);
     }
-    await Promise.all(
+    await joinBranches(
       Object.keys(sw.teams).map((teamId) =>
-        runLeadLoop(ctx, teamId).catch((e) => {
+        runLeadLoop(ctx, teamId, !!unassignedRework(state, teamId)).catch((e) => {
           if (e instanceof AutonomyLimitError) throw e;
           if (e instanceof SwarmAdapterError && e.code === "budget_exceeded") throw e;
           const msg = redactSecrets((e as Error).message);
@@ -361,11 +388,14 @@ export async function runAutonomousSwarm(
           internals.addIssue(sw, "error", teamId, `Lead loop failed: ${msg}`);
           state.escalations.push({ team_id: teamId, reason: `Lead loop failed: ${msg}` });
           safeMessage(ctx, `${teamId}_lead`, "orchestrator", `Lead loop failed: ${msg}`, "escalation");
+          throw e;
         })
       )
     );
-    await integrationLoop(ctx);
+    await internals.waitForPump(sw.swarm_id);
+    if (!sw.final && !pauseForRework(ctx)) await integrationLoop(ctx);
   } catch (e) {
+    if (!(e instanceof AdmissionCancelled)) await internals.waitForPump(sw.swarm_id);
     if (e instanceof AutonomyLimitError && e.kind === "call_cap") {
       state.status = "call_cap_reached";
       terminateWithEvidence(ctx, e.message);
@@ -520,6 +550,7 @@ async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffin
       ],
       {
         mission: sw.request,
+        swarm_id: sw.swarm_id,
         classification: sw.classification,
         limits: sw.limits,
         suggested_plan: plan ?? null,
@@ -554,10 +585,11 @@ async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffin
     if (!decision.plan || typeof decision.plan !== "object") {
       throw new Error("Orchestrator chose submit_plan but did not provide a plan object.");
     }
-    finalPlan = { ...(decision.plan as unknown as SwarmPlan), swarm_id: sw.swarm_id };
+    if (decision.plan.swarm_id !== sw.swarm_id) throw new Error("PLAN swarm_id does not match the active swarm.");
+    finalPlan = decision.plan as unknown as SwarmPlan;
   }
 
-  const submitted = coordinator.submitPlan(finalPlan, { strict_staffing: ctx.opts.strict_staffing });
+  const submitted = internals.installPlan(finalPlan, ctx.opts, true);
   state.notes.push(...submitted.warnings);
   coordinator.spawnTeam(sw.swarm_id);
   internals.logDecision(
@@ -583,6 +615,7 @@ function leadContext(ctx: RunContext, teamId: string, mail: MailWindow): Record<
   return {
     team_id: teamId,
     mandate: team.mandate,
+    required_rework: unassignedRework(state, teamId)?.instruction,
     produces: team.produces,
     consumes: team.consumes,
     specialists: team.specialists.map((s) => ({ agent_id: s.agent_id, role_id: s.role_id, title: s.title, status: s.status })),
@@ -595,8 +628,209 @@ function leadContext(ctx: RunContext, teamId: string, mail: MailWindow): Record<
     // here would show the lead a round number one ahead of the persisted state
     // and the emitted autonomy_lead_round events.
     round: state.lead_rounds[teamId] ?? 1,
+    remaining_batch_capacity: leadCapacity(ctx, teamId),
     max_review_rounds: sw.limits.max_review_rounds,
   };
+}
+
+const MAX_BLOCKED_RETRIES = 2;
+
+function escalateStall(ctx: RunContext, task: TaskRecord, reason: string): void {
+  const { sw, state, internals } = ctx;
+  const team_id = task.team_id;
+  const task_id = task.task_id;
+  if (state.escalations.some((e) => e.task_id === task_id && e.reason.startsWith("Stalled:"))) return;
+  sw.teams[team_id].status = "stalled";
+  const detail = `Stalled: ${task_id} — ${reason}`;
+  state.escalations.push({ team_id, task_id, reason: detail });
+  internals.emit(sw, "autonomy_recovery_stalled", { team_id, task_id, reason });
+  safeMessage(ctx, sw.teams[team_id].lead!.agent_id, "orchestrator", detail, "escalation");
+  saveAutonomyState(sw, state, internals);
+}
+
+function canResolve(ctx: RunContext, task: TaskRecord): boolean {
+  return task.status === "blocked" && task.envelope?.status === "blocked" &&
+    (task.spec.depends_on ?? []).every((id) => ctx.sw.tasks[id]?.status === "accepted") &&
+    (ctx.state.recovery_attempts?.[task.task_id] ?? 0) < MAX_BLOCKED_RETRIES &&
+    !ctx.state.escalations.some((e) => e.task_id === task.task_id && e.reason.startsWith("Stalled:"));
+}
+
+// Only a completed, explicitly blocked response is eligible. Failed/uncertain
+// calls still require the separate consented retry_interrupted path.
+async function resolveBlocked(ctx: RunContext, task: TaskRecord, guidance: string): Promise<void> {
+  const { sw, guard, coordinator, state, internals } = ctx;
+  const { team_id, task_id, specialist_role, agent_id } = task;
+  const needs = JSON.stringify(task.envelope?.needs);
+  await guard.run(sw, () => {
+    // Recheck after waiting for admission. Never overwrite a concurrent review.
+    if (!canResolve(ctx, task)) return Promise.resolve(task);
+    const attempts = state.recovery_attempts ??= {};
+    const attempt = attempts[task_id] = (attempts[task_id] ?? 0) + 1;
+    // Bind the lead's answer to this task, not the next job on this agent.
+    task.spec.constraints = [...(task.spec.constraints ?? []), `Lead clarification ${attempt}: ${guidance}`];
+    internals.emit(sw, "autonomy_recovery_started", { team_id, task_id, attempt });
+    saveAutonomyState(sw, state, internals);
+    return coordinator.dispatchTask({ swarm_id: sw.swarm_id, team_id, task_id, specialist_role, agent_id, task: task.spec });
+  });
+  await reviewAndDrain(ctx, team_id);
+  internals.emit(sw, "autonomy_recovery_result", { team_id, task_id, status: task.status });
+  if (task.status === "accepted") {
+    // Acceptance unlocks local plan indices as well as the coordinator's DAG.
+    await dispatchAndReview(ctx, team_id);
+  } else if (task.status === "blocked") {
+    if (needs === JSON.stringify(task.envelope?.needs)) escalateStall(ctx, task, "unchanged specialist needs");
+    else if (!canResolve(ctx, task)) escalateStall(ctx, task, "recovery limit reached");
+  }
+  saveAutonomyState(sw, state, internals);
+}
+
+function leadCapacity({ sw, state }: RunContext, teamId: string): number {
+  const cap = 2 * sw.teams[teamId].specialists.length;
+  return Math.min(cap, 2 * cap - (state.lead_plans[teamId]?.length ?? 0));
+}
+
+// Validate an entire batch before publishing indices or consuming its mail.
+// Follow-up indices start at zero and are rebased only after validation.
+function validateLeadGraph(sw: SwarmRecord, teamId: string, tasks: LeadTask[]): void {
+  const visited = new Set<number>();
+  const visiting = new Set<number>();
+  const visit = (i: number) => {
+    if (!Number.isSafeInteger(i) || i < 0 || i >= tasks.length) throw new Error(`Invalid depends_on_local index ${i} in "${teamId}".`);
+    if (visited.has(i)) return;
+    if (visiting.has(i)) throw new Error(`Local dependency cycle at task ${i} in "${teamId}".`);
+    visiting.add(i);
+    const task = tasks[i];
+    if (!task.objective.trim()) throw new Error(`Empty objective in "${teamId}" task ${i}.`);
+    const matches = sw.teams[teamId].specialists.filter((s) => s.role_id === task.specialist_role);
+    if (task.agent_id !== undefined && !matches.some((s) => s.agent_id === task.agent_id)) {
+      throw new Error(`agent_id "${task.agent_id}" does not match role "${task.specialist_role}" in team "${teamId}".`);
+    }
+    if (!matches.length) throw new Error(`No specialist for role "${task.specialist_role}" in "${teamId}".`);
+    for (const id of task.depends_on ?? []) {
+      if (!Object.hasOwn(sw.tasks, id)) throw new Error(`Unknown depends_on task_id "${id}" in "${teamId}".`);
+    }
+    for (const dep of task.depends_on_local ?? []) visit(dep);
+    visiting.delete(i);
+    visited.add(i);
+  };
+  tasks.forEach((_, i) => visit(i));
+}
+
+function unassignedRework(state: AutonomyState, teamId: string) {
+  return state.rework_requests?.find((r) => r.team_id === teamId && !r.task_ids.length);
+}
+
+// A consumed message only proves receipt. The request remains open until the
+// new mandatory tasks in its response batch are accepted, even after restart.
+function unresolvedRework(sw: SwarmRecord, state: AutonomyState) {
+  return (state.rework_requests ?? []).filter((r) => !r.task_ids.length || r.task_ids.some((id) => {
+    const task = sw.tasks[id];
+    return !task || task.team_id !== r.team_id || task.spec.optional || task.status !== "accepted";
+  }));
+}
+
+function pauseForRework({ sw, state, internals }: RunContext): boolean {
+  const outstanding = unresolvedRework(sw, state);
+  state.pending_rework = outstanding.map((r) => r.team_id);
+  if (!outstanding.length) return false;
+  state.status = "awaiting_human";
+  for (const request of outstanding) {
+    sw.teams[request.team_id].status = "stalled";
+    const note = `Rework for "${request.team_id}" needs new accepted work: ${request.instruction}`;
+    state.notes.push(note);
+    internals.emit(sw, "autonomy_rework_pending", { team_id: request.team_id, round: request.round, task_ids: request.task_ids });
+  }
+  saveAutonomyState(sw, state, internals);
+  return true;
+}
+
+function recordLeadBatch(ctx: RunContext, teamId: string, decision: LeadTasksDecision): void {
+  if (decision.action !== "dispatch_tasks") return;
+  const { sw, state } = ctx;
+  const tasks = decision.tasks ?? [];
+  const limit = leadCapacity(ctx, teamId);
+  if (!tasks.length || tasks.length > limit) {
+    throw new Error(`Lead "${teamId}" proposed ${tasks.length} tasks, remaining batch capacity is ${limit}.`);
+  }
+  validateLeadGraph(sw, teamId, tasks);
+  const request = unassignedRework(state, teamId);
+  if (request && tasks.every((task) => task.optional)) throw new Error("Rework requires a mandatory task.");
+  const plan = state.lead_plans[teamId] ??= [];
+  const base = plan.length;
+  state.lead_dispatched[teamId] ??= [];
+  const ids = state.lead_task_ids[teamId] ??= [];
+  for (const task of tasks) {
+    const id = `task_${crypto.randomUUID()}`;
+    if (request && !task.optional) {
+      request.task_ids.push(id);
+      task.inputs = { ...task.inputs, required_rework: request.instruction };
+    }
+    plan.push({ ...task, depends_on_local: task.depends_on_local?.map((i) => base + i) });
+    // Reserve all identities together, including tasks waiting on dependencies.
+    ids.push(id);
+  }
+}
+
+function matchesEntry(task: TaskRecord, entry: LeadTask, teamId: string): boolean {
+  return task.team_id === teamId && task.specialist_role === entry.specialist_role &&
+    task.spec.objective === entry.objective && (entry.agent_id === undefined || entry.agent_id === task.agent_id);
+}
+
+function validateStoredWork(sw: SwarmRecord, state: AutonomyState): void {
+  const requests = state.rework_requests ?? [];
+  if (new Set(requests.map((r) => r.round)).size !== state.rework_rounds ||
+      state.pending_rework?.some((teamId) => !requests.some((r) => r.team_id === teamId))) {
+    throw new Error("Cannot verify rework from this checkpoint. Start a new swarm.");
+  }
+  const claimed = new Set<string>();
+  for (const r of requests) {
+    const ids = state.lead_task_ids[r.team_id] ?? [];
+    if (!Number.isSafeInteger(r.round) || r.round < 1 || r.round > state.rework_rounds ||
+        !Object.hasOwn(sw.teams, r.team_id) || !r.instruction.trim() ||
+        !Number.isSafeInteger(r.first_index) || r.first_index < 0 || r.first_index > ids.length) {
+      throw new Error("Invalid stored rework request.");
+    }
+    for (const id of r.task_ids) {
+      const index = ids.indexOf(id);
+      const entry = state.lead_plans[r.team_id]?.[index];
+      if (index < r.first_index || claimed.has(id) || !entry || entry.optional ||
+          entry.inputs?.required_rework !== r.instruction ||
+          (sw.tasks[id] && sw.tasks[id].spec.inputs?.required_rework !== r.instruction)) throw new Error("Invalid rework task mapping.");
+      claimed.add(id);
+    }
+  }
+  const used = new Set<string>();
+  for (const [teamId, plan] of Object.entries(state.lead_plans)) {
+    if (!Object.hasOwn(sw.teams, teamId) || plan.length > sw.teams[teamId].specialists.length * 4) {
+      throw new Error(`Invalid stored lead plan for "${teamId}".`);
+    }
+    validateLeadGraph(sw, teamId, plan);
+    const ids = state.lead_task_ids[teamId] ?? [];
+    if (ids.length > plan.length) throw new Error(`Excess task mappings in "${teamId}".`);
+    ids.forEach((id, i) => {
+      if (id == null) return; // Legacy checkpoints can predate ID allocation.
+      if (validateSafeIdentifier(id, "task_id") || used.has(id) || Object.hasOwn(Object.prototype, id)) {
+        throw new Error(`Duplicate or invalid task_id "${id}" in lead plan.`);
+      }
+      used.add(id);
+      if (sw.tasks[id] && !matchesEntry(sw.tasks[id], plan[i], teamId)) {
+        throw new Error(`Task "${id}" does not match lead plan entry ${i} for "${teamId}".`);
+      }
+    });
+  }
+}
+
+function missingRequiredWork(sw: SwarmRecord, state: AutonomyState, teamId: string): number[] {
+  const missing: number[] = [];
+  const used = new Set<string>();
+  (state.lead_plans[teamId] ?? []).forEach((entry, i) => {
+    if (entry.optional) return;
+    const id = state.lead_task_ids[teamId]?.[i];
+    const task = id && sw.tasks[id];
+    if (!id || used.has(id) || !task || task.status !== "accepted" || !matchesEntry(task, entry, teamId)) missing.push(i);
+    if (id) used.add(id);
+  });
+  return missing;
 }
 
 async function runLeadLoop(ctx: RunContext, teamId: string, forceFollowUp = false): Promise<void> {
@@ -604,9 +838,14 @@ async function runLeadLoop(ctx: RunContext, teamId: string, forceFollowUp = fals
   const team = sw.teams[teamId];
   const lead = team?.lead;
   if (!team || !lead) return;
-  if (team.status === "completed" && !forceFollowUp) return;
+  if (team.status === "completed" && !forceFollowUp && !missingRequiredWork(sw, state, teamId).length) return;
+  if (forceFollowUp && (state.lead_rounds[teamId] ?? 1) > ctx.opts.max_lead_rounds) {
+    throw new Error(`No follow-up rounds remain for rework in "${teamId}".`);
+  }
 
   if (!state.lead_plans[teamId] || state.lead_plans[teamId].length === 0) {
+    // An empty plan handles the request in decomposition itself.
+    forceFollowUp = false;
     // The initial decomposition is lead round 1. Record it before the call so
     // the context, events and checkpoint agree on the current round; ??= keeps
     // a resumed re-decompose (crash before the plan was persisted) on round 1
@@ -619,6 +858,7 @@ async function runLeadLoop(ctx: RunContext, teamId: string, forceFollowUp = fals
       decisionUserText(
         "DECOMPOSE",
         [
+          "When required_rework is present, dispatch new mandatory tasks to fulfill it.",
           "Decompose your team mandate into narrow one-pass specialist tasks (one per specialist where possible).",
           "Use depends_on_local (indices into your tasks array) to order dependent work; the runtime injects accepted upstream artifacts automatically.",
           "action: dispatch_tasks | request_input (ask orchestrator) | escalate (contract conflict/missing input) | complete (nothing to do).",
@@ -627,11 +867,13 @@ async function runLeadLoop(ctx: RunContext, teamId: string, forceFollowUp = fals
       ),
       LEAD_TASKS_SCHEMA
     );
+    recordLeadBatch(ctx, teamId, decision);
     markMailConsumed(sw, lead.agent_id, state.mailbox_cursors, mail);
     saveAutonomyState(sw, state, internals);
     applyDecisionMessages(ctx, lead.agent_id, decision.messages);
     internals.emit(sw, "autonomy_lead_decomposed", { team_id: teamId, action: decision.action, tasks: decision.tasks?.length ?? 0 });
 
+    if (decision.action === "resolve_blocked") throw new Error("Recovery requires a recorded blocked task in a follow-up round");
     if (decision.action === "escalate" || decision.action === "request_input") {
       const reason = `${decision.action}: ${decision.rationale}`;
       state.escalations.push({ team_id: teamId, reason });
@@ -640,7 +882,7 @@ async function runLeadLoop(ctx: RunContext, teamId: string, forceFollowUp = fals
       saveAutonomyState(sw, state, internals);
       return;
     }
-    if (decision.action === "complete" || !decision.tasks || decision.tasks.length === 0) {
+    if (decision.action === "complete") {
       // "Nothing new to decompose" must still settle recorded team work (e.g.
       // re-queued interrupted tasks or host-queued tasks), not strand it.
       await dispatchAndReview(ctx, teamId);
@@ -648,10 +890,6 @@ async function runLeadLoop(ctx: RunContext, teamId: string, forceFollowUp = fals
       await leadHandoff(ctx, teamId);
       return;
     }
-    const maxTasks = Math.max(1, team.specialists.length * 2);
-    state.lead_plans[teamId] = decision.tasks.slice(0, maxTasks);
-    state.lead_dispatched[teamId] = [];
-    state.lead_task_ids[teamId] = state.lead_plans[teamId].map(() => null);
   }
 
   await dispatchAndReview(ctx, teamId);
@@ -664,7 +902,7 @@ async function runLeadLoop(ctx: RunContext, teamId: string, forceFollowUp = fals
   while (round <= ctx.opts.max_lead_rounds) {
     const mail = collectMailWindow(sw, lead.agent_id, state.mailbox_cursors);
     const blocked = team.tasks.map((id) => sw.tasks[id]).filter((t) => t.status === "blocked" || t.status === "pending_deps");
-    if (!forceFollowUp && mail.messages.length === 0 && blocked.length === 0) break;
+    if (!forceFollowUp && mail.messages.length === 0 && !blocked.some((t) => canResolve(ctx, t))) break;
     forceFollowUp = false;
     round += 1;
     state.lead_rounds[teamId] = round;
@@ -675,16 +913,19 @@ async function runLeadLoop(ctx: RunContext, teamId: string, forceFollowUp = fals
       decisionUserText(
         "DECOMPOSE",
         [
+          "When required_rework is present, dispatch new mandatory tasks to fulfill it.",
           "Follow-up round: consume mailbox messages, unblock blocked tasks, or dispatch remaining work.",
-          "Respond with dispatch_tasks (new tasks only), escalate, request_input, or complete.",
+          "To answer a recoverable specialist need using existing inputs, choose resolve_blocked and set resolution: {task_id, guidance}. Never invent missing facts or duplicate blocked work.",
+          "Otherwise respond with dispatch_tasks (new tasks only), escalate, request_input, or complete.",
         ],
         {
           ...leadContext(ctx, teamId, mail),
-          blocked_tasks: blocked.map((t) => ({ task_id: t.task_id, objective: t.spec.objective.slice(0, 160), needs: t.envelope?.needs ?? [] })),
+          blocked_tasks: blocked.map((t) => ({ task_id: t.task_id, recoverable: canResolve(ctx, t), objective: t.spec.objective.slice(0, 160), needs: t.envelope?.needs ?? [] })),
         }
       ),
       LEAD_TASKS_SCHEMA
     );
+    recordLeadBatch(ctx, teamId, decision);
     markMailConsumed(sw, lead.agent_id, state.mailbox_cursors, mail);
     saveAutonomyState(sw, state, internals);
     applyDecisionMessages(ctx, lead.agent_id, decision.messages);
@@ -696,16 +937,17 @@ async function runLeadLoop(ctx: RunContext, teamId: string, forceFollowUp = fals
       safeMessage(ctx, lead.agent_id, "orchestrator", reason, decision.action);
       break;
     }
-    if (decision.action === "dispatch_tasks" && decision.tasks && decision.tasks.length > 0) {
-      const base = state.lead_plans[teamId].length;
-      const maxTasks = Math.max(1, team.specialists.length * 2);
-      const added = decision.tasks.slice(0, Math.max(0, maxTasks * 2 - base));
-      // Local dep indices in follow-up tasks refer to the appended batch; rebase them.
-      for (const t of added) {
-        if (t.depends_on_local) t.depends_on_local = t.depends_on_local.map((i) => i + base);
+    if (decision.action === "resolve_blocked") {
+      const task = blocked.find((t) => t.task_id === decision.resolution?.task_id);
+      const guidance = decision.resolution?.guidance.trim();
+      if (!task || !guidance || !canResolve(ctx, task)) {
+        internals.emit(sw, "autonomy_recovery_refused", { team_id: teamId, round });
+        break;
       }
-      state.lead_plans[teamId].push(...added);
-      state.lead_task_ids[teamId].push(...added.map(() => null));
+      await resolveBlocked(ctx, task, guidance);
+      continue;
+    }
+    if (decision.action === "dispatch_tasks") {
       await dispatchAndReview(ctx, teamId);
       continue;
     }
@@ -722,6 +964,9 @@ async function leadHandoff(ctx: RunContext, teamId: string): Promise<void> {
   const { sw } = ctx;
   const team = sw.teams[teamId];
   const tasks = team.tasks.map((id) => sw.tasks[id]);
+  for (const task of tasks) {
+    if (task.status === "blocked") escalateStall(ctx, task, "follow-up ended with unresolved work");
+  }
   const accepted = tasks.filter((t) => t.status === "accepted").length;
   const problems = tasks.filter((t) => !["accepted", "frozen_budget"].includes(t.status));
   const body =
@@ -729,7 +974,8 @@ async function leadHandoff(ctx: RunContext, teamId: string): Promise<void> {
     (problems.length > 0 ? ` Unfinished: ${problems.map((t) => `${t.task_id}(${t.status})`).join(", ")}.` : "") +
     ` Mandate: ${team.mandate.slice(0, 200)}`;
   safeMessage(ctx, `${teamId}_lead`, "orchestrator", body, "handoff");
-  if (problems.length === 0 && accepted > 0) team.status = "completed";
+  if (unresolvedRework(sw, ctx.state).some((r) => r.team_id === teamId)) team.status = "stalled";
+  else if (problems.length === 0 && accepted > 0) team.status = "completed";
 }
 
 async function dispatchAndReview(ctx: RunContext, teamId: string): Promise<void> {
@@ -764,6 +1010,9 @@ async function dispatchAndReview(ctx: RunContext, teamId: string): Promise<void>
       progress = true;
     }
     await reviewAndDrain(ctx, teamId);
+    // Recovered upstream tasks can be accepted even on an initially empty wave.
+    if (!progress) progress = tasks.some((task, i) => !sw.tasks[taskIds[i] ?? ""] &&
+      (task.depends_on_local ?? []).every((d) => sw.tasks[taskIds[d] ?? ""]?.status === "accepted"));
   }
   saveAutonomyState(sw, state, ctx.internals);
 }
@@ -782,17 +1031,16 @@ async function dispatchWave(
   const assignments: Array<{ task: LeadTask; index: number; agent: AgentInstance }> = [];
   for (const { task, index } of ready) {
     let agent: AgentInstance | undefined;
-    if (task.agent_id) agent = team.specialists.find((s) => s.agent_id === task.agent_id);
-    if (!agent) {
+    if (task.agent_id !== undefined) {
+      agent = team.specialists.find((s) => s.agent_id === task.agent_id);
+      if (!agent || agent.role_id !== task.specialist_role) {
+        throw new Error(`agent_id "${task.agent_id}" does not match role "${task.specialist_role}" in team "${teamId}".`);
+      }
+    } else {
       const roleMatches = team.specialists.filter((s) => s.role_id === task.specialist_role);
       agent = roleMatches.find((s) => s.status === "idle" && !usedAgents.has(s.agent_id)) ?? roleMatches.find((s) => !usedAgents.has(s.agent_id)) ?? roleMatches[0];
     }
-    if (!agent) {
-      ctx.internals.addIssue(sw, "warning", teamId, `No specialist for role "${task.specialist_role}"`, task.objective.slice(0, 200));
-      dispatched.add(index);
-      state.lead_dispatched[teamId] = Array.from(dispatched);
-      continue;
-    }
+    if (!agent) throw new Error(`No specialist for role "${task.specialist_role}" in "${teamId}".`);
     usedAgents.add(agent.agent_id);
     assignments.push({ task, index, agent });
   }
@@ -805,8 +1053,10 @@ async function dispatchWave(
     byAgent.set(a.agent.agent_id, list);
   }
 
-  await Promise.all(
-    Array.from(byAgent.entries()).map(async ([agentId, list]) => {
+  // Admission cancellation must unwind even if an admitted provider never replies.
+  // Other failures (including a call cap) wait for all already admitted work.
+  let cancelled = false;
+  const branches = Array.from(byAgent.entries()).map(async ([agentId, list]) => {
       for (const { task, index } of list) {
         const localDepIds = (task.depends_on_local ?? [])
           .map((d) => taskIds[d])
@@ -854,6 +1104,7 @@ async function dispatchWave(
             task_id: preallocatedId,
           })
         );
+        if (cancelled || sw.final) return;
         taskIds[index] = record.task_id;
         dispatched.add(index);
         state.lead_dispatched[teamId] = Array.from(dispatched);
@@ -866,8 +1117,14 @@ async function dispatchWave(
           depends_on: dependsOn,
         });
       }
-    })
-  );
+    });
+  try {
+    await Promise.all(branches);
+  } catch (error) {
+    if (error instanceof AdmissionCancelled) cancelled = true;
+    else await Promise.allSettled(branches);
+    throw error;
+  }
 }
 
 async function reviewAndDrain(ctx: RunContext, teamId: string): Promise<void> {
@@ -898,7 +1155,7 @@ async function reviewAndDrain(ctx: RunContext, teamId: string): Promise<void> {
       list.push(task);
       byAgent.set(task.agent_id, list);
     }
-    await Promise.all(
+    await joinBranches(
       Array.from(byAgent.values()).map(async (agentTasks) => {
         for (const task of agentTasks) {
           let rounds = 0;
@@ -960,13 +1217,16 @@ async function reviewAndDrain(ctx: RunContext, teamId: string): Promise<void> {
 // Orchestrator: integration, gates, escalation
 // ---------------------------------------------------------------------------
 
-function deliveryPreconditions(sw: SwarmRecord): { ok: boolean; problems: string[] } {
+function deliveryPreconditions(sw: SwarmRecord, state: AutonomyState): { ok: boolean; problems: string[] } {
   const problems: string[] = [];
+  for (const request of unresolvedRework(sw, state)) problems.push(`Outstanding rework for "${request.team_id}".`);
   const specialistCalls = sw.call_logs.filter((l) => l.tier === "specialist" && !l.error).length;
   if (specialistCalls === 0) problems.push("No specialist work was executed; an empty swarm cannot be delivered.");
   for (const team of Object.values(sw.teams)) {
     const tasks = team.tasks.map((id) => sw.tasks[id]).filter(Boolean);
     const accepted = tasks.filter((t) => t.status === "accepted");
+    const missing = missingRequiredWork(sw, state, team.team_id);
+    if (missing.length) problems.push(`Team "${team.team_id}" has unaccepted lead plan indices: ${missing.join(", ")}.`);
     if (team.optional) continue;
     if (accepted.length === 0) {
       problems.push(`Required team "${team.team_id}" has no accepted deliverables.`);
@@ -985,7 +1245,7 @@ function deliveryPreconditions(sw: SwarmRecord): { ok: boolean; problems: string
 function evaluateGates(
   sw: SwarmRecord,
   state: AutonomyState,
-  proposed: OrchestratorIntegrationDecision["gate_results"],
+  proposed: ReturnType<typeof indexGateResults>,
   strict: boolean
 ): { ok: boolean; pending: AcceptanceGate[]; results: FinalDeliverable["gate_results"] } {
   const gates = sw.blackboard.plan?.gates ?? [];
@@ -1009,7 +1269,7 @@ function evaluateGates(
       if (!human.passed) allPassed = false;
       continue;
     }
-    const r = proposed?.find((x) => x.gate_id === gate.gate_id);
+    const r = proposed.get(gate.gate_id);
     let passed = r?.passed === true;
     if (strict && blockingIssues.length > 0) passed = false;
     results.push({
@@ -1025,7 +1285,7 @@ function evaluateGates(
 function integrationContext(ctx: RunContext, mail: MailWindow): Record<string, unknown> {
   const { sw, state } = ctx;
   const budget = ctx.coordinator.getBudget(sw.swarm_id);
-  const pre = deliveryPreconditions(sw);
+  const pre = deliveryPreconditions(sw, state);
   return {
     mission: sw.request,
     teams: Object.values(sw.teams).map((t) => {
@@ -1079,6 +1339,25 @@ async function integrationLoop(ctx: RunContext): Promise<void> {
       ),
       ORCHESTRATOR_INTEGRATION_SCHEMA
     );
+    const evidence = indexGateResults(sw.blackboard.plan!.gates, decision.gate_results);
+    // Persist the obligation in the same checkpoint as the integration receipt.
+    if (decision.action === "rework") {
+      const targets = decision.rework ?? [];
+      const ids = new Set(targets.map((r) => r.team_id));
+      if (!targets.length || ids.size !== targets.length || targets.some((r) =>
+          !Object.hasOwn(sw.teams, r.team_id) || !sw.teams[r.team_id].lead || !r.instruction.trim())) {
+        throw new Error("Rework requires distinct, spawned teams and nonempty instructions.");
+      }
+      state.pending_rework = [...ids];
+      state.rework_rounds += 1;
+      invalidateStaleApprovals(state, true);
+      for (const target of targets) {
+        sw.teams[target.team_id].status = "active";
+        (state.rework_requests ??= []).push({
+          ...target, round: state.rework_rounds, first_index: state.lead_plans[target.team_id]?.length ?? 0, task_ids: [],
+        });
+      }
+    }
     markMailConsumed(sw, orchestrator.agent_id, state.mailbox_cursors, mail);
     saveAutonomyState(sw, state, internals);
     applyDecisionMessages(ctx, orchestrator.agent_id, decision.messages);
@@ -1104,36 +1383,35 @@ async function integrationLoop(ctx: RunContext): Promise<void> {
     }
 
     if (decision.action === "rework") {
-      if (state.rework_rounds >= ctx.opts.max_rework_rounds) {
+      if (state.rework_rounds > ctx.opts.max_rework_rounds) {
         state.status = "terminated";
         terminateWithEvidence(ctx, `Rework rounds exhausted (${ctx.opts.max_rework_rounds}): ${decision.rationale}`);
         return;
       }
-      const targets = (decision.rework ?? []).filter((r) => sw.teams[r.team_id]);
-      if (targets.length === 0) {
-        state.notes.push(`Rework round ${state.integration_rounds} named no valid teams; continuing.`);
-        continue;
-      }
-      state.rework_rounds += 1;
+      const targets = decision.rework!;
       for (const r of targets) {
         safeMessage(ctx, orchestrator.agent_id, `${r.team_id}_lead`, r.instruction, "rework");
       }
       saveAutonomyState(sw, state, internals);
-      await Promise.all(
+      await joinBranches(
         targets.map((r) =>
           runLeadLoop(ctx, r.team_id, true).catch((e) => {
             if (e instanceof AutonomyLimitError) throw e;
             if (e instanceof SwarmAdapterError && e.code === "budget_exceeded") throw e;
             internals.addIssue(sw, "error", r.team_id, `Rework lead loop failed`, redactSecrets((e as Error).message));
+            throw e;
           })
         )
       );
+      await internals.waitForPump(sw.swarm_id);
+      if (pauseForRework(ctx)) return;
+      saveAutonomyState(sw, state, internals);
       continue;
     }
 
     // deliver
-    const pre = deliveryPreconditions(sw);
-    const gateEval = evaluateGates(sw, state, decision.gate_results, ctx.opts.strict_gates);
+    const pre = deliveryPreconditions(sw, state);
+    const gateEval = evaluateGates(sw, state, evidence, ctx.opts.strict_gates);
     state.last_gate_results = gateEval.results;
     if (gateEval.pending.length > 0) {
       state.status = "awaiting_human";
@@ -1157,7 +1435,7 @@ async function integrationLoop(ctx: RunContext): Promise<void> {
         handoffNotes[msg.from.slice(0, -5)] = msg.body;
       }
     }
-    coordinator.mergeSwarm({
+    internals.completeMerge({
       swarm_id: sw.swarm_id,
       summary: decision.summary,
       gate_results: gateEval.results,
@@ -1176,6 +1454,16 @@ async function integrationLoop(ctx: RunContext): Promise<void> {
 // Human gates + result assembly
 // ---------------------------------------------------------------------------
 
+// A legacy approval without a round can only cover the original deliverables.
+function invalidateStaleApprovals(state: AutonomyState, pending: boolean): void {
+  for (const [id, decision] of Object.entries(state.human_gates)) {
+    if (decision.passed && (pending || (decision.rework_round ?? 0) !== state.rework_rounds)) {
+      delete state.human_gates[id];
+      state.last_gate_results = state.last_gate_results?.filter((g) => g.gate_id !== id || !g.passed);
+    }
+  }
+}
+
 function applyHumanGateDecisions(
   sw: SwarmRecord,
   state: AutonomyState,
@@ -1183,7 +1471,7 @@ function applyHumanGateDecisions(
   decisions?: AutonomyOptions["human_gate_results"]
 ): void {
   for (const d of decisions ?? []) {
-    state.human_gates[d.gate_id] = { passed: d.passed, notes: d.notes };
+    state.human_gates[d.gate_id] = { passed: d.passed, notes: d.notes, rework_round: state.rework_rounds };
     internals.logDecision(sw, "user", "gate", `Human decision for ${d.gate_id}: ${d.passed ? "PASS" : "FAIL"}`, d.notes ?? "Recorded via swarm_run_autonomous.");
     internals.emit(sw, "human_gate_decided", { gate_id: d.gate_id, passed: d.passed });
   }

@@ -874,6 +874,8 @@ export class CallPipeline {
       outerLocks,
       async () => {
         const excluded = new Set<string>();
+        // One logical integration decision spans repair, retries and fallback.
+        const decision = { reworkRequired: false };
         let firstAlias: string | null = null;
         let firstCostTier: number | null = null;
         let lastError: NormalizedError | null = null;
@@ -966,6 +968,9 @@ export class CallPipeline {
               timeout_ms: limits.timeout_seconds_per_task * 1000,
               abort: abortSignal,
               trace_id: traceId,
+              onStreamProgress: (chunks, bytes) => callbacks?.onEvent?.("model_stream_progress", {
+                trace_id: traceId, agent_id: agent.agent_id, task_id: opts.task_id, attempt, chunks, bytes,
+              }),
             };
 
             callbacks?.onEvent?.("model_call_started", {
@@ -989,7 +994,7 @@ export class CallPipeline {
                   { key: `model:${opts.swarm_id}:${alias}`, max: entry.limits?.max_concurrent },
                 ],
                 async () =>
-                  this.runWithStrategiesAndTools(adaptedReq, entry, caps, adapter.complete.bind(adapter), ctx, limits, accounting),
+                  this.runWithStrategiesAndTools(adaptedReq, entry, caps, adapter.complete.bind(adapter), ctx, limits, accounting, decision),
                 { abort: abortSignal }
               );
 
@@ -1092,7 +1097,7 @@ export class CallPipeline {
                 attempt,
               });
 
-              if (abortSignal.aborted) throw abortedError();
+              if (abortSignal.aborted || (norm.code === "timeout" && !norm.retryable)) throw abortedError();
 
               // Never retry blindly on content_filtered or invalid_request;
               // budget exhaustion is swarm-wide, so fallback cannot help.
@@ -1132,7 +1137,8 @@ export class CallPipeline {
     completeFn: (req: NormalizedRequest, entry: ModelEntry, ctx: CallContext) => Promise<NormalizedResponse>,
     ctx: CallContext,
     limits: SwarmLimits,
-    acct: AttemptAccounting
+    acct: AttemptAccounting,
+    decision: { reworkRequired: boolean }
   ): Promise<AttemptOutcome> {
     const callbacks = acct.callbacks;
     const totals = { input_tokens: 0, output_tokens: 0, cost: 0, calls: 0, estimated: false };
@@ -1318,6 +1324,19 @@ export class CallPipeline {
         }
       }
       if (schema) {
+        // A parsed integration request for rework may lack valid targets.
+        // Correct those fields without letting repair authorize delivery.
+        const action = (candidate as { action?: unknown } | null)?.action;
+        if (ctx.tier === "orchestrator" && action === "rework") {
+          const condition = schema.if as { properties?: { action?: { const?: unknown } } } | undefined;
+          const required = (schema.then as { required?: unknown } | undefined)?.required;
+          if (condition?.properties?.action?.const === "rework" && Array.isArray(required) && required.includes("rework")) {
+            decision.reworkRequired = true;
+          }
+        }
+        if (decision.reworkRequired && action !== "rework") {
+          return { ok: false, err: 'Integration repair must preserve action "rework".' };
+        }
         const check = this.validateSchema(schema, candidate);
         if (!check.ok) return { ok: false, err: `Schema validation error: ${check.errors}` };
       }
@@ -1349,6 +1368,7 @@ export class CallPipeline {
 
     // Re-prompt once on the same model with the exact parse/validation error
     const repairReq = structuredClone(req);
+    const actionNote = decision.reworkRequired ? ' Preserve action "rework" and correct the rework targets.' : "";
     const truncationNote =
       response.stop_reason === "max_tokens"
         ? " Your previous output was truncated at the token limit; respond concisely so the JSON fits."
@@ -1360,7 +1380,7 @@ export class CallPipeline {
         content: [
           {
             type: "text",
-            text: `Your previous output failed validation:\n${firstCheck.err}\nReturn ONLY corrected valid JSON matching the required schema. No markdown fences or prose.${truncationNote}`,
+            text: `Your previous output failed validation:\n${firstCheck.err}\nReturn ONLY corrected valid JSON matching the required schema. No markdown fences or prose.${actionNote}${truncationNote}`,
           },
         ],
       }

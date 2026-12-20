@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { planJsonSchema } from "./plan-schema.js";
 import type {
   AcceptanceGate,
   AgentInstance,
@@ -6,6 +7,7 @@ import type {
   JSONSchema,
   SwarmMessage,
   SwarmRecord,
+  SwarmPlan,
   TaskRecord,
   Tier,
 } from "../types.js";
@@ -22,6 +24,12 @@ import type { SwarmCoordinator } from "./coordinator.js";
  * plus the optional runQueued/resumeSwarm additions, without modifying it.
  */
 export interface CoordinatorInternals {
+  waitForPump(swarmId: string): Promise<void>;
+  installPlan(plan: SwarmPlan, opts: { strict_staffing: boolean }, autonomous: true): ReturnType<SwarmCoordinator["submitPlan"]>;
+  validatePlan(sw: SwarmRecord, plan: SwarmPlan, opts: { strict_staffing: boolean }, autonomous: true): unknown;
+  autonomousOwners: Set<string>;
+  completeMerge: SwarmCoordinator["mergeSwarm"];
+  completeTermination: SwarmCoordinator["terminateSwarm"];
   budgets: Map<string, BudgetTracker>;
   emit(sw: SwarmRecord, type: string, payload: Record<string, unknown>): void;
   checkpoint(sw: SwarmRecord): void;
@@ -73,8 +81,10 @@ export interface AutonomyGuardOptions {
 }
 
 /** Cancellation/timeout of admission mirrors the pipeline's abort convention. */
+export class AdmissionCancelled extends SwarmAdapterError {}
+
 function guardCancelledError(message: string): SwarmAdapterError {
-  return new SwarmAdapterError({ code: "timeout", message, retryable: false });
+  return new AdmissionCancelled({ code: "timeout", message, retryable: false });
 }
 
 interface GuardWaiter {
@@ -589,25 +599,36 @@ export const ORCHESTRATOR_PLAN_SCHEMA: JSONSchema = {
   type: "object",
   properties: {
     action: { type: "string", enum: ["approve_suggested", "submit_plan", "abort"] },
-    plan: { type: "object" },
+    plan: planJsonSchema,
     rationale: { type: "string" },
     messages: { type: "array", items: MESSAGE_SCHEMA },
   },
   required: ["action", "rationale"],
+  if: { properties: { action: { const: "submit_plan" } } },
+  then: { required: ["plan"] },
 };
 
 export const LEAD_TASKS_SCHEMA: JSONSchema = {
   type: "object",
   properties: {
-    action: { type: "string", enum: ["dispatch_tasks", "request_input", "escalate", "complete"] },
+    action: { type: "string", enum: ["dispatch_tasks", "request_input", "escalate", "complete", "resolve_blocked"] },
+    resolution: {
+      type: "object",
+      properties: {
+        task_id: { type: "string", minLength: 1 },
+        guidance: { type: "string", minLength: 1, maxLength: 2000 },
+      },
+      required: ["task_id", "guidance"],
+    },
     tasks: {
       type: "array",
       items: {
         type: "object",
+        additionalProperties: false,
         properties: {
-          specialist_role: { type: "string" },
+          specialist_role: { type: "string", minLength: 1 },
           agent_id: { type: "string" },
-          objective: { type: "string" },
+          objective: { type: "string", minLength: 1 },
           output_spec: { type: "string" },
           acceptance: { type: "array", items: { type: "string" } },
           inputs: { type: "object" },
@@ -623,6 +644,9 @@ export const LEAD_TASKS_SCHEMA: JSONSchema = {
     rationale: { type: "string" },
   },
   required: ["action", "rationale"],
+  if: { properties: { action: { const: "dispatch_tasks" } } },
+  then: { required: ["tasks"], properties: { tasks: { type: "array", minItems: 1 } } },
+  else: { properties: { tasks: { type: "array", maxItems: 0 } } },
 };
 
 export const LEAD_REVIEW_SCHEMA: JSONSchema = {
@@ -667,6 +691,9 @@ export const ORCHESTRATOR_INTEGRATION_SCHEMA: JSONSchema = {
     messages: { type: "array", items: MESSAGE_SCHEMA },
   },
   required: ["action", "rationale"],
+  if: { properties: { action: { const: "rework" } } },
+  then: { required: ["rework"], properties: { rework: { type: "array", minItems: 1 } } },
+  else: { properties: { rework: { type: "array", maxItems: 0 } } },
 };
 
 export interface OrchestratorPlanDecision {
@@ -690,7 +717,8 @@ export interface LeadTask {
 }
 
 export interface LeadTasksDecision {
-  action: "dispatch_tasks" | "request_input" | "escalate" | "complete";
+  action: "dispatch_tasks" | "request_input" | "escalate" | "complete" | "resolve_blocked";
+  resolution?: { task_id: string; guidance: string };
   tasks?: LeadTask[];
   messages?: Array<{ to: string; body: string; subject?: string }>;
   rationale: string;
@@ -733,11 +761,22 @@ export interface AutonomyState {
   integration_rounds: number;
   rework_rounds: number;
   lead_rounds: Record<string, number>;
+  /** Absent from older v1 checkpoints. Counts survive rework and resume. */
+  recovery_attempts?: Record<string, number>;
+  pending_rework?: string[];
+  /** Each request owns fresh task IDs allocated by the responding lead batch. */
+  rework_requests?: Array<{
+    team_id: string;
+    instruction: string;
+    round: number;
+    first_index: number;
+    task_ids: string[];
+  }>;
   lead_plans: Record<string, LeadTask[]>;
   lead_dispatched: Record<string, number[]>;
   lead_task_ids: Record<string, Array<string | null>>;
   mailbox_cursors: Record<string, number>;
-  human_gates: Record<string, { passed: boolean; notes?: string }>;
+  human_gates: Record<string, { passed: boolean; notes?: string; rework_round?: number }>;
   escalations: Array<{ team_id: string; task_id?: string; reason: string }>;
   last_gate_results?: Array<{ gate_id: string; passed: boolean; notes?: string }>;
   notes: string[];
