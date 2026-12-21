@@ -582,8 +582,8 @@ describe("commands", () => {
   it("stops the whole process tree on timeout and cancellation", async (t) => {
     const dir = fs.mkdtempSync(path.join(tmpdir(), "exec-tree-"));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-    const beat = path.join(dir, "beat").replace(/\\/g, "/");
-    const grandchild = `setInterval(() => require("fs").appendFileSync(${JSON.stringify(beat)}, "."), 20)`;
+    const beat = path.join(dir, "beat");
+    const grandchild = `setInterval(() => require("fs").appendFileSync("beat", "."), 20)`;
     const parent = `require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(grandchild)}], { stdio: "inherit" }); setInterval(() => {}, 1000)`;
     const slow = await runCommand(node(parent, 1500), dir);
     assert.equal(slow.ok, false);
@@ -601,15 +601,14 @@ describe("commands", () => {
   });
 
   it("fails and locks the workspace when a process outlives its command", async (t) => {
-    const { root } = setup(t, () => submit());
-    const pidFile = path.join(root, "pid").replace(/\\/g, "/");
+    const { root, file } = setup(t, () => submit());
     // A detached child leaves the process group, and its inherited pipe shows it is alive.
     const code = `const c = require("child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { detached: true, stdio: "inherit", cwd: require("os").tmpdir() });
-      require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(c.pid)); c.unref();`;
+      require("fs").writeFileSync("pid", String(c.pid)); c.unref();`;
     const runtime = new ExecutionRuntime({ root, commands: { leak: node(code) } });
     const ws = runtime.workspace("app");
     const res = await ws.run("leak");
-    process.kill(Number(fs.readFileSync(pidFile, "utf8")));
+    process.kill(Number(fs.readFileSync(file("pid"), "utf8")));
     assert.deepEqual([res.ok, res.still_running], [false, true]);
     await assert.rejects(ws.exclusive(() => 1), /locked/);
     assert.throws(() => runtime.workspace("."), /locked/);
