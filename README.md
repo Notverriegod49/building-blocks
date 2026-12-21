@@ -33,7 +33,7 @@ Two execution modes share the same routing, budget, and gate machinery:
   - [Workflow Lifecycle](#workflow-lifecycle)
   - [Autonomous Runs](#autonomous-runs)
   - [Tools (21)](#tools-21)
-  - [Resources (12)](#resources-12)
+  - [Resources (13)](#resources-13)
   - [Prompt Primitives (3)](#prompt-primitives-3)
   - [Static vs. Assisted Model Selection](#static-vs-assisted-model-selection)
   - [Privacy-Sensitive Runs](#privacy-sensitive-runs)
@@ -62,6 +62,7 @@ Two execution modes share the same routing, budget, and gate machinery:
 - **One-Request Autonomous Runs**: `swarm_run_autonomous` plans, staffs, dispatches, reviews, and integrates a whole mission with bounded reasoning rounds, a shared cross-tier model-call cap, strict delivery gates, and pause-and-continue at `requires_human` gates. `swarm_run_queued` drains ready tasks; `swarm_resume` recovers a run from a checkpoint, and tasks interrupted by a restart are only re-run with your explicit `retry_interrupted` consent.
 - **Real Execution Scheduler**: `swarm_dispatch` executes tasks through a scheduler with per-agent serialization (one in-flight call per agent identity), a global specialist concurrency cap, and budget admission. Accepted work automatically unblocks *and executes* dependent tasks, injecting versioned upstream artifacts and scoped mailbox messages into downstream prompts.
 - **Enforced Delivery Gates**: Only executed, reviewed, accepted deliverables merge. `swarm_merge` refuses empty swarms, incomplete required teams, and failed gates; `requires_human` gates need an explicit passing sign-off. Autonomous runs pause (`awaiting_human`) instead of delivering past a pending human gate.
+- **Optional Workspaces & Executable Gates**: Specialists can edit and test files in a directory you choose, and the server can run your tests itself before it accepts a delivery. Off by default. Read the risks in the [execution guide](docs/execution.md) first.
 - **[Interactive swarm viewer](#swarm-viewer)** — See current assignments across teams, inspect model routing, and trace messages and reviews between agents.
 - **7 Built-In Role Profiles + Unknown-Domain Meta-Prompt**: Ready-to-use org charts with complexity-scaled staffing (`S` / `M` / `L` / `XL`) for `3d_character`, `software_project`, `research_report`, `creative_writing`, `data_analysis`, `marketing_campaign`, and `game_design`. Unknown domains receive a meta-prompt to synthesize and register a custom real-world departmental profile.
 - **Adaptive Team Formation**: Automatically scales specialist counts, toggles optional teams (e.g., `rigging`, `presentation_export`, `frontend`, `modeling`, `narrative`) using word-boundary brief signals, and adapts structure to the brief (such as splitting clothing into `armor_plates` and `undergarments_cloth` for armored characters).
@@ -399,7 +400,7 @@ Consented retries reuse the **same task ID, spec, review history, and artifact l
 | `swarm_run_queued` | User / Orchestrator | Execute all queued specialist tasks whose dependencies are accepted (automatic downstream execution); returns the status summary. |
 | `swarm_resume` | User / Client | Restore a swarm from a checkpoint file (path confined to the checkpoint directory). Accepted work is preserved; interrupted tasks are marked failed-interrupted and retry only via `swarm_run_autonomous { swarm_id, retry_interrupted: true }`. |
 
-### Resources (12)
+### Resources (13)
 
 | URI | Description |
 |---|---|
@@ -413,8 +414,9 @@ Consented retries reuse the **same task ID, spec, review history, and artifact l
 | `swarm://{id}/issues` | Open and resolved blockers, warnings, and errors |
 | `swarm://{id}/teams/{team}/state` | Team status, lead/specialist roster, and task IDs |
 | `swarm://{id}/teams/{team}/deliverable` | Assembled `TeamDeliverable` |
+| `swarm://{id}/artifacts/{ref}` | One accepted deliverable by the hash in its `artifact_ref` |
 | `swarm://{id}/final` | Integrated `FinalDeliverable` |
-| `swarm://{id}/log` | Events, decisions, and sanitized call logs |
+| `swarm://{id}/log` | Events, decisions, tool calls, and sanitized call logs |
 
 ### Prompt Primitives (3)
 
@@ -482,7 +484,7 @@ building-blocks/
 ├── src/
 │   ├── index.ts                      # Stdio CLI entrypoint & --config loader
 │   ├── gateway/                      # Optional authenticated loopback HTTP transport
-│   ├── server.ts                     # McpServer wiring: 21 tools, 12 resources, 3 prompts
+│   ├── server.ts                     # McpServer wiring: 21 tools, 13 resources, 3 prompts
 │   ├── version.ts                    # Package version reported over MCP
 │   ├── types.ts                      # Shared domain, routing, adapter, and state types
 │   ├── security.ts                   # Env-var validation, secret redaction, data disclosure
@@ -505,7 +507,12 @@ building-blocks/
 │   ├── routing/
 │   │   ├── router.ts                 # Config normalization, 7-point validator, precedence resolver
 │   │   └── pipeline.ts               # BudgetTracker, ConcurrencyScheduler, CallPipeline
+│   ├── tools/
+│   │   ├── command.ts                # Fixed-argv command runner with timeout and process-tree cleanup
+│   │   ├── workspace.ts              # Path confinement, file operations, operator execution settings
+│   │   └── specialist-tools.ts       # Tool definitions, per-role grants, artifact references
 │   └── swarm/
+│       ├── gate-checks.ts            # Executable gate checks and evidence freshness
 │       ├── coordinator.ts            # SwarmCoordinator lifecycle, task state machine, scheduler, artifacts, messaging, checkpoints & resume
 │       ├── autonomy.ts               # Autonomous runtime: orchestrator planning/integration, lead decompose/dispatch/review loops
 │       └── autonomy-runtime.ts       # Shared call guard, mailboxes, artifact propagation, decision schemas, persisted autonomy state
@@ -539,6 +546,7 @@ building-blocks/
 │   ├── autonomy-stdio.test.ts        # Compiled stdio entrypoint: 21-tool list & runtime tool errors
 │   ├── roundtrip-observability.test.ts # Generated all-tier checkpoint on disk fed through the viewer's derive/timeline
 │   ├── roundtrip-routing.test.ts     # Spawn preview aliases equal executed/logged aliases for the whole roster
+│   ├── execution.test.ts             # Workspace confinement, tool grants, commands, executable gates, artifact references
 │   ├── phase0.test.ts                # Failure reasons, automatic checkpoints, plan validation, provider smoke runner
 │   └── roundtrip-sampling.test.ts    # MCP sampling round trips: dispatch, all-tier orchestration, repair accounting, fail-closed without sampling
 ├── package.json
@@ -705,7 +713,7 @@ Normalized error codes: `rate_limit`, `timeout`, `server_error`, `auth_error`, `
 - **In-memory state & explicit resume**: Swarms live in server memory. A checkpoint (automatic for new autonomous runs, or set with `checkpoint_path`) writes atomic, redacted JSON state after each phase and before provider calls, and `swarm_resume` restores a run from that file. Accepted work is preserved; a task caught mid-execution is marked failed-interrupted (its outcome is unknown) and is never re-run automatically — continuing pauses for diagnostics until you pass `retry_interrupted: true`, which retries under the same task ID, bounded at 3 provider executions per task. There is still no automatic reload on server restart — call `swarm_resume` yourself.
 - **Bounded execution**. Foreground runs can time out at the client. Background jobs remain tied to the server session. Reasoning stops at configured round and call caps. A blocked specialist can receive limited lead clarification, but missing human input or unresolved dependencies can still prevent delivery.
 - **The call cap is a floor for provider activity**: `max_model_calls` is exact for admitted logical executions, but the last admitted execution can still add retry/fallback attempts (each logged) and tool-iteration/repair round-trips (aggregated into their attempt's log entry). Total provider round-trips can therefore exceed the cap, bounded by the retry policy and `max_tool_iterations`.
-- **Gate evidence is model-asserted**: For non-human gates the runtime requires passing evidence from the orchestrator and (in strict mode) no open `blocker`/`error` issues, but it cannot independently verify deliverable content quality. `human_gate_results` decisions are caller-declared at the MCP boundary, not authenticated.
+- **Most gate evidence is model-asserted**: Only a gate with a `check` is verified by the server (see [executable gates](docs/execution.md#3-executable-gates)). For other non-human gates the runtime requires passing evidence from the orchestrator and (in strict mode) no open `blocker`/`error` issues, but it cannot independently verify deliverable content quality. `human_gate_results` decisions are caller-declared at the MCP boundary, not authenticated.
 - **Message sender identity is bounded, not authenticated**: The server cannot cryptographically verify which agent or user is behind an MCP call. The trust boundary is mechanical: in-process runtime sends are bound to the executing agent (`sender_provenance: "runtime"`); external agent impersonation is refused on autonomous swarms; host-driven swarms accept host-asserted agent senders for manual delegation but mark them `host_asserted` (optionally refused via `message_policy: "user_only"`); `from: "user"` is the accepted external principal channel. A malicious MCP client can still send as `user` — treat blackboard mail from external callers as host/user assertions, not agent-authenticated traffic.
 - **One process per server or session**: Over stdio, all tiers run inside one Node process. The HTTP gateway gives each session its own worker process, which separates state but is not an OS sandbox. A single swarm is never distributed across processes; large runs are bounded by the configured concurrency and budget limits, not by independent worker capacity.
 - **Estimates at admission time**: Budget reservations use local token estimates (`ceil(chars / 4)`, including tool/schema overhead and tool-argument output); settlement reconciles actual provider usage afterwards, or records local estimates marked `usage.estimated = true` when a provider omits usage.
@@ -716,7 +724,7 @@ Normalized error codes: `rate_limit`, `timeout`, `server_error`, `auth_error`, `
 - **Config-only startup validation**: Built-in adapters' `validate()` checks required fields and presence of the configured environment variable rather than issuing a billable test request.
 - **Zero-SDK REST adapters**: `anthropic`, `openai`, and `google` call standard HTTP endpoints directly via `fetch`. Provider-specific newer endpoints (e.g., OpenAI Responses API) or beta headers can be added by extending or registering a custom adapter.
 - **Host sampling depends on the client**: If your MCP client does not support `sampling/createMessage`, the server cannot invoke the `host` model—it either uses `host_model_fallback` or relies on the client agent driving the orchestrator/lead tools directly. For autonomous runs without client sampling, bind `tiers.orchestrator` and `tiers.team_lead` to registered provider aliases.
-- **No built-in code execution sandbox**: Specialist `tool_allowlist` currently wires `swarm_message` inside the pipeline; external domain tools (shell, filesystem, Blender, etc.) are executed by the host agent or a custom `toolExecutor` hook.
+- **No code execution sandbox**: [Execution](docs/execution.md) confines file tools to a workspace, but configured commands run with your user's permissions. Specialists in a swarm share one workspace. Other tools, such as Blender or a browser, still have to be run by the host agent.
 
 ---
 

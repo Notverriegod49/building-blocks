@@ -87,6 +87,8 @@ Before submitting, adapt `suggested_plan` to the exact brief:
 
 Call `swarm_validate_plan({ swarm_id, plan })` to check a tailored plan first. It lists every problem without installing the plan.
 
+**Working on real files.** If the operator enabled execution, pass `execution: { workspace, allow, required_gates }` to `swarm_init` or `swarm_run_autonomous`. Ask the user before granting `fs_write` or `run_command`, because together they let a model run code on their machine. Give a gate a `check` whenever a command or file can prove it, and report each gate's `trust` value with the result. After a restart, pass the same `execution` settings to `swarm_resume`. See `docs/execution.md`.
+
 ### 4. Spawn Teams (`swarm_spawn_team`)
 Call `swarm_spawn_team({ swarm_id })` (omit `team_id` to spawn all planned teams, or pass a specific `team_id` to spawn in phases). Review the resolved model alias for each lead and specialist.
 

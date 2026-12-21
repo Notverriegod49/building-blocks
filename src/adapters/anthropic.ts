@@ -66,20 +66,16 @@ export class AnthropicAdapter implements ProviderAdapter {
     const started = Date.now();
     const caps = this.capabilities(entry);
 
-    const messages = req.messages.map((m) => {
+    const messages: Array<{ role: string; content: Array<Record<string, unknown>> }> = [];
+    req.messages.forEach((m, i) => {
       if (m.role === "tool") {
-        return {
-          role: "user",
-          content: [
-            {
-              type: "tool_result",
-              tool_use_id: m.tool_call_id,
-              content: contentToPlainText(m.content),
-            },
-          ],
-        };
+        const block = { type: "tool_result", tool_use_id: m.tool_call_id, content: contentToPlainText(m.content) };
+        // Results for one turn's parallel calls belong in one user message.
+        if (req.messages[i - 1]?.role === "tool") messages.at(-1)!.content.push(block);
+        else messages.push({ role: "user", content: [block] });
+        return;
       }
-      return {
+      messages.push({
         role: m.role,
         content: m.content.map((part) => {
           if (part.type === "text") return { type: "text", text: part.text };
@@ -91,7 +87,7 @@ export class AnthropicAdapter implements ProviderAdapter {
           }
           return { type: "tool_use", id: part.id, name: part.name, input: part.input };
         }),
-      };
+      });
     });
 
     const body: Record<string, unknown> = {

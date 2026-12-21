@@ -1,0 +1,621 @@
+import { describe, it, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { MockAdapter, createDefaultAdapterRegistry } from "../src/adapters/index.js";
+import { createBuildingBlocksServer } from "../src/server.js";
+import { runAutonomousSwarm } from "../src/swarm/autonomy.js";
+import { runCommand } from "../src/tools/command.js";
+import { ExecutionRuntime, sha256, type ExecutionConfig } from "../src/tools/workspace.js";
+import type { AcceptanceGate, NormalizedRequest, RoleProfile, ToolCall } from "../src/types.js";
+
+const SUBMIT = "__submit_structured_output";
+const floor = { min_teams: 1, min_specialists: 1 };
+const profile = (overrides: Partial<RoleProfile> = {}): RoleProfile => ({
+  profile_id: "coding", domain: "Code", description: "Code", keywords: ["coding"],
+  orchestrator_title: "Lead", orchestrator_persona: "Lead.",
+  team_templates: [{
+    team_id: "dev", name: "Dev", lead_title: "Lead", lead_persona: "Lead.", mandate: "Fix the code",
+    specialists: [{ role_id: "coder", title: "Coder", persona: "Code.", skills: [], typical_tasks: [], outputs: [], default_count: 2 }],
+    produces: ["code"], consumes: [], optional: false, scale_rule: "two",
+  }],
+  cross_cutting_teams: [], integration_order: ["dev"], acceptance_gates: [],
+  min_staffing: { S: floor, M: floor, L: floor, XL: floor }, ...overrides,
+});
+const testsPass: AcceptanceGate = { gate_id: "tests_pass", owner: "orchestrator", criteria: ["Tests pass"], check: { type: "command", command: "test" } };
+const envelope = (deliverable: Record<string, unknown>) => ({ status: "complete", deliverable, assumptions: [], needs: [], self_check: { passed: true, notes: "" } });
+const use = (name: string, input: Record<string, unknown> = {}): ToolCall => ({ id: `call_${Math.random()}`, name, input });
+const submit = (deliverable: Record<string, unknown> = { ok: true }) => ({ tool_calls: [use(SUBMIT, envelope(deliverable))] });
+/** Parsed results of the latest tool turn. */
+function results(req: NormalizedRequest): Array<Record<string, any>> {
+  const out = [];
+  for (const m of [...req.messages].reverse()) {
+    if (m.role !== "tool") break;
+    out.unshift(JSON.parse((m.content[0] as { text: string }).text));
+  }
+  return out;
+}
+
+const BROKEN = "export const add = (a, b) => a - b;\n";
+const FIXED = "export const add = (a, b) => a + b;\n";
+const CHECK = `import { add } from "./add.mjs"; if (add(2, 2) !== 4) { console.error("add is wrong"); process.exit(1); } console.log("ok");\n`;
+
+type Specialist = (req: NormalizedRequest, turn: number, task: string) => { tool_calls: ToolCall[] };
+
+function setup(t: TestContext, specialist: Specialist, opts: { config?: ExecutionConfig | null; profile?: RoleProfile; claim?: boolean; plan?: (suggested: any) => object; caps?: object; onIntegrate?: (n: number, context: any) => object } = {}) {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(tmpdir(), "execution-")));
+  fs.mkdirSync(path.join(root, "app"));
+  fs.writeFileSync(path.join(root, "app", "add.mjs"), BROKEN);
+  fs.writeFileSync(path.join(root, "app", "check.mjs"), CHECK);
+  fs.writeFileSync(path.join(root, "outside.txt"), "outside");
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const turns = new Map<string, number>();
+  let integrations = 0;
+  const contexts: any[] = [];
+  const mock = new MockAdapter("mock", (req, _entry, ctx) => {
+    if (ctx.tier === "specialist") {
+      const turn = (turns.get(ctx.task_id!) ?? 0) + 1;
+      turns.set(ctx.task_id!, turn);
+      return { stop_reason: "tool_use", ...specialist(req, turn, ctx.task_id!) };
+    }
+    const text = (req.messages.at(-1)!.content[0] as { text: string }).text;
+    const context = JSON.parse(text.split("# CONTEXT (JSON)\n")[1]);
+    contexts.push({ text, context });
+    if (text.includes("REQUEST: PLAN") && opts.plan) return { json: { action: "submit_plan", rationale: "ok", plan: opts.plan(context.suggested_plan) } };
+    if (text.includes("REQUEST: PLAN")) return { json: { action: "approve_suggested", rationale: "ok" } };
+    if (text.includes("REQUEST: REVIEW")) return { json: { verdict: "accept", feedback: [], rationale: "ok" } };
+    if (ctx.tier === "team_lead") return { json: { action: "dispatch_tasks", rationale: "ok", tasks: [
+      { specialist_role: "coder", objective: "Fix add", output_spec: "JSON", acceptance: ["fixed"] }] } };
+    return { json: opts.onIntegrate?.(++integrations, context) ?? { action: "deliver", rationale: "ok",
+      gate_results: context.gates.map((g: AcceptanceGate) => ({ gate_id: g.gate_id, passed: opts.claim ?? true, notes: "I promise" })) } };
+  }, opts.caps);
+  const { registry } = createDefaultAdapterRegistry();
+  registry.register(mock);
+  const config = opts.config === null ? undefined : opts.config ?? {
+    root, commands: { test: { argv: [process.execPath, "check.mjs"], timeout_ms: 20_000 } },
+  };
+  const { coordinator } = createBuildingBlocksServer({ adapters: registry, execution: config });
+  coordinator.profiles.register(opts.profile ?? profile());
+  const file = (name: string) => path.join(root, "app", name);
+  const init = {
+    skip_validation_pings: true, models: { m: { provider: "mock", model: "m" } },
+    model_bindings: { tiers: { orchestrator: "m", team_lead: "m", specialist: "m" } },
+    execution: { workspace: "app", allow: { coder: ["fs_list", "fs_read", "fs_search", "fs_write", "run_command"] }, required_gates: [testsPass] },
+  };
+  const manual = async (execution: object = init.execution) => {
+    const { swarm_id, suggested_plan } = await coordinator.initSwarm({ ...init, execution: execution as never, request: "coding", profile_hint: "coding", complexity: "M" });
+    coordinator.submitPlan(suggested_plan!);
+    coordinator.spawnTeam(swarm_id);
+    const dispatch = (task: object = {}, agent?: number) => coordinator.dispatchTask({ swarm_id, team_id: "dev", specialist_role: "coder",
+      ...(agent ? { agent_id: `dev_coder_${agent}` } : {}), task: { objective: "Fix", output_spec: "JSON", acceptance: ["ok"], ...task } });
+    return { swarm_id, sw: coordinator.getSwarm(swarm_id), dispatch };
+  };
+  return { root, file, mock, registry, coordinator, init, manual, contexts,
+    auto: (extra: object = {}) => runAutonomousSwarm(coordinator, { request: "coding", profile_hint: "coding", complexity: "M", max_integration_rounds: 2, init, ...extra }) };
+}
+
+const fix: Specialist = (req, turn) => {
+  if (turn === 1) return { tool_calls: [use("fs_read", { path: "add.mjs" })] };
+  if (turn === 2) return { tool_calls: [use("fs_write", { path: "add.mjs", content: FIXED, expected_sha256: results(req)[0].sha256 })] };
+  if (turn === 3) return { tool_calls: [use("run_command", { name: "test" })] };
+  return submit({ changed: ["add.mjs"], tests: results(req)[0].ok });
+};
+
+describe("autonomous work with executable gates", () => {
+  it("reads, edits and tests real files, then delivers on runtime evidence", async (t) => {
+    const env = setup(t, fix, { claim: true });
+    const run = await env.auto();
+    assert.equal(run.status, "delivered", run.failure_reason ?? "");
+    assert.equal(fs.readFileSync(env.file("add.mjs"), "utf8"), FIXED);
+    const [gate] = run.final!.gate_results;
+    assert.deepEqual([gate.passed, gate.trust, gate.evidence!.exit_code], [true, "executable", 0]);
+    assert.match(gate.evidence!.output_excerpt!, /ok/);
+    const sw = env.coordinator.getSwarm(run.swarm_id);
+    assert.deepEqual(sw.tool_log!.map((e) => [e.tool, e.ok]), [["fs_read", true], ["fs_write", true], ["run_command", true]]);
+    assert.ok(!JSON.stringify(sw.tool_log).includes("a + b"), "file contents stay out of the log");
+    const review = env.contexts.find((c) => c.text.includes("REQUEST: REVIEW")).context;
+    assert.deepEqual(review.tool_activity.map((a: { tool: string }) => a.tool), ["fs_read", "fs_write", "run_command"]);
+  });
+
+  it("refuses delivery when the model claims a pass and the command fails, then shows it the evidence", async (t) => {
+    const env = setup(t, () => submit({ claim: "all tests pass" }), { claim: true });
+    const run = await env.auto();
+    assert.equal(run.status, "terminated");
+    assert.match(run.failure_reason!, /gate tests_pass failed \(Command "test" exited with code 1/);
+    assert.deepEqual([run.gate_results![0].passed, run.gate_results![0].trust], [false, "executable"]);
+    const second = env.contexts.filter((c) => c.text.includes("REQUEST: INTEGRATE"))[1].context;
+    assert.match(second.gate_evidence.tests_pass.output_excerpt, /add is wrong/);
+  });
+
+  it("passes on evidence without a claim, and honors an explicit rejection", async (t) => {
+    const silent = await setup(t, fix, { onIntegrate: () => ({ action: "deliver", rationale: "ok" }) }).auto();
+    assert.equal(silent.status, "delivered", silent.failure_reason ?? "");
+    const vetoed = await setup(t, fix, { claim: false }).auto();
+    assert.equal(vetoed.status, "terminated");
+    assert.equal(vetoed.gate_results![0].trust, "model_asserted");
+  });
+
+  it("does not let a manual plan drop or weaken a required gate", async (t) => {
+    const env = setup(t, fix);
+    const { swarm_id, suggested_plan } = await env.coordinator.initSwarm({ ...env.init, request: "coding", profile_hint: "coding", complexity: "M",
+      execution: { ...env.init.execution, required_gates: [{ ...testsPass, requires_human: true }] } });
+    assert.deepEqual(suggested_plan!.gates.map((g) => g.gate_id), ["tests_pass"]);
+    for (const change of [
+      (p: typeof suggested_plan) => { p!.gates = []; },
+      (p: typeof suggested_plan) => { delete p!.gates[0].check; },
+      (p: typeof suggested_plan) => { p!.gates[0].check = { type: "file", path: "add.mjs" }; },
+      (p: typeof suggested_plan) => { delete p!.gates[0].requires_human; },
+      (p: typeof suggested_plan) => { p!.gates[0].criteria = []; },
+      (p: typeof suggested_plan) => { p!.gates[0].owner = "team_lead"; },
+    ]) {
+      const plan = structuredClone(suggested_plan!);
+      change(plan);
+      assert.throws(() => env.coordinator.submitPlan(plan), /must preserve required gate "tests_pass"/);
+    }
+    const unknown = structuredClone(suggested_plan!);
+    unknown.gates.push({ gate_id: "x", owner: "orchestrator", criteria: [], check: { type: "command", command: "rm -rf /" } });
+    unknown.gates.push({ gate_id: "y", owner: "orchestrator", criteria: [], check: { type: "file", path: "../outside.txt" } });
+    const preview = env.coordinator.previewPlan(swarm_id, unknown);
+    assert.equal(preview.errors.length, 2, preview.errors.join("\n"));
+  });
+});
+
+describe("autonomous planning", () => {
+  for (const [name, change] of Object.entries<(gates: AcceptanceGate[]) => AcceptanceGate[]>({
+    drops: () => [],
+    "removes the check from": (g) => g.map(({ check: _, ...rest }) => rest),
+    "removes human approval from": (g) => g.map(({ requires_human: _, ...rest }) => rest),
+  })) {
+    it(`rejects a model plan that ${name} a required gate`, async (t) => {
+      const env = setup(t, fix, { plan: (suggested) => ({ ...suggested, gates: change(suggested.gates) }) });
+      const run = await env.auto({ init: { ...env.init, execution: { ...env.init.execution, required_gates: [{ ...testsPass, requires_human: true }] } } });
+      assert.equal(run.status, "failed");
+      assert.match(run.failure_reason!, /must preserve required gate "tests_pass"/);
+      assert.equal(env.coordinator.getSwarm(run.swarm_id).tool_log!.length, 0);
+    });
+  }
+});
+
+describe("manual merge", () => {
+  it("runs checks through checkAndMerge, and fails closed without them or after later work", async (t) => {
+    const env = setup(t, fix);
+    const { swarm_id, dispatch, sw } = await env.manual();
+    const task = await dispatch();
+    await env.coordinator.reviewTask({ swarm_id, task_id: task.task_id, verdict: "accept" });
+    const claim = { swarm_id, gate_results: [{ gate_id: "tests_pass", passed: true }] };
+    assert.throws(() => env.coordinator.mergeSwarm(claim), /has not run/);
+    await env.coordinator.runGateChecks(swarm_id);
+    sw.workspace_revision!++;
+    assert.throws(() => env.coordinator.mergeSwarm(claim), /has not run/);
+    fs.writeFileSync(env.file("add.mjs"), BROKEN);
+    await assert.rejects(env.coordinator.checkAndMerge(claim), /exited with code 1/);
+    fs.writeFileSync(env.file("add.mjs"), FIXED);
+    const final = await env.coordinator.checkAndMerge({ swarm_id });
+    assert.equal(final.gate_results[0].trust, "executable");
+  });
+
+  it("needs both a passing check and a human decision when a gate asks for both", async (t) => {
+    const env = setup(t, fix);
+    const { swarm_id, dispatch } = await env.manual({ ...env.init.execution, required_gates: [{ ...testsPass, requires_human: true }] });
+    const task = await dispatch();
+    await env.coordinator.reviewTask({ swarm_id, task_id: task.task_id, verdict: "accept" });
+    await assert.rejects(env.coordinator.checkAndMerge({ swarm_id }), /waiting for an explicit decision/);
+    assert.equal((await env.coordinator.checkAndMerge({ swarm_id, gate_results: [{ gate_id: "tests_pass", passed: true }] })).status, "delivered");
+  });
+
+  it("checks files for content and JSON", async (t) => {
+    const env = setup(t, () => submit());
+    const gate = (gate_id: string, check: AcceptanceGate["check"]) => ({ gate_id, owner: "orchestrator" as const, criteria: [], check });
+    const { swarm_id, sw } = await env.manual({ workspace: "app", required_gates: [
+      gate("has", { type: "file", path: "add.mjs", contains: "a - b" }), gate("lacks", { type: "file", path: "add.mjs", contains: "a + b" }),
+      gate("json", { type: "file", path: "add.mjs", json: true }), gate("missing", { type: "file", path: "nope.txt" }),
+    ] });
+    await env.coordinator.runGateChecks(swarm_id);
+    assert.deepEqual(Object.values(sw.gate_evidence!).map((e) => e.passed), [true, false, false, false]);
+    assert.ok(!JSON.stringify(sw.gate_evidence).includes(env.root.replace(/\\/g, "\\\\")), "host paths stay private");
+  });
+});
+
+describe("several checks in one batch", () => {
+  const node = (code: string) => ({ argv: [process.execPath, "-e", code], timeout_ms: 20_000 });
+  const cmd = (command: string): AcceptanceGate => ({ gate_id: command, owner: "orchestrator", criteria: [], check: { type: "command", command } });
+  const evidence = async (t: TestContext, commands: Record<string, string>, gates: AcceptanceGate[]) => {
+    const env = setup(t, () => submit());
+    env.coordinator = createBuildingBlocksServer({ adapters: env.registry, execution: { root: env.root,
+      commands: Object.fromEntries(Object.entries(commands).map(([k, v]) => [k, node(v)])) } }).coordinator;
+    env.coordinator.profiles.register(profile());
+    const { swarm_id, suggested_plan } = await env.coordinator.initSwarm({ ...env.init, request: "coding", profile_hint: "coding", complexity: "M",
+      execution: { workspace: "app", required_gates: gates } });
+    env.coordinator.submitPlan(suggested_plan!);
+    await env.coordinator.runGateChecks(swarm_id);
+    return env.coordinator.getSwarm(swarm_id).gate_evidence!;
+  };
+  const remove = 'require("fs").rmSync("add.mjs", { force: true })';
+
+  it("checks files after commands, even when a command deletes the file", async (t) => {
+    const e = await evidence(t, { clean: remove }, [{ gate_id: "report", owner: "orchestrator", criteria: [], check: { type: "file", path: "add.mjs" } }, cmd("clean")]);
+    assert.deepEqual([e.report.passed, e.clean.passed], [false, true]);
+  });
+
+  it("repeats commands when a later one undoes an earlier one", async (t) => {
+    const e = await evidence(t, { exists: 'require("fs").statSync("add.mjs")', clean: remove }, [cmd("exists"), cmd("clean")]);
+    assert.equal(e.exists.passed, false);
+  });
+
+  it("accepts a repeatable build and rejects commands that never settle", async (t) => {
+    const ok = 'process.exit(0)';
+    const build = await evidence(t, { build: 'require("fs").writeFileSync("out.js", "same")', lint: ok }, [cmd("build"), cmd("lint")]);
+    assert.deepEqual([build.build.passed, build.lint.passed], [true, true]);
+    const never = await evidence(t, { stamp: 'require("fs").appendFileSync("out.js", "x")', lint: ok }, [cmd("stamp"), cmd("lint")]);
+    assert.deepEqual([never.stamp.passed, never.lint.passed], [false, false]);
+    assert.match(never.lint.summary, /keep changing the workspace/);
+    const write = (x: string) => `require("fs").writeFileSync("state", "${x}")`;
+    const reverted = await evidence(t, { good: write("good"), verify: 'process.exit(require("fs").readFileSync("state", "utf8") === "good" ? 0 : 1)', bad: write("bad") },
+      [cmd("good"), cmd("verify"), cmd("bad")]);
+    assert.equal(reverted.verify.passed, false, "a state that was reverted is not the delivered one");
+    const failing = await evidence(t, { good: write("good"), verify: 'process.exit(require("fs").readFileSync("state", "utf8") === "good" ? 0 : 1)', bad: `${write("bad")}; process.exit(1)` },
+      [cmd("good"), cmd("verify"), cmd("bad")]);
+    assert.deepEqual(Object.values(failing).map((e) => e.passed), [false, false, false]);
+  });
+});
+
+describe("tool grants", () => {
+  it("is off unless the operator enables it, and rejects bad requests", async (t) => {
+    const off = setup(t, () => submit(), { config: null });
+    await assert.rejects(off.manual(), /not enabled on this server/);
+    const env = setup(t, () => submit());
+    await assert.rejects(env.manual({ workspace: "../" }), /inside the workspace/);
+    await assert.rejects(env.manual({ workspace: "missing" }), /existing directory/);
+    await assert.rejects(env.manual({ workspace: "app", allow: { coder: ["shell"] } }), /Unknown tool "shell"/);
+    await assert.rejects(env.manual({ workspace: "app", required_gates: [{ gate_id: "g", owner: "orchestrator", criteria: [] }] }), /needs a check/);
+    await env.manual();
+    await assert.rejects(env.manual(), /overlaps/);
+    await assert.rejects(env.manual({ workspace: "." }), /overlaps/);
+  });
+
+  it("defaults to read-only and refuses tools at run time, whatever the model asks for", async (t) => {
+    const seen: Array<Record<string, any>> = [];
+    const env = setup(t, (req, turn) => {
+      if (turn === 1) return { tool_calls: [use("fs_write", { path: "x.txt", content: "x" }), use("run_command", { name: "test" }), use("artifact_read", { artifact_ref: "sha256:00" }), use("fs_read", { path: "add.mjs" })] };
+      seen.push(...results(req));
+      return submit();
+    });
+    const { dispatch, sw } = await env.manual({ workspace: "app" });
+    assert.equal((await dispatch()).status, "awaiting_review");
+    assert.deepEqual(seen.map((r) => r.ok !== false), [false, false, false, true]);
+    assert.match(seen[0].error, /not allowed/);
+    assert.equal(fs.existsSync(env.file("x.txt")), false);
+    assert.equal(sw.workspace_revision, 0);
+    const offered = env.mock.calls.find((c) => c.ctx.tier === "specialist")!.req.tools!.map((x) => x.name);
+    assert.deepEqual(offered, ["fs_list", "fs_read", "fs_search", "swarm_message", SUBMIT]);
+  });
+
+  it("lets a profile narrow the grant but never widen it", async (t) => {
+    const p = profile();
+    p.team_templates[0].specialists[0].tool_allowlist = ["fs_read", "run_command"];
+    const env = setup(t, () => submit(), { profile: p });
+    const { sw } = await env.manual({ workspace: "app", allow: { "*": ["fs_read", "fs_list"] } });
+    assert.deepEqual(sw.teams.dev.specialists[0].tool_allowlist, ["fs_read"]);
+  });
+
+  it("fails clearly when the model cannot call tools", async (t) => {
+    const env = setup(t, () => submit(), { caps: { tool_calling: false } });
+    const { dispatch } = await env.manual();
+    const task = await dispatch();
+    assert.equal(task.status, "failed");
+    assert.equal(env.mock.calls.length, 0);
+  });
+
+  it("forces a final report at the iteration cap", async (t) => {
+    const env = setup(t, (req) => typeof req.tool_choice === "object" ? submit({ partial: true }) : { tool_calls: [use("fs_list")] });
+    const { dispatch, sw } = await env.manual();
+    sw.limits.max_tool_iterations = 3;
+    const task = await dispatch();
+    assert.equal(task.status, "awaiting_review", task.error?.message);
+    assert.equal(sw.tool_log!.length, 3);
+  });
+
+  it("runs calls sent alongside a report, and asks for the report again", async (t) => {
+    const env = setup(t, (_req, turn) => turn === 1
+      ? { tool_calls: [use("fs_write", { path: "new.txt", content: "x" }), ...submit({ claim: 1 }).tool_calls] }
+      : submit({ claim: 2 }));
+    const { dispatch } = await env.manual();
+    const task = await dispatch();
+    assert.equal(task.status, "awaiting_review", task.error?.message);
+    assert.equal(fs.readFileSync(env.file("new.txt"), "utf8"), "x");
+    assert.deepEqual(task.envelope!.deliverable, { claim: 2 });
+  });
+});
+
+describe("resume", () => {
+  const saved = async (t: TestContext, commands?: ExecutionConfig["commands"], specialist = fix) => {
+    const env = setup(t, specialist);
+    if (commands) {
+      env.coordinator = createBuildingBlocksServer({ adapters: env.registry, execution: { root: env.root, commands } }).coordinator;
+      env.coordinator.profiles.register(profile());
+    }
+    const name = `exec-${Date.now()}-${Math.random().toString(36).slice(2)}.json`;
+    const { swarm_id, suggested_plan } = await env.coordinator.initSwarm({ ...env.init, request: "coding", profile_hint: "coding", complexity: "M", checkpoint_path: name });
+    env.coordinator.submitPlan(suggested_plan!);
+    env.coordinator.spawnTeam(swarm_id);
+    await env.coordinator.runGateChecks(swarm_id);
+    const file = env.coordinator.getSwarm(swarm_id).checkpoint_path!;
+    const tamper = (change: (sw: any) => void) => {
+      const sw = JSON.parse(fs.readFileSync(file, "utf8"));
+      change(sw);
+      fs.writeFileSync(file, JSON.stringify(sw));
+    };
+    const task = { swarm_id, team_id: "dev", specialist_role: "coder", task: { objective: "Fix", output_spec: "JSON", acceptance: ["ok"] } };
+    const read = () => JSON.parse(fs.readFileSync(file, "utf8"));
+    return { ...env, name, swarm_id, tamper, task, read };
+  };
+
+  it("keeps the workspace locked until the caller authorizes it again", async (t) => {
+    const env = await saved(t);
+    const resumed = await env.coordinator.resumeSwarm(env.name);
+    assert.deepEqual(resumed.gate_evidence, {});
+    assert.match(env.coordinator.executionLocked(resumed)!, /swarm_resume again/);
+    await assert.rejects(env.coordinator.dispatchTask(env.task), /can't authorize/);
+    await assert.rejects(runAutonomousSwarm(env.coordinator, { swarm_id: env.swarm_id }), /can't authorize/);
+    await env.coordinator.runGateChecks(env.swarm_id);
+    assert.equal(resumed.gate_evidence!.tests_pass.passed, false);
+
+    const again = await env.coordinator.resumeSwarm(env.name, { execution: env.init.execution });
+    assert.equal(env.coordinator.executionLocked(again), undefined);
+    assert.equal((await env.coordinator.dispatchTask(env.task)).status, "awaiting_review");
+    assert.equal(fs.readFileSync(env.file("add.mjs"), "utf8"), FIXED);
+  });
+
+  it("takes grants from the caller, not from an edited checkpoint", async (t) => {
+    const env = await saved(t);
+    env.tamper((sw) => {
+      sw.execution.allow = { "*": ["fs_write", "run_command"] };
+      for (const a of sw.teams.dev.specialists) a.tool_allowlist = ["fs_write", "run_command"];
+    });
+    const sw = await env.coordinator.resumeSwarm(env.name, { execution: { workspace: "app", required_gates: [testsPass] } });
+    assert.deepEqual(sw.teams.dev.specialists[0].tool_allowlist, ["fs_list", "fs_read", "fs_search"]);
+    assert.deepEqual({ ...sw.execution!.allow }, { "*": ["fs_list", "fs_read", "fs_search"] });
+  });
+
+  it("keeps an open swarm able to save after a rejected resume", async (t) => {
+    const env = await saved(t);
+    await assert.rejects(env.coordinator.resumeSwarm(env.name, { execution: { workspace: "other" } }), /is in workspace/);
+    await env.coordinator.dispatchTask(env.task);
+    assert.equal(Object.keys(env.read().tasks).length, 1);
+  });
+
+  it("returns the lock to its real owner after another coordinator's resume is rejected", async (t) => {
+    const env = await saved(t);
+    const other = createBuildingBlocksServer({ adapters: env.registry, execution: { root: env.root, commands: { test: { argv: [process.execPath, "check.mjs"] } } } }).coordinator;
+    other.profiles.register(profile());
+    await other.resumeSwarm(env.name, { execution: env.init.execution });
+    await assert.rejects(env.coordinator.resumeSwarm(env.name, { execution: { workspace: "other" } }), /is in workspace/);
+    assert.equal((await other.dispatchTask(env.task)).status, "awaiting_review");
+    assert.equal(Object.values<any>(env.read().tasks)[0].status, "awaiting_review");
+    await env.coordinator.dispatchTask(env.task).catch(() => {});
+    assert.equal(Object.keys(env.read().tasks).length, 1, "the replaced coordinator can't save");
+  });
+
+  it("refuses to resume under a running autonomous mission", async (t) => {
+    const attempts: Promise<unknown>[] = [];
+    const name = `exec-auto-${Date.now()}.json`;
+    const env = setup(t, (req, turn, id) => {
+      if (turn === 1) attempts.push(env.coordinator.resumeSwarm(name).then(() => "resumed", (e) => e.message));
+      return fix(req, turn, id);
+    });
+    const run = await env.auto({ init: { ...env.init, checkpoint_path: name } });
+    assert.match(String(await attempts[0]), /autonomous run in progress/);
+    assert.equal(run.status, "delivered", run.failure_reason ?? "");
+  });
+
+  it("refuses to resume under a continuation that was waiting for a person", async (t) => {
+    const name = `exec-human-${Date.now()}.json`;
+    const seen: string[] = [];
+    let attempt: Promise<string> | undefined;
+    const env = setup(t, fix, { onIntegrate: (n) => {
+      if (n === 2) attempt = env.coordinator.resumeSwarm(name).then(() => "resumed", (e) => e.message);
+      return { action: "deliver", rationale: "ok" };
+    } });
+    const execution = { ...env.init.execution, required_gates: [{ ...testsPass, requires_human: true }] };
+    const paused = await env.auto({ init: { ...env.init, execution, checkpoint_path: name } });
+    seen.push(paused.status);
+    let early: Promise<string> | undefined;
+    const done = await runAutonomousSwarm(env.coordinator, { swarm_id: paused.swarm_id,
+      onSwarm: () => { early = env.coordinator.resumeSwarm(name).then(() => "resumed", (e) => e.message); }, human_gate_results: [{ gate_id: "tests_pass", passed: true }] });
+    seen.push(done.status);
+    assert.deepEqual(seen, ["awaiting_human", "delivered"]);
+    assert.match(await early!, /autonomous run in progress/);
+    assert.match(await attempt!, /autonomous run in progress/);
+  });
+
+  it("can resume twice after a crash, first locked and then authorized", async (t) => {
+    const name = `exec-crash-${Date.now()}.json`;
+    const copy = name.replace("crash", "copy");
+    const env = setup(t, (req, turn, id) => {
+      // A copy taken mid-run is what a crash would leave behind.
+      const file = env.coordinator.getSwarm(swarmId()).checkpoint_path!;
+      if (turn === 1) fs.copyFileSync(file, path.join(path.dirname(file), copy));
+      return fix(req, turn, id);
+    });
+    const swarmId = () => [...env.coordinator["swarms"].keys()][0];
+    await env.auto({ init: { ...env.init, checkpoint_path: name } });
+    const { coordinator } = createBuildingBlocksServer({ adapters: env.registry, execution: { root: env.root, commands: { test: { argv: [process.execPath, "check.mjs"] } } } });
+    coordinator.profiles.register(profile());
+    assert.ok(coordinator.executionLocked(await coordinator.resumeSwarm(copy)));
+    assert.equal(coordinator.executionLocked(await coordinator.resumeSwarm(copy, { execution: env.init.execution })), undefined);
+  });
+
+  it("doesn't let work from before a resume overwrite the resumed checkpoint", async (t) => {
+    const env = await saved(t, { slow: { argv: [process.execPath, "-e", "setTimeout(() => {}, 60000)"] }, test: { argv: [process.execPath, "check.mjs"] } },
+      (_req, turn) => turn === 1 ? { tool_calls: [use("run_command", { name: "slow" })] } : submit());
+    const old = env.coordinator.dispatchTask(env.task);
+    while (!env.read().tasks || !Object.values<any>(env.read().tasks).some((x) => x.status === "running")) await new Promise((r) => setTimeout(r, 10));
+    const sw = await env.coordinator.resumeSwarm(env.name, { execution: env.init.execution });
+    assert.deepEqual([(await old).status, (await old).error!.retryable], ["failed", true], "the waiting caller sees the interruption");
+    // Queue behind the cancelled command, so its late callback has finished too.
+    await env.coordinator.runGateChecks(env.swarm_id);
+    const task = Object.values<any>(env.read().tasks)[0];
+    assert.equal(task.status, "failed");
+    assert.match(task.error.message, /interrupted by restart/);
+    assert.equal(env.read().recovered_at, sw.recovered_at);
+  });
+
+  it("refuses a checkpoint whose plan or workspace no longer matches", async (t) => {
+    const env = await saved(t);
+    await assert.rejects(env.coordinator.resumeSwarm(env.name, { execution: { workspace: "other" } }), /is in workspace "app"/);
+    env.tamper((sw) => { delete sw.blackboard.plan.gates[0].check; sw.plan_requirements.gates = []; });
+    await assert.rejects(env.coordinator.resumeSwarm(env.name, { execution: env.init.execution }), /must preserve required gate "tests_pass"/);
+  });
+});
+
+describe("artifact references", () => {
+  it("lets a dependent specialist read a truncated upstream deliverable in full, and nothing else", async (t) => {
+    const big = { body: "x".repeat(30_000), tail: "TAIL_SENTINEL" };
+    let full = "";
+    let refused: Record<string, any> = {};
+    let ref = "";
+    const env = setup(t, (req, turn, id) => {
+      const prompt = (req.messages[0].content[0] as { text: string }).text;
+      if (!prompt.includes("artifact_ref")) return submit(big);
+      if (turn === 1) return { tool_calls: [use("artifact_read", { artifact_ref: ref }), use("artifact_read", { artifact_ref: `sha256:${sha256("other")}` })] };
+      const [first, second] = results(req);
+      full += first.text;
+      if (second) refused = second;
+      return first.next_offset === null ? submit() : { tool_calls: [use("artifact_read", { artifact_ref: ref, offset: first.next_offset })] };
+    });
+    const { swarm_id, sw, dispatch } = await env.manual(undefined);
+    const upstream = await dispatch();
+    await env.coordinator.reviewTask({ swarm_id, task_id: upstream.task_id, verdict: "accept" });
+    ref = sw.artifacts![upstream.task_id].content_ref!;
+    const task = await dispatch({ inputs: { upstream: { artifact_ref: ref } } });
+    assert.equal(task.status, "awaiting_review", task.error?.message);
+    assert.deepEqual(JSON.parse(full), big);
+    assert.equal(refused.ok, false);
+  });
+});
+
+describe("workspace confinement", () => {
+  const open = (t: TestContext) => {
+    const env = setup(t, () => submit());
+    return { ...env, ws: new ExecutionRuntime({ root: env.root }).workspace("app") };
+  };
+
+  it("rejects escapes, protected files and reserved names", (t) => {
+    const { ws, file } = open(t);
+    fs.mkdirSync(file(".git"));
+    fs.writeFileSync(file(".git/config"), "secret");
+    fs.writeFileSync(file(".env"), "KEY=1");
+    for (const bad of ["../outside.txt", "a/../../outside.txt", "..\\outside.txt", "/etc/passwd", "C:\\Windows\\win.ini", "C:x", "add.mjs:stream",
+      ".git/config", ".GIT/config", "sub/.git/hooks/x", ".env", ".env.local", "nul", "con.txt", "add.mjs.", "add.mjs ", "a\0b"]) {
+      assert.throws(() => ws.read(bad), /must be relative|protected|reserved|null bytes/, bad);
+      assert.throws(() => ws.write(bad, "x"), /must be relative|protected|reserved|null bytes/, bad);
+    }
+    assert.deepEqual(ws.list(".", true).entries, ["add.mjs", "check.mjs"]);
+    assert.deepEqual(ws.search("KEY").matches, []);
+    assert.equal(ws.write(".env.example", "KEY=").created, true);
+  });
+
+  it("does not follow links out of the workspace", (t) => {
+    const { ws, file, root } = open(t);
+    fs.mkdirSync(path.join(root, "private"));
+    fs.writeFileSync(path.join(root, "private", "x.txt"), "private");
+    // Junctions need no privilege on Windows. Other platforms ignore the type.
+    fs.symlinkSync(path.join(root, "private"), file("link"), "junction");
+    assert.throws(() => ws.read("link/x.txt"), /leaves the workspace/);
+    assert.throws(() => ws.write("link/new.txt", "x"), /leaves the workspace/);
+    assert.throws(() => ws.list("link"), /leaves the workspace/);
+    assert.ok(!ws.list(".", true).entries.some((e) => e.startsWith("link")));
+    fs.symlinkSync(file("gone"), file("dangling"), "junction");
+    assert.throws(() => ws.write("dangling/x", "x"), /broken link/);
+    fs.mkdirSync(file(".git"));
+    fs.symlinkSync(file(".git"), file("alias"), "junction");
+    assert.throws(() => ws.write("alias/config", "x"), /protected/);
+    assert.throws(() => new ExecutionRuntime({ root: file("") }).workspace("link"), /leaves the execution root/);
+    assert.throws(() => new ExecutionRuntime({ root: file("") }).workspace("alias"), /is protected/);
+  });
+
+  it("skips named pipes instead of waiting on them", { skip: process.platform === "win32" }, (t) => {
+    const { ws, file } = open(t);
+    execFileSync("mkfifo", [file("pipe")]);
+    assert.deepEqual(ws.search("return").matches, []);
+    assert.throws(() => ws.search("x", "pipe").matches.length || ws.read("pipe"), /is not a file/);
+  });
+
+  it("requires the current hash to replace a file", (t) => {
+    const { ws } = open(t);
+    assert.throws(() => ws.write("add.mjs", "x"), /already exists/);
+    const { sha256: hash } = ws.read("add.mjs");
+    const next = ws.write("add.mjs", "one", hash);
+    assert.throws(() => ws.write("add.mjs", "two", hash), /changed since you read it/);
+    assert.equal(ws.write("add.mjs", "two", next.sha256).created, false);
+    assert.throws(() => ws.write("new/deep.txt", "x", hash), /no longer exists/);
+    assert.equal(ws.write("new/deep.txt", "x").path, "new/deep.txt");
+    assert.deepEqual(ws.list("new").entries, ["new/deep.txt"], "no temporary files remain");
+  });
+
+  it("validates operator settings", (t) => {
+    const { root } = open(t);
+    for (const bad of [{ root: "relative" }, { root: path.join(root, "nope") }, { root, commands: { "a b": { argv: ["x"] } } },
+      { root, commands: { a: { argv: [] } } }, { root, commands: { a: { argv: ["x"], timeout_ms: 0 } } }]) {
+      assert.throws(() => new ExecutionRuntime(bad as ExecutionConfig));
+    }
+  });
+});
+
+describe("commands", () => {
+  const node = (code: string, timeout_ms = 20_000) => ({ argv: [process.execPath, "-e", code], timeout_ms });
+
+  it("hides ambient secrets and bounds output", async () => {
+    process.env.EXEC_TEST_SECRET = "hunter2-hunter2";
+    try {
+      const env = await runCommand(node("console.log(JSON.stringify(process.env))"), tmpdir());
+      assert.equal(env.ok, true);
+      assert.doesNotMatch(env.output, /hunter2/);
+    } finally { delete process.env.EXEC_TEST_SECRET; }
+    const big = await runCommand(node("process.stdout.write('x'.repeat(100000) + 'END')"), tmpdir());
+    assert.equal(big.output_bytes, 100_003);
+    assert.ok(big.output.length <= 32 * 1024 && big.output.endsWith("END"));
+  });
+
+  it("stops the whole process tree on timeout and cancellation", async (t) => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), "exec-tree-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const beat = path.join(dir, "beat");
+    const grandchild = `setInterval(() => require("fs").appendFileSync("beat", "."), 20)`;
+    const parent = `require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(grandchild)}], { stdio: "inherit" }); setInterval(() => {}, 1000)`;
+    const slow = await runCommand(node(parent, 1500), dir);
+    assert.equal(slow.ok, false);
+    assert.match(slow.error!, /timed out/);
+    await new Promise((r) => setTimeout(r, 200));
+    const size = fs.statSync(beat).size;
+    assert.ok(size > 0, "the grandchild ran");
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(fs.statSync(beat).size, size, "the grandchild stopped");
+
+    const stop = new AbortController();
+    const running = runCommand(node("setInterval(() => {}, 1000)"), dir, stop.signal);
+    setTimeout(() => stop.abort(), 50);
+    assert.match((await running).error!, /cancelled/);
+  });
+
+  it("fails and locks the workspace when a process outlives its command", async (t) => {
+    const { root, file } = setup(t, () => submit());
+    // A detached child leaves the process group, and its inherited pipe shows it is alive.
+    const code = `const c = require("child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { detached: true, stdio: "inherit", cwd: require("os").tmpdir() });
+      require("fs").writeFileSync("pid", String(c.pid)); c.unref();`;
+    const runtime = new ExecutionRuntime({ root, commands: { leak: node(code) } });
+    const ws = runtime.workspace("app");
+    const res = await ws.run("leak");
+    process.kill(Number(fs.readFileSync(file("pid"), "utf8")));
+    assert.deepEqual([res.ok, res.still_running], [false, true]);
+    await assert.rejects(ws.exclusive(() => 1), /locked/);
+    assert.throws(() => runtime.workspace("."), /locked/);
+  });
+
+  it("reports a command that cannot start", async () => {
+    const res = await runCommand({ argv: ["definitely-not-a-command-xyz"] }, tmpdir());
+    assert.match(res.error!, /could not start/);
+  });
+});

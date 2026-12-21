@@ -120,6 +120,27 @@ function lockedError(safePath: string, holder: CheckpointLockRecord | undefined)
  * failure without ever removing a newer owner's lock.
  */
 export function acquireCheckpointLock(safePath: string): string {
+  const token = takeCheckpointLock(safePath);
+  issuedTokens.add(token);
+  return token;
+}
+
+/** Tokens handed out by this process. A lock with our PID but another token predates a restart. */
+const issuedTokens = new Set<string>();
+
+/** The lock to put back if a takeover within this process is abandoned. */
+export function heldCheckpointLock(safePath: string): CheckpointLockRecord | undefined {
+  const holder = readCheckpointLock(safePath);
+  return holder?.pid === process.pid && issuedTokens.has(holder.token) ? holder : undefined;
+}
+
+/** Undo an acquire: return the lock to its previous holder in this process, or release it. */
+export function abandonCheckpointLock(safePath: string, token: string, previous: CheckpointLockRecord | undefined): void {
+  if (!previous) releaseCheckpointLock(safePath, token);
+  else if (readCheckpointLock(safePath)?.token === token) writeLockRecord(checkpointLockPath(safePath), previous);
+}
+
+function takeCheckpointLock(safePath: string): string {
   const lockPath = checkpointLockPath(safePath);
   const record: CheckpointLockRecord = {
     pid: process.pid,

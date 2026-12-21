@@ -4,6 +4,11 @@ const id = z.string().trim().min(1);
 const strings = z.array(z.string());
 const dictionary = z.record(z.string(), z.unknown());
 
+export const gateCheckSchema = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("command"), command: id }),
+  z.strictObject({ type: z.literal("file"), path: id, contains: z.string().min(1).optional(), json: z.boolean().optional() }),
+]);
+
 // One structural contract for model output, local submissions and recovered plans.
 // Do not coerce counts, flags or identifiers from model-supplied data.
 export const planSchema = z.strictObject({
@@ -34,6 +39,7 @@ export const planSchema = z.strictObject({
     requires_human: z.boolean().optional(),
     phase: z.enum(["INIT", "CLASSIFY", "PLAN", "CONTRACT", "SPAWN", "EXECUTE", "REVIEW",
       "INTEGRATE", "FINAL_GATE", "DELIVER", "TERMINATED"]).optional(),
+    check: gateCheckSchema.optional(),
   })),
   style_guide: dictionary,
   adaptation_notes: strings.optional(),

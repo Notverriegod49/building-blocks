@@ -6,6 +6,10 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ### Added
 
+- Optional [workspaces and tools](docs/execution.md) for specialists: scoped file access and operator-configured commands. Off by default, and authorized again on `swarm_resume`.
+- Executable gates. A gate with a `check` is decided by a command or file check that the server runs.
+- `trust` and `evidence` on gate results, showing what each result rests on.
+- Truncated upstream deliverables carry an `artifact_ref`. Tool-capable specialists can read the full text, and `swarm://{id}/artifacts/{ref}` serves it to clients.
 - `swarm_validate_plan` checks a plan without installing it and reports every problem at once.
 - `failure_reason`, `top_issues` and `checkpoint_path` in autonomous results. `swarm_status` also reports the reason and checkpoint name, and `swarm_job_status` reports a short summary without model text.
 - `npm run smoke` and a manual **Provider smoke** workflow run one capped autonomous mission per configured provider.
@@ -19,6 +23,10 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ### Fixed
 
+- Models can now call a task's own tools when the task also needs structured output. The submit tool used to be forced, so other tools were never reachable.
+- A checkpoint that can no longer be saved fails the task instead of stopping the server process.
+- `swarm_resume` refuses to replace a swarm with an autonomous run in progress, and a rejected resume no longer stops an open swarm from saving.
+- Gemini tool calls keep unique IDs across turns, and results for parallel calls are sent together for Gemini and Anthropic.
 - When a team lead dispatched more tasks than matching specialists, every extra task went to the first specialist. Extra tasks now go to the least-loaded match.
 - The README no longer says there is no worker isolation. The HTTP gateway runs each session in its own process.
 

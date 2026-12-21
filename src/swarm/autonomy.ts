@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { indexGateResults } from "./gates.js";
+import { describeEvidence, freshEvidence } from "./gate-checks.js";
 import type {
   AcceptanceGate,
   AgentInstance,
@@ -133,6 +134,7 @@ const AUTONOMY_ADDENDUM = [
 ].join("\n");
 
 interface RunContext {
+  abort?: AbortSignal;
   coordinator: SwarmCoordinator;
   internals: CoordinatorInternals;
   sw: SwarmRecord;
@@ -331,6 +333,7 @@ export async function runAutonomousSwarm(
       state = { ...state, status: sw.final.status === "delivered" ? "delivered" : "terminated" };
       return buildResult(sw, state, new AutonomyCallGuard(sw.limits.max_concurrent_specialists, 0), coordinator.getBudget(sw.swarm_id), internals.budgets.get(sw.swarm_id));
     }
+    coordinator.assertExecutionAuthorized(sw);
   } else {
     // Human approval must refer to an already submitted plan.
     indexGateResults([], opts.human_gate_results, true);
@@ -345,7 +348,14 @@ export async function runAutonomousSwarm(
     suggestedPlan = init.suggested_plan;
     state.notes.push(...(init.warnings ?? []));
   }
+  // Covers startup too: onSwarm hands the ID to a caller before the loop begins.
+  return coordinator.whileRunning(sw.swarm_id, () => driveRun(coordinator, internals, sw, state, opts, resolved, suggestedPlan));
+}
 
+async function driveRun(
+  coordinator: SwarmCoordinator, internals: CoordinatorInternals, sw: SwarmRecord, state: AutonomyState,
+  opts: AutonomyOptions, resolved: RunContext["opts"], suggestedPlan: SwarmPlan | undefined
+): Promise<AutonomyResult> {
   if (sw.blackboard.plan) {
     internals.validatePlan(sw, sw.blackboard.plan, resolved, true);
   }
@@ -378,7 +388,7 @@ export async function runAutonomousSwarm(
           : 120_000,
     }
   );
-  const ctx: RunContext = { coordinator, internals, sw, state, guard, opts: resolved, drainChain: Promise.resolve() };
+  const ctx: RunContext = { abort: opts.abort, coordinator, internals, sw, state, guard, opts: resolved, drainChain: Promise.resolve() };
 
   internals.emit(sw, "autonomy_started", {
     mode: opts.swarm_id ? "continue" : "new",
@@ -641,7 +651,7 @@ function leadContext(ctx: RunContext, teamId: string, mail: MailWindow): Record<
     required_rework: unassignedRework(state, teamId)?.instruction,
     produces: team.produces,
     consumes: team.consumes,
-    specialists: team.specialists.map((s) => ({ agent_id: s.agent_id, role_id: s.role_id, title: s.title, status: s.status })),
+    specialists: team.specialists.map((s) => ({ agent_id: s.agent_id, role_id: s.role_id, title: s.title, status: s.status, ...(sw.execution ? { tools: s.tool_allowlist } : {}) })),
     contracts: contracts.map((c) => ({ contract_id: c.contract_id, from_team: c.from_team, to_team: c.to_team, artifact: c.artifact, format: c.format })),
     upstream_artifacts: collectUpstreamArtifacts(sw, teamId),
     existing_tasks: team.tasks.map((id) => ({ task_id: id, objective: sw.tasks[id].spec.objective.slice(0, 160), status: sw.tasks[id].status })),
@@ -883,6 +893,7 @@ async function runLeadLoop(ctx: RunContext, teamId: string, forceFollowUp = fals
         [
           "When required_rework is present, dispatch new mandatory tasks to fulfill it.",
           "Decompose your team mandate into narrow one-pass specialist tasks (one per specialist where possible).",
+          "A truncated upstream artifact carries an artifact_ref. The runtime lets a tool-capable specialist read the full text when the ref is in its inputs.",
           "Use depends_on_local (indices into your tasks array) to order dependent work; the runtime injects accepted upstream artifacts automatically.",
           "action: dispatch_tasks | request_input (ask orchestrator) | escalate (contract conflict/missing input) | complete (nothing to do).",
         ],
@@ -1209,6 +1220,10 @@ async function reviewAndDrain(ctx: RunContext, teamId: string): Promise<void> {
                   round: task.review_rounds + 1,
                   max_rounds: sw.limits.max_review_rounds,
                   prior_reviews: task.reviews,
+                  // Recorded by the runtime, so the lead can compare claims with actions.
+                  ...(sw.execution ? { tool_activity: (sw.tool_log ?? [])
+                    .filter((t) => t.task_id === task.task_id && t.attempt === task.execution_attempts).slice(-30)
+                    .map(({ tool, ok, detail }) => ({ tool, ok, ...detail })) } : {}),
                 }
               ),
               LEAD_REVIEW_SCHEMA
@@ -1286,6 +1301,14 @@ function evaluateGates(
   let allPassed = true;
 
   for (const gate of gates) {
+    const evidence = gate.check ? freshEvidence(sw, gate) : undefined;
+    if (gate.check && !evidence?.passed) {
+      // Not pending: approval can't rescue a failed check, so don't ask for it.
+      results.push({ gate_id: gate.gate_id, passed: false, notes: describeEvidence(evidence),
+        trust: evidence ? "executable" : "none", ...(evidence ? { evidence } : {}) });
+      allPassed = false;
+      continue;
+    }
     if (gate.requires_human) {
       const human = state.human_gates[gate.gate_id];
       if (!human) {
@@ -1294,17 +1317,22 @@ function evaluateGates(
         results.push({ gate_id: gate.gate_id, passed: false, notes: "Awaiting human decision (requires_human)." });
         continue;
       }
-      results.push({ gate_id: gate.gate_id, passed: human.passed, notes: human.notes ?? "Human decision recorded." });
+      results.push({ gate_id: gate.gate_id, passed: human.passed, notes: human.notes ?? "Human decision recorded.",
+        trust: "human_asserted", ...(evidence ? { evidence } : {}) });
       if (!human.passed) allPassed = false;
       continue;
     }
     const r = proposed.get(gate.gate_id);
-    let passed = r?.passed === true;
+    // A passed check needs no claim, but an explicit rejection still counts.
+    let passed = evidence ? r?.passed !== false : r?.passed === true;
     if (strict && blockingIssues.length > 0) passed = false;
     results.push({
       gate_id: gate.gate_id,
       passed,
-      notes: r?.notes ?? (passed ? "Evaluated by orchestrator." : "No passing evidence provided by orchestrator."),
+      notes: evidence && passed ? describeEvidence(evidence)
+        : r?.notes ?? (passed ? "Evaluated by orchestrator." : "No passing evidence provided by orchestrator."),
+      trust: evidence && passed ? "executable" : r ? "model_asserted" : "none",
+      ...(evidence ? { evidence } : {}),
     });
     if (!passed) allPassed = false;
   }
@@ -1324,6 +1352,8 @@ function integrationContext(ctx: RunContext, mail: MailWindow): Record<string, u
       return { team_id: t.team_id, optional: t.optional, status: t.status, task_count: tasks.length, by_status: byStatus };
     }),
     gates: sw.blackboard.plan?.gates ?? [],
+    // Present after a refused delivery. Shows why each check failed.
+    gate_evidence: sw.gate_evidence,
     human_gate_decisions: state.human_gates,
     escalations: state.escalations,
     open_issues: sw.blackboard.issues
@@ -1362,6 +1392,7 @@ async function integrationLoop(ctx: RunContext): Promise<void> {
         "INTEGRATE",
         [
           "All team lead loops have settled. Decide: deliver (with gate_results evidence for every gate), rework (targeted team instructions), escalate_human, or terminate.",
+          "The runtime runs every gate that has a check when you choose deliver. Its result decides that gate, so use rework to fix a failed check.",
           "requires_human gates can only pass via recorded human decisions; the runtime refuses delivery while they are pending or any gate fails.",
         ],
         integrationContext(ctx, mail)
@@ -1441,6 +1472,7 @@ async function integrationLoop(ctx: RunContext): Promise<void> {
 
     // deliver
     const pre = deliveryPreconditions(sw, state);
+    if (pre.ok) await coordinator.runGateChecks(sw.swarm_id, ctx.abort);
     const gateEval = evaluateGates(sw, state, evidence, ctx.opts.strict_gates);
     state.last_gate_results = gateEval.results;
     if (gateEval.pending.length > 0) {
@@ -1451,7 +1483,8 @@ async function integrationLoop(ctx: RunContext): Promise<void> {
     }
     if (!pre.ok || !gateEval.ok) {
       const failed = gateEval.results.filter((g) => !g.passed).map((g) => g.gate_id);
-      const refusal = `Delivery refused (round ${state.integration_rounds}): ${[...pre.problems, ...failed.map((g) => `gate ${g} failed`)].join("; ")}`;
+      const refusal = `Delivery refused (round ${state.integration_rounds}): ${[...pre.problems, ...gateEval.results.filter((g) => !g.passed)
+        .map((g) => `gate ${g.gate_id} failed${g.trust === "executable" ? ` (${g.notes})` : ""}`)].join("; ")}`;
       state.notes.push(refusal);
       internals.addIssue(sw, "warning", "orchestrator", "Delivery refused by runtime gates", refusal);
       internals.emit(sw, "autonomy_delivery_refused", { round: state.integration_rounds, problems: pre.problems, failed_gates: failed });

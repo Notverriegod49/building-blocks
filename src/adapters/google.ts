@@ -76,19 +76,19 @@ export class GoogleAdapter implements ProviderAdapter {
       }
     }
 
-    const contents = req.messages.map((m) => {
+    const contents: Array<{ role: string; parts: Array<Record<string, unknown>> }> = [];
+    req.messages.forEach((m, i) => {
       if (m.role === "tool") {
-        return {
-          role: "user",
-          parts: [
-            {
-              functionResponse: {
-                name: toolNameById.get(m.tool_call_id) ?? m.tool_call_id,
-                response: { result: contentToPlainText(m.content) },
-              },
-            },
-          ],
+        const part = {
+          functionResponse: {
+            name: toolNameById.get(m.tool_call_id) ?? m.tool_call_id,
+            response: { result: contentToPlainText(m.content) },
+          },
         };
+        // Results for one turn's parallel calls must arrive together.
+        if (req.messages[i - 1]?.role === "tool") contents.at(-1)!.parts.push(part);
+        else contents.push({ role: "user", parts: [part] });
+        return;
       }
       const role = m.role === "assistant" ? "model" : "user";
       const parts = m.content.map((p) => {
@@ -96,7 +96,7 @@ export class GoogleAdapter implements ProviderAdapter {
         if (p.type === "image") return { inlineData: { mimeType: p.media_type, data: p.data_base64 } };
         return { functionCall: { name: p.name, args: p.input } };
       });
-      return { role, parts };
+      contents.push({ role, parts });
     });
 
     const generationConfig: Record<string, unknown> = {};
@@ -152,7 +152,8 @@ export class GoogleAdapter implements ProviderAdapter {
         else if (p.functionCall && typeof p.functionCall === "object") {
           const fc = p.functionCall as Record<string, unknown>;
           toolCalls.push({
-            id: `gfc_${toolCalls.length}`,
+            // Results are matched to names by ID across turns, so IDs can't repeat.
+            id: `gfc_${toolNameById.size + toolCalls.length}`,
             name: String(fc.name ?? ""),
             input: (fc.args && typeof fc.args === "object" ? fc.args : {}) as Record<string, unknown>,
           });

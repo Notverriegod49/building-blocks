@@ -7,9 +7,11 @@ import { SwarmCoordinator, defaultCheckpoint, parseBroadcastAddress, resolveSafe
 import { AutonomousJobs, type JobLimits } from "./swarm/jobs.js";
 import type { AutonomyInitOptions, AutonomyOptions } from "./swarm/autonomy.js";
 import { getCoordinatorInternals } from "./swarm/autonomy-runtime.js";
-import { issuePaths, planIssues } from "./swarm/plan-schema.js";
+import { gateCheckSchema, issuePaths, planIssues } from "./swarm/plan-schema.js";
 import { budgetTrackerOptionsFromConfig } from "./routing/pipeline.js";
 import { VERSION } from "./version.js";
+import type { ExecutionConfig } from "./tools/workspace.js";
+import { findArtifact } from "./tools/specialist-tools.js";
 import type { BudgetConfig, ModelEntry, RoleProfile, SwarmPlan } from "./types.js";
 
 function jsonText(data: unknown) {
@@ -109,7 +111,21 @@ const PlanInput = z.object({
   adaptation_notes: z.array(z.string()).optional(),
 });
 
+const ExecutionSchema = z
+  .object({
+    workspace: z.string().describe("Existing directory, relative to the operator's execution root"),
+    allow: z.record(z.string(), z.array(z.string())).optional()
+      .describe('Tools by role_id, with "*" as the default: fs_list, fs_read, fs_search, fs_write, run_command. Omit for read-only access.'),
+    required_gates: z.array(z.strictObject({
+      gate_id: z.string(), owner: z.enum(["orchestrator", "team_lead"]).default("orchestrator"), criteria: z.array(z.string()),
+      requires_human: z.boolean().optional(), check: gateCheckSchema,
+    })).optional().describe("Executable gates that every plan for this swarm must keep"),
+  })
+  .describe("Give specialists tools in a workspace. Requires execution settings in the server config file. Not available over HTTP.");
+
 export interface CreateServerOptions {
+  /** Operator settings. Tool callers can't change them. */
+  execution?: ExecutionConfig;
   jobLimits?: JobLimits;
   requireUserMessages?: boolean;
   adapters?: AdapterRegistry;
@@ -160,6 +176,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     inheritAdapter,
     profiles: opts.profiles,
     initialModels: opts.initialModels,
+    execution: opts.execution,
   });
   const jobs = new AutonomousJobs(coordinator, opts.jobLimits);
   const priorClose = server.server.onclose;
@@ -237,6 +254,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
           .enum(["host_asserted", "user_only"])
           .optional()
           .describe("External swarm_message sender policy: host_asserted (default) allows the host to relay agent messages (marked host_asserted); user_only restricts external senders to from=user. Autonomous runs always refuse external agent impersonation."),
+        execution: ExecutionSchema.optional(),
       },
     },
     async (args) => {
@@ -452,7 +470,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
   server.registerTool(
     "swarm_merge",
     {
-      description: "Integrate accepted team deliverables in integration_order, evaluate final gates, assemble the FinalDeliverable, and publish it to swarm://{id}/final.",
+      description: "Integrate accepted team deliverables in integration_order, run any executable gate checks, evaluate final gates, assemble the FinalDeliverable, and publish it to swarm://{id}/final.",
       inputSchema: {
         swarm_id: z.string(),
         summary: z.string().optional(),
@@ -464,7 +482,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     },
     async (args) => {
       try {
-        return jsonText(coordinator.mergeSwarm(args));
+        return jsonText(await coordinator.checkAndMerge(args));
       } catch (e) {
         return errorResult(e);
       }
@@ -678,6 +696,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
           .enum(["host_asserted", "user_only"])
           .optional()
           .describe("External swarm_message sender policy (same as swarm_init). Autonomous runs always refuse external agent impersonation regardless."),
+        execution: ExecutionSchema.optional(),
         staffing: z
           .object({
             target_teams: z.number().int().positive().optional(),
@@ -724,6 +743,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
           skip_validation_pings: args.skip_validation_pings,
           checkpoint_path: args.checkpoint_path ?? automatic.path,
           message_policy: args.message_policy,
+          execution: args.execution,
         };
         // Explicit recovery opt-in, forwarded only when the caller sets it.
         // The intersection keeps this wiring compilable regardless of whether
@@ -823,6 +843,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
         "Resume a swarm from a checkpoint file (written via checkpoint_path). Requires coordinator.resumeSwarm from the runtime workstream. Continue autonomous execution afterwards with swarm_run_autonomous { swarm_id }. Returns only non-sensitive summary fields.",
       inputSchema: {
         checkpoint_path: z.string().describe("Path to the checkpoint JSON (must stay inside the configured checkpoint directory)."),
+        execution: ExecutionSchema.optional().describe("Needed again if the swarm used a workspace. The grants stored in the checkpoint file are never trusted."),
       },
     },
     async (args) => {
@@ -834,7 +855,8 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
           );
         }
         const safePath = resolveSafeCheckpointPath(args.checkpoint_path);
-        const record = await internals.resumeSwarm(safePath);
+        const record = await internals.resumeSwarm(safePath, { execution: args.execution });
+        const locked = coordinator.executionLocked(record);
         return jsonText({
           swarm_id: record.swarm_id,
           phase: record.phase,
@@ -842,7 +864,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
           tasks: Object.keys(record.tasks).length,
           has_final: Boolean(record.final),
           checkpoint_path: record.checkpoint_path ?? safePath,
-          next_step: "Call swarm_run_autonomous with { swarm_id } to continue autonomous execution.",
+          next_step: locked ?? "Call swarm_run_autonomous with { swarm_id } to continue autonomous execution.",
         });
       } catch (e) {
         return errorResult(e);
@@ -960,6 +982,17 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
   );
 
   server.registerResource(
+    "swarm_artifact",
+    new ResourceTemplate("swarm://{id}/artifacts/{ref}", { list: undefined }),
+    { description: "Accepted deliverable by content hash (the hex part of artifact_ref)", mimeType: "application/json" },
+    async (uri, vars) => {
+      const artifact = findArtifact(coordinator.getSwarm(String(vars.id)), decodeURIComponent(String(vars.ref)));
+      if (!artifact) throw new Error(`Unknown artifact "${vars.ref}"`);
+      return { contents: [{ uri: uri.href, mimeType: "application/json", text: JSON.stringify(artifact, null, 2) }] };
+    }
+  );
+
+  server.registerResource(
     "swarm_log",
     new ResourceTemplate("swarm://{id}/log", { list: undefined }),
     { description: "Full event, call, and decision log", mimeType: "application/json" },
@@ -970,7 +1003,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
           {
             uri: uri.href,
             mimeType: "application/json",
-            text: JSON.stringify({ events: sw.events, decisions: sw.blackboard.decisions, call_logs: sw.call_logs }, null, 2),
+            text: JSON.stringify({ events: sw.events, decisions: sw.blackboard.decisions, call_logs: sw.call_logs, tool_log: sw.tool_log ?? [] }, null, 2),
           },
         ],
       };

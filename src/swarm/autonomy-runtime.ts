@@ -3,6 +3,8 @@ import { planJsonSchema } from "./plan-schema.js";
 import type {
   AcceptanceGate,
   AgentInstance,
+  ExecutionInput,
+  GateResult,
   IssueEntry,
   JSONSchema,
   SwarmMessage,
@@ -15,6 +17,7 @@ import { SwarmAdapterError } from "../types.js";
 import type { BudgetTracker } from "../routing/pipeline.js";
 import { SPECIALIST_ENVELOPE_SCHEMA, assembleSpecialistPrompt } from "../prompts/assembler.js";
 import { redactSecrets } from "../security.js";
+import { artifactRef } from "../tools/specialist-tools.js";
 import type { SwarmCoordinator } from "./coordinator.js";
 
 /**
@@ -48,7 +51,7 @@ export interface CoordinatorInternals {
     details?: string
   ): void;
   runQueued?(swarmId: string): SwarmRecord | Promise<SwarmRecord>;
-  resumeSwarm?(checkpointPath: string): SwarmRecord | Promise<SwarmRecord>;
+  resumeSwarm?(checkpointPath: string, opts?: { execution?: ExecutionInput }): SwarmRecord | Promise<SwarmRecord>;
 }
 
 export function getCoordinatorInternals(coordinator: SwarmCoordinator): CoordinatorInternals {
@@ -370,10 +373,11 @@ const MAX_UPSTREAM_ARTIFACTS_PER_TEAM = 4;
 const MAX_TOTAL_UPSTREAM_ARTIFACTS = 8;
 const MAX_ARTIFACT_CHARS = 2000;
 
+/** Long deliverables become a preview plus a reference that artifact_read can resolve. */
 export function boundedDeliverable(value: unknown): unknown {
   const text = JSON.stringify(value ?? null);
   if (text.length <= MAX_ARTIFACT_CHARS) return value;
-  return { truncated: true, preview: text.slice(0, MAX_ARTIFACT_CHARS) };
+  return { truncated: true, preview: text.slice(0, MAX_ARTIFACT_CHARS), total_chars: text.length, artifact_ref: artifactRef(value) };
 }
 
 /** Accepted deliverables from contract-paired upstream teams, for lead context. */
@@ -778,7 +782,7 @@ export interface AutonomyState {
   mailbox_cursors: Record<string, number>;
   human_gates: Record<string, { passed: boolean; notes?: string; rework_round?: number }>;
   escalations: Array<{ team_id: string; task_id?: string; reason: string }>;
-  last_gate_results?: Array<{ gate_id: string; passed: boolean; notes?: string }>;
+  last_gate_results?: GateResult[];
   notes: string[];
   started_at: string;
   /** Redacted cause of the last unsuccessful stop. Cleared when a run continues. */

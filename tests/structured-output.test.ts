@@ -273,7 +273,7 @@ describe("Structured output: strategy ladder selection with wire evidence", () =
     assert.deepEqual(executorCalls, [], "the forced submit tool is an output channel, never an executable tool");
   });
 
-  it("tool_forced still runs ordinary tools before the submit call and maps tool results on the wire", async () => {
+  it("tool_submit lets the model choose ordinary tools before the submit call and maps tool results on the wire", async () => {
     process.env.SO_ANTHROPIC_KEY = TEST_KEY;
     let call = 0;
     const captured: Captured[] = [];
@@ -315,7 +315,8 @@ describe("Structured output: strategy ladder selection with wire evidence", () =
       },
     });
 
-    assert.equal(res.strategy_used, "tool_forced");
+    assert.equal(res.strategy_used, "tool_submit");
+    assert.deepEqual(captured[0].body.tool_choice, { type: "auto" }, "a forced submit would make lookup unreachable");
     assert.deepEqual(executed, [{ name: "lookup", input: { q: "x" } }]);
     assert.deepEqual(res.parsed_json, ENVELOPE);
     const secondMessages = captured[1].body.messages as Array<Record<string, unknown>>;
