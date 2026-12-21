@@ -99,8 +99,10 @@ export async function runChecks(
   return evidence;
 }
 
-async function runCommands(ws: Workspace, names: string[], signal: AbortSignal) {
+async function runCommands(ws: Workspace, names: string[], signal: AbortSignal): Promise<{ results: Map<string, CommandResult>; unstable?: string }> {
   const results = new Map<string, CommandResult>();
+  const unreliable = (why: string) => ({ results, unstable: `The result can't be relied on, because ${why}` });
+  const moving = "the check commands keep changing the workspace. Combine them into one command.";
   for (let pass = 1; ; pass++) {
     // Compare after every command: a change that a later command reverts would
     // otherwise go unnoticed, although the commands between them saw it.
@@ -110,16 +112,14 @@ async function runCommands(ws: Workspace, names: string[], signal: AbortSignal) 
       for (const name of names) {
         const result = await ws.run(name, signal);
         results.set(name, result);
-        // Later results can't matter once one command fails or leaves a process behind.
-        if (signal.aborted || result.still_running) return { results };
+        if (signal.aborted || result.still_running) return unreliable("the checks stopped early.");
         if (before !== undefined && !changed) changed = before !== await ws.snapshot();
       }
-      if (!changed || [...results.values()].some((r) => !r.ok)) return { results };
     } catch (e) {
-      return { results, unstable: `The result can't be relied on: ${publicError(e)} Combine the checks into one command.` };
+      return unreliable(`the workspace could not be compared: ${publicError(e)} Combine the checks into one command.`);
     }
-    if (pass === MAX_PASSES) {
-      return { results, unstable: "The result can't be relied on, because the check commands keep changing the workspace. Combine them into one command." };
-    }
+    if (!changed) return { results };
+    // A failure settles the batch, but passes from a changing pass prove nothing.
+    if (pass === MAX_PASSES || [...results.values()].some((r) => !r.ok)) return unreliable(moving);
   }
 }

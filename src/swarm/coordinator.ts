@@ -56,7 +56,7 @@ import { artifactRef, callTool, grantedTools, toolsForTask, validateGrants, type
 import { checkProblem, describeEvidence, freshEvidence, runChecks } from "./gate-checks.js";
 import { isDeepStrictEqual } from "node:util";
 import { getAutonomyState } from "./autonomy-runtime.js";
-import { acquireCheckpointLock, cleanupOrphanCheckpointTemps, readCheckpointLock, releaseCheckpointLock } from "./checkpoint-store.js";
+import { abandonCheckpointLock, acquireCheckpointLock, heldCheckpointLock, cleanupOrphanCheckpointTemps, readCheckpointLock, releaseCheckpointLock } from "./checkpoint-store.js";
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -1053,7 +1053,7 @@ export class SwarmCoordinator {
             await deferred.promise;
           }
         }
-        return existing;
+        return this.currentTask(existing);
       }
     }
 
@@ -1141,7 +1141,7 @@ export class SwarmCoordinator {
     const deferred = this.completionFor(sw, record.task_id);
     this.kickPump(sw);
     await deferred.promise;
-    return record;
+    return this.currentTask(record);
   }
 
   /** Validate depends_on references and reject cycles so the task graph stays a DAG. */
@@ -1675,7 +1675,7 @@ export class SwarmCoordinator {
     this.checkpoint(sw);
 
     return {
-      task,
+      task: this.currentTask(task),
       escalated,
       message,
       unblocked_tasks: unblocked,
@@ -1708,7 +1708,20 @@ export class SwarmCoordinator {
     return d;
   }
 
+  /** True once a resume has replaced this record. */
+  private superseded(sw: SwarmRecord): boolean {
+    const current = this.swarms.get(sw.swarm_id);
+    return current !== undefined && current !== sw;
+  }
+
+  /** The task as it stands now. A resume may have replaced the one a caller waited on. */
+  private currentTask(task: TaskRecord): TaskRecord {
+    return this.swarms.get(task.swarm_id)?.tasks[task.task_id] ?? task;
+  }
+
   private settleCompletion(sw: SwarmRecord, taskId: string): void {
+    // The resume already released this record's callers.
+    if (this.superseded(sw)) return;
     const m = this.completions.get(sw.swarm_id);
     const d = m?.get(taskId);
     if (d) {
@@ -1728,7 +1741,9 @@ export class SwarmCoordinator {
           task.completed_at = nowIso();
           this.transition(sw, task, "failed");
           this.addIssue(sw, "error", task.agent_id, `Task ${task.task_id} failed unexpectedly`, task.error.message);
-          this.checkpoint(sw);
+          // Saving may be what failed. Throwing here would be an unhandled
+          // rejection, which ends the server process.
+          try { this.checkpoint(sw); } catch { /* the issue above records the cause */ }
         }
       })
       .finally(() => {
@@ -1776,14 +1791,17 @@ export class SwarmCoordinator {
       } catch (e) {
         this.addIssue(sw, "error", "scheduler", `Scheduler pump failed: ${redactSecrets((e as Error).message)}`);
       } finally {
-        this.pumps.delete(sw.swarm_id);
-        if (dirty) this.kickPump(sw);
+        if (!this.superseded(sw)) {
+          this.pumps.delete(sw.swarm_id);
+          if (dirty) this.kickPump(sw);
+        }
       }
     };
     this.pumps.set(sw.swarm_id, { done: Promise.resolve().then(drain), wake });
   }
 
   private fillSlots(sw: SwarmRecord, settled: () => void): number {
+    if (this.superseded(sw)) return 0;
     let started = 0;
     for (const task of Object.values(sw.tasks)) {
       if (task.status !== "queued") continue;
@@ -2554,7 +2572,7 @@ export class SwarmCoordinator {
    */
   async resumeSwarm(checkpointPath: string, opts?: { execution?: ExecutionInput }): Promise<SwarmRecord> {
     const safePath = resolveSafeCheckpointPath(checkpointPath);
-    const owned = this.checkpointTokens.has(safePath);
+    const previousLock = heldCheckpointLock(safePath);
     let token: string;
     try {
       token = acquireCheckpointLock(safePath);
@@ -2579,16 +2597,20 @@ export class SwarmCoordinator {
         throw new Error(`Checkpoint "${safePath}" is not valid JSON.`);
       }
       sw = this.validateCheckpoint(parsed, safePath);
+      // Its loop would go on making decisions against the replaced record.
+      const open = this.swarms.get(sw.swarm_id);
+      if (this.autonomousOwners.has(sw.swarm_id) || (open && !open.final && getAutonomyState(open)?.status === "running")) {
+        throw new Error("This swarm has an autonomous run in progress on this server. Wait for it or cancel its job before resuming.");
+      }
       if (opts?.execution) {
         if (sw.final) throw new Error("This swarm is already final, so it can't use a workspace.");
         this.reauthorizeExecution(sw, opts.execution);
       }
     } catch (e) {
       // A rejected resume leaves neither state nor lock behind, and never
-      // mutates the prior checkpoint. If this coordinator already owned the
-      // checkpoint, its open swarm keeps the lock and can go on saving.
-      if (owned) this.checkpointTokens.set(safePath, token);
-      else releaseCheckpointLock(safePath, token);
+      // mutates the prior checkpoint. A swarm already open in this process gets
+      // its lock back and can go on saving.
+      abandonCheckpointLock(safePath, token, previousLock);
       throw e;
     }
     this.checkpointTokens.set(safePath, token);
@@ -2904,8 +2926,7 @@ export class SwarmCoordinator {
     if (!sw.checkpoint_path) return;
     // A resume replaced this record. Work still finishing on the old one must
     // not save over the resumed state.
-    const current = this.swarms.get(sw.swarm_id);
-    if (current && current !== sw) return;
+    if (this.superseded(sw)) return;
     const budget = this.budgets.get(sw.swarm_id);
     if (budget) sw.budget_snapshot = budget.snapshot(sw.config);
     sw.schema_version = CHECKPOINT_SCHEMA_VERSION;

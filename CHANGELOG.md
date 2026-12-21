@@ -24,6 +24,8 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 ### Fixed
 
 - Models can now call a task's own tools when the task also needs structured output. The submit tool used to be forced, so other tools were never reachable.
+- A checkpoint that can no longer be saved fails the task instead of stopping the server process.
+- `swarm_resume` refuses to replace a swarm with an autonomous run in progress, and a rejected resume no longer stops an open swarm from saving.
 - Gemini tool calls keep unique IDs across turns, and results for parallel calls are sent together for Gemini and Anthropic.
 - When a team lead dispatched more tasks than matching specialists, every extra task went to the first specialist. Extra tasks now go to the least-loaded match.
 - The README no longer says there is no worker isolation. The HTTP gateway runs each session in its own process.

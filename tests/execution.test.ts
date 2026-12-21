@@ -255,6 +255,9 @@ describe("several checks in one batch", () => {
     const reverted = await evidence(t, { good: write("good"), verify: 'process.exit(require("fs").readFileSync("state", "utf8") === "good" ? 0 : 1)', bad: write("bad") },
       [cmd("good"), cmd("verify"), cmd("bad")]);
     assert.equal(reverted.verify.passed, false, "a state that was reverted is not the delivered one");
+    const failing = await evidence(t, { good: write("good"), verify: 'process.exit(require("fs").readFileSync("state", "utf8") === "good" ? 0 : 1)', bad: `${write("bad")}; process.exit(1)` },
+      [cmd("good"), cmd("verify"), cmd("bad")]);
+    assert.deepEqual(Object.values(failing).map((e) => e.passed), [false, false, false]);
   });
 });
 
@@ -383,13 +386,39 @@ describe("resume", () => {
     assert.equal(Object.keys(env.read().tasks).length, 1);
   });
 
+  it("returns the lock to its real owner after another coordinator's resume is rejected", async (t) => {
+    const env = await saved(t);
+    const other = createBuildingBlocksServer({ adapters: env.registry, execution: { root: env.root, commands: { test: { argv: [process.execPath, "check.mjs"] } } } }).coordinator;
+    other.profiles.register(profile());
+    await other.resumeSwarm(env.name, { execution: env.init.execution });
+    await assert.rejects(env.coordinator.resumeSwarm(env.name, { execution: { workspace: "other" } }), /is in workspace/);
+    assert.equal((await other.dispatchTask(env.task)).status, "awaiting_review");
+    assert.equal(Object.values<any>(env.read().tasks)[0].status, "awaiting_review");
+    await env.coordinator.dispatchTask(env.task).catch(() => {});
+    assert.equal(Object.keys(env.read().tasks).length, 1, "the replaced coordinator can't save");
+  });
+
+  it("refuses to resume under a running autonomous mission", async (t) => {
+    const attempts: Promise<unknown>[] = [];
+    const name = `exec-auto-${Date.now()}.json`;
+    const env = setup(t, (req, turn, id) => {
+      if (turn === 1) attempts.push(env.coordinator.resumeSwarm(name).then(() => "resumed", (e) => e.message));
+      return fix(req, turn, id);
+    });
+    const run = await env.auto({ init: { ...env.init, checkpoint_path: name } });
+    assert.match(String(await attempts[0]), /autonomous run in progress/);
+    assert.equal(run.status, "delivered", run.failure_reason ?? "");
+  });
+
   it("doesn't let work from before a resume overwrite the resumed checkpoint", async (t) => {
     const env = await saved(t, { slow: { argv: [process.execPath, "-e", "setTimeout(() => {}, 60000)"] }, test: { argv: [process.execPath, "check.mjs"] } },
       (_req, turn) => turn === 1 ? { tool_calls: [use("run_command", { name: "slow" })] } : submit());
     const old = env.coordinator.dispatchTask(env.task);
     while (!env.read().tasks || !Object.values<any>(env.read().tasks).some((x) => x.status === "running")) await new Promise((r) => setTimeout(r, 10));
     const sw = await env.coordinator.resumeSwarm(env.name, { execution: env.init.execution });
-    await old;
+    assert.deepEqual([(await old).status, (await old).error!.retryable], ["failed", true], "the waiting caller sees the interruption");
+    // Queue behind the cancelled command, so its late callback has finished too.
+    await env.coordinator.runGateChecks(env.swarm_id);
     const task = Object.values<any>(env.read().tasks)[0];
     assert.equal(task.status, "failed");
     assert.match(task.error.message, /interrupted by restart/);
