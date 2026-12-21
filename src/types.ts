@@ -302,7 +302,67 @@ export interface TeamTemplate {
   does_not_own?: string[];
 }
 
+/**
+ * A check the runtime performs itself. Its result decides the gate, whatever a
+ * model claims. Commands are operator-configured names, never command lines.
+ */
+export type GateCheck =
+  | { type: "command"; command: string }
+  | { type: "file"; path: string; contains?: string; json?: boolean };
+
+export interface GateEvidence {
+  gate_id: string;
+  check: GateCheck;
+  passed: boolean;
+  summary: string;
+  exit_code?: number | null;
+  output_excerpt?: string;
+  /** Hash of the checked file. */
+  sha256?: string;
+  duration_ms: number;
+  /** Identifies the work the check ran against. */
+  fingerprint: string;
+  checked_at: string;
+}
+
+/** What a gate result rests on. Only "executable" was verified by the runtime. */
+export type GateTrust = "executable" | "human_asserted" | "host_asserted" | "model_asserted" | "issue_scan" | "none";
+
+export interface GateResult {
+  gate_id: string;
+  passed: boolean;
+  notes?: string;
+  trust?: GateTrust;
+  evidence?: GateEvidence;
+}
+
+/** What a caller asks for. Omitted grants default to read-only access. */
+export type ExecutionInput = Omit<SwarmExecution, "allow" | "required_gates"> & { allow?: Record<string, string[]>; required_gates?: AcceptanceGate[] };
+
+/** Per-swarm opt-in to the server's operator-configured execution root. */
+export interface SwarmExecution {
+  /** Existing directory, relative to the execution root. */
+  workspace: string;
+  /** Tool names by role ID. "*" is the default for roles without an entry. */
+  allow: Record<string, string[]>;
+  /** Gates every plan for this swarm must keep. Each needs a check. */
+  required_gates?: AcceptanceGate[];
+}
+
+export interface ToolLogEntry {
+  timestamp: string;
+  task_id: string;
+  agent_id: string;
+  attempt: number;
+  tool: string;
+  ok: boolean;
+  duration_ms: number;
+  /** Bounded and redacted. File contents are represented by size and hash. */
+  detail: Record<string, unknown>;
+}
+
 export interface AcceptanceGate {
+  check?: GateCheck;
   gate_id: string;
   owner: "orchestrator" | "team_lead";
   criteria: string[];
@@ -504,6 +564,8 @@ export interface ArtifactRecord {
   produced_by?: ProducedBy;
   objective: string;
   accepted_at: string;
+  /** "sha256:<hex>" of the serialized deliverable. Absent from older checkpoints. */
+  content_ref?: string;
 }
 
 export interface TaskRecord {
@@ -693,7 +755,7 @@ export interface FinalDeliverable {
   summary: string;
   integration_order: string[];
   team_deliverables: TeamDeliverable[];
-  gate_results: Array<{ gate_id: string; passed: boolean; notes?: string }>;
+  gate_results: GateResult[];
   known_issues: string[];
   usage: BudgetSnapshot;
   models_used: Record<string, { provider: string; model_used: string; calls: number }>;
@@ -745,6 +807,11 @@ export interface SwarmRecord {
   checkpoint_path?: string;
   /** Versioned registry of accepted deliverables, keyed by task_id. */
   artifacts?: Record<string, ArtifactRecord>;
+  execution?: SwarmExecution;
+  /** Counts file writes and commands, so older gate evidence can be recognized. */
+  workspace_revision?: number;
+  tool_log?: ToolLogEntry[];
+  gate_evidence?: Record<string, GateEvidence>;
   /** Last persisted budget snapshot, used to restore accounting on recovery. */
   budget_snapshot?: BudgetSnapshot;
   /** Checkpoint schema version for validated restart recovery. */

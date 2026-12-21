@@ -1228,8 +1228,22 @@ export class CallPipeline {
     const req = structuredClone(baseReq);
     const SUBMIT_TOOL = "__submit_structured_output";
 
+    // Forcing the submit tool (or a native response format) would stop the model
+    // from ever calling the task's own tools. Offer both and let it choose.
+    if (!caps.tool_calling) delete req.tools;
+    const usesTools = Boolean(req.tools?.length && callbacks?.toolExecutor);
+
     if (wantsJson) {
-      if (caps.structured_output === "native_schema" && schema) {
+      if (usesTools && schema) {
+        strategy = "tool_submit";
+        delete req.response_format;
+        req.tools = [
+          ...req.tools!,
+          { name: SUBMIT_TOOL, description: "Submit the final JSON output when the task is finished.", input_schema: schema },
+        ];
+        req.tool_choice = "auto";
+        req.system += `\n\nWhen the task is finished, call ${SUBMIT_TOOL} once with the final JSON output.`;
+      } else if (caps.structured_output === "native_schema" && schema) {
         strategy = "native_schema";
       } else if (caps.tool_calling && schema) {
         strategy = "tool_forced";
@@ -1253,7 +1267,9 @@ export class CallPipeline {
     while (
       response.tool_calls.length > 0 &&
       callbacks?.toolExecutor &&
-      !(strategy === "tool_forced" && response.tool_calls.some((tc) => tc.name === SUBMIT_TOOL))
+      !(strategy === "tool_submit"
+        ? response.tool_calls.every((tc) => tc.name === SUBMIT_TOOL)
+        : strategy.startsWith("tool_") && response.tool_calls.some((tc) => tc.name === SUBMIT_TOOL))
     ) {
       iterations += 1;
       if (iterations > limits.max_tool_iterations) {
@@ -1279,7 +1295,11 @@ export class CallPipeline {
       });
 
       for (const tc of response.tool_calls) {
-        const result = await callbacks.toolExecutor(tc);
+        // A report sent alongside other calls was written before their results
+        // existed. Run those calls and ask for the report again.
+        const result = strategy === "tool_submit" && tc.name === SUBMIT_TOOL
+          ? { ok: false, error: "Not accepted. Submit on its own, after you have read the results of your other tool calls." }
+          : await callbacks.toolExecutor(tc);
         req.messages.push({
           role: "tool",
           tool_call_id: tc.id,
@@ -1287,6 +1307,8 @@ export class CallPipeline {
         });
       }
 
+      // Leave room to report instead of losing the work to the iteration cap.
+      if (strategy === "tool_submit" && iterations === limits.max_tool_iterations) req.tool_choice = { name: SUBMIT_TOOL };
       response = await callModel(req);
     }
 
@@ -1297,7 +1319,10 @@ export class CallPipeline {
     // Extract & validate JSON; repair once on the same model if malformed
     const extractAndCheck = (resp: NormalizedResponse): { ok: true; data: unknown } | { ok: false; err: string } => {
       let candidate: unknown = undefined;
-      if (strategy === "tool_forced") {
+      if (strategy === "tool_submit" && resp.tool_calls.some((tc) => tc.name !== SUBMIT_TOOL)) {
+        return { ok: false, err: `Call only ${SUBMIT_TOOL}. The other tool calls did not run.` };
+      }
+      if (strategy.startsWith("tool_")) {
         const forced = resp.tool_calls.find((tc) => tc.name === SUBMIT_TOOL);
         if (forced) candidate = forced.input;
       }
@@ -1368,6 +1393,7 @@ export class CallPipeline {
 
     // Re-prompt once on the same model with the exact parse/validation error
     const repairReq = structuredClone(req);
+    if (strategy === "tool_submit") repairReq.tool_choice = { name: SUBMIT_TOOL };
     const actionNote = decision.reworkRequired ? ' Preserve action "rework" and correct the rework targets.' : "";
     const truncationNote =
       response.stop_reason === "max_tokens"

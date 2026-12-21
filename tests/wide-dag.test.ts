@@ -277,7 +277,10 @@ describe("Upstream artifact truncation through real execution", () => {
 
     const injected = (sw.tasks[dependent.task_id].spec.inputs as Record<string, any>).upstream_artifacts[root.task_id];
     const expectedPreview = JSON.stringify(rootDeliverable).slice(0, 2000);
-    assert.deepEqual(injected.deliverable, { truncated: true, preview: expectedPreview });
+    assert.deepEqual(injected.deliverable, {
+      truncated: true, preview: expectedPreview, total_chars: JSON.stringify(rootDeliverable).length,
+      artifact_ref: sw.artifacts![root.task_id].content_ref,
+    });
     assert.equal(injected.deliverable.preview.length, 2000);
     assert.ok(!JSON.stringify(injected.deliverable).includes("TAIL_SENTINEL"), "injected artifact is bounded, not the full long tail");
 

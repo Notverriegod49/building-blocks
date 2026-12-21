@@ -30,7 +30,7 @@ Always run `npm run build` and `npm test` after modifying `src/`. If you edit `s
 | `src/index.ts` | Stdio CLI entrypoint (`#!/usr/bin/env node`), `--config` / `BUILDING_BLOCKS_CONFIG` loader |
 | `src/gateway/` | Optional loopback HTTP gateway with isolated sessions and tenant authentication. See [setup](docs/gateway.md). |
 | `src/swarm/jobs.ts` | Bounded session queue, job deadlines, event pagination, cancellation and foreground progress |
-| `src/server.ts` | Thin MCP wiring (`McpServer`, `ResourceTemplate`, `zod` schemas) for 21 tools including `swarm_job_status` and `swarm_job_cancel`, 12 resources, 3 prompts |
+| `src/server.ts` | Thin MCP wiring (`McpServer`, `ResourceTemplate`, `zod` schemas) for 21 tools including `swarm_job_status` and `swarm_job_cancel`, 13 resources, 3 prompts |
 | `src/types.ts` | All shared TypeScript interfaces, error taxonomy, and `SwarmAdapterError` |
 | `src/security.ts` | `validateApiKeyEnvName`, `readApiKey`, `redactSecrets`, `buildDataDisclosure` |
 | `src/adapters/` | `ProviderAdapter` implementations (`inherit`, `anthropic`, `openai`, `google`, `openai_compatible`, `mock`) and `AdapterRegistry` |
@@ -38,6 +38,8 @@ Always run `npm run build` and `npm test` after modifying `src/`. If you edit `s
 | `src/prompts/assembler.ts` | L0–L7 prompt builders, unknown-domain meta-prompt, `SPECIALIST_ENVELOPE_SCHEMA`, prompt adapter hook |
 | `src/routing/router.ts` | `normalizeSwarmConfig`, 7-point `validateConfig`, `detectFallbackCycles`, `resolve`, `validateAssistedPlan` |
 | `src/routing/pipeline.ts` | `BudgetTracker` (atomic reserve/settle/release/restore), `ConcurrencyScheduler` (direct-handoff semaphores, abortable waits), `CallPipeline` (strategy ladder, Ajv validation, 1x repair, tool loop, retries/fallbacks, per-agent/provider/model locks) |
+| `src/tools/` | Workspace confinement, file and command tools, per-role grants, artifact references. See the [execution guide](docs/execution.md) |
+| `src/swarm/gate-checks.ts` | Executable gate checks, evidence and freshness |
 | `src/swarm/coordinator.ts` | `SwarmCoordinator`: strict task state machine (`TASK_TRANSITIONS`), scheduler pump (`drainQueue`/`runQueued`), artifact registry, scoped mailboxes with consumption receipts, blackboard, contracts, messaging enforcement, spawning, idempotent dispatch (preallocated `task_id`), review, enforced merge, atomic checkpoints, `resumeSwarm` recovery, consented `retryInterruptedTask` (attempt cap `MAX_INTERRUPTED_TASK_ATTEMPTS` = 3), `resolveSafeCheckpointPath` |
 | `src/swarm/autonomy.ts` | `runAutonomousSwarm`: orchestrator planning/integration loops, parallel lead decompose/dispatch/review loops, delivery preconditions, human-gate pauses, interrupted-task pause/consent handling (`retry_interrupted`), lead-plan ↔ task-ID reconciliation |
 | `src/swarm/autonomy-runtime.ts` | `AutonomyCallGuard` (shared cross-tier semaphore + call cap over admitted logical executions and logged provider attempts), mailbox cursors + `consumed_by`/`consumed_at` receipts, bounded artifact propagation, tier decision JSON schemas, persisted `AutonomyState` (blackboard `kv.autonomy`), queued-task fallback executor |
@@ -67,6 +69,15 @@ Always run `npm run build` and `npm test` after modifying `src/`. If you edit `s
 10. **Concurrency & agent identity**: One in-flight call per agent identity (outer lock held across retries and fallbacks), a per-swarm specialist cap (`max_concurrent_specialists`), and per-provider/per-model caps acquired per attempt with swarm-scoped lock keys (different swarms' caps must never collide). Keep the semaphore's direct slot-handoff semantics and sorted, deduped lock keys (deadlock avoidance); never reintroduce decrement-then-wake patterns.
 11. **Checkpoint & resume safety**: `checkpoint_path` must pass `resolveSafeCheckpointPath` (confined to `BUILDING_BLOCKS_CHECKPOINT_DIR` or `<cwd>/.building-blocks-checkpoints`, `.json` suffix). Checkpoint writes stay atomic (temp → fsync → rename) and secret-redacted, with a budget snapshot. Recovery must never re-execute accepted work: interrupted `running` tasks become failed-interrupted (`interrupted_at` marker) and are never auto-re-run — retry requires explicit consent (`retry_interrupted: true` on a continue run, or `retryInterruptedTask`), preserves the task ID/spec/review history, and is bounded by `MAX_INTERRUPTED_TASK_ATTEMPTS` (3, the interrupted attempt counts). Dispatch with a preallocated `task_id` is idempotent: existing tasks are adopted, never duplicated or silently re-executed. `BudgetTracker.restore` refuses to run while reservations are in flight.
 12. **Autonomy runtime boundaries**: All tier reasoning calls go through `CallPipeline` under the shared `AutonomyCallGuard` (one concurrency semaphore across orchestrator/lead/specialist tiers; `max_model_calls` refuses admission once either admitted logical executions or logged provider attempts reach the cap — exact for logical executions, a floor for provider round-trips). Tier decisions are Ajv-validated JSON executed mechanically by the runtime — reasoning models never call tools directly. Mailbox consumption records receipts exactly once (`consumed_by`/`consumed_at` + `message_consumed`); never re-stamp or re-emit consumed messages. Persist progress with `saveAutonomyState` (blackboard `kv.autonomy`, version 1), including the lead-plan ↔ task-ID mapping checkpointed before dispatch, so continuing after a pause or resume never duplicates accepted work. A continue run with interrupted tasks must pause (`awaiting_human`) before any lead loop unless `retry_interrupted` consent is given. Keep delivery preconditions and human-gate pauses intact: no delivery while a `requires_human` gate is pending or any gate fails.
+
+## Execution Rules
+
+- Execution stays off unless the operator config has an `execution` section. Never accept a root, argument list or environment variable from a tool call or a model.
+- Resolve every workspace path through `Workspace`. It checks syntax, then the real location, including links and Windows short names.
+- Only runtime evidence can pass a gate that has a `check`. Missing, stale or failed evidence fails closed on every merge path.
+- Never trust execution settings from a checkpoint. `reauthorizeExecution` rebuilds them from the caller and the live profile.
+- Return tool refusals to the model as data, and log every call without file contents.
+- Tool output is untrusted. Keep the warning in the specialist prompt.
 
 ## Testing Rules
 

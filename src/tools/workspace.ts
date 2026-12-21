@@ -1,0 +1,320 @@
+import { createHash, randomUUID } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { redactSecrets } from "../security.js";
+import { runCommand, type CommandResult, type CommandSpec } from "./command.js";
+
+/** Operator-owned settings from the server config file. Never accepted from a tool call. */
+export interface ExecutionConfig {
+  /** Absolute directory that contains every workspace. */
+  root: string;
+  commands?: Record<string, CommandSpec>;
+}
+
+const MAX_FILE_BYTES = 2 * 1024 * 1024;
+export const MAX_READ_CHARS = 20_000;
+const MAX_ENTRIES = 500;
+const MAX_MATCHES = 100;
+const MAX_SEARCH_FILES = 5_000;
+const NAME = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+const SKIPPED_DIRS = new Set(["node_modules"]);
+const MAX_SNAPSHOT_FILES = 20_000;
+const MAX_SNAPSHOT_BYTES = 256 * 1024 * 1024;
+// Links and pipes are rejected after opening. Windows has neither flag.
+const OPEN_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+
+export const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
+
+const inside = (parent: string, child: string) => {
+  const rel = path.relative(parent, child);
+  return rel === "" || (!rel.startsWith(`..${path.sep}`) && rel !== ".." && !path.isAbsolute(rel));
+};
+
+/**
+ * Git metadata can execute code on the host (hooks, config), and dotenv files
+ * hold secrets that would be sent to a model provider.
+ */
+function isProtected(name: string): boolean {
+  const lower = name.toLowerCase();
+  return lower === ".git" || (/^\.env(\..+)?$/.test(lower) && !/\.(example|sample|template)$/.test(lower));
+}
+
+const protectedPath = (root: string, real: string) => path.relative(root, real).split(path.sep).some(isProtected);
+
+/** Syntax check shared by plan validation and execution. Returns normalized segments. */
+export function relativeSegments(input: string): string[] {
+  if (typeof input !== "string" || input.includes("\0")) throw new Error("Path must be a string without null bytes.");
+  const segments = input.replace(/\\/g, "/").split("/").filter((s) => s !== "" && s !== ".");
+  if (/^[\\/]/.test(input) || segments.some((s) => s === ".." || s.includes(":"))) {
+    throw new Error(`Path "${input}" must be relative and stay inside the workspace.`);
+  }
+  for (const s of segments) {
+    // Windows strips trailing dots and spaces and maps device names, so the
+    // checked name would differ from the opened one.
+    if (/[. ]$/.test(s) || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(s)) throw new Error(`Path "${input}" uses a reserved name.`);
+    if (isProtected(s)) throw new Error(`Path "${input}" is protected.`);
+  }
+  return segments;
+}
+
+const UNSAFE = "This workspace is locked because an earlier command may still be running in it. The operator must stop that process and restart the server.";
+
+export class Workspace {
+  private chain: Promise<unknown> = Promise.resolve();
+  /** Set when a command's processes could not be confirmed gone. Cleared only by a restart. */
+  unsafe = false;
+
+  constructor(readonly root: string, private readonly commands: Record<string, CommandSpec>) {}
+
+  /** File tools, commands and gate checks take turns, so none sees another's half-finished change. */
+  exclusive<T>(fn: () => T | Promise<T>): Promise<T> {
+    const run = this.chain.then(() => {
+      if (this.unsafe) throw new Error(UNSAFE);
+      return fn();
+    });
+    this.chain = run.catch(() => undefined);
+    return run;
+  }
+
+  private display(target: string): string {
+    return path.relative(this.root, target).split(path.sep).join("/") || ".";
+  }
+
+  /** Resolve a path and check where it really lands, following links and Windows short names. */
+  private resolve(input: string): string {
+    const target = path.join(this.root, ...relativeSegments(input));
+    let existing = target;
+    while (!fs.lstatSync(existing, { throwIfNoEntry: false })) existing = path.dirname(existing);
+    let real: string;
+    try {
+      real = fs.realpathSync.native(existing);
+    } catch {
+      throw new Error(`Path "${input}" goes through a broken link.`);
+    }
+    if (!inside(this.root, real)) throw new Error(`Path "${input}" leaves the workspace through a link.`);
+    if (protectedPath(this.root, real)) throw new Error(`Path "${input}" is protected.`);
+    return path.join(real, path.relative(existing, target));
+  }
+
+  /**
+   * Read a regular file through one handle. The size and type come from the
+   * open file, and its real path is checked again after opening, so swapping the
+   * path between the checks and the read doesn't redirect it.
+   */
+  private readRegular(target: string, label: string): Buffer {
+    const fd = fs.openSync(target, OPEN_FLAGS);
+    try {
+      const info = fs.fstatSync(fd, { bigint: true });
+      if (!info.isFile()) throw new Error(`"${label}" is not a file.`);
+      if (info.size > MAX_FILE_BYTES) throw new Error(`File "${label}" exceeds ${MAX_FILE_BYTES} bytes.`);
+      const real = fs.realpathSync.native(target);
+      if (!inside(this.root, real) || protectedPath(this.root, real) || fs.statSync(real, { bigint: true }).ino !== info.ino) {
+        throw new Error(`"${label}" changed while it was being opened. Try again.`);
+      }
+      const data = Buffer.alloc(Number(info.size));
+      let used = 0;
+      for (let n = 1; n > 0 && used < data.length; used += n) n = fs.readSync(fd, data, used, data.length - used, used);
+      return data.subarray(0, used);
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+
+  private load(input: string): { target: string; data: Buffer; text: string } {
+    const target = this.resolve(input);
+    const stat = fs.statSync(target, { throwIfNoEntry: false });
+    if (!stat) throw new Error(`File "${input}" does not exist.`);
+    // Opening a directory reports a different error on each platform.
+    if (!stat.isFile()) throw new Error(`"${input}" is not a file.`);
+    const data = this.readRegular(target, input);
+    if (data.includes(0)) throw new Error(`File "${input}" is binary.`);
+    return { target, data, text: data.toString("utf8") };
+  }
+
+  read(input: string, offset = 0, limit = MAX_READ_CHARS) {
+    const { target, data, text } = this.load(input);
+    return { path: this.display(target), sha256: sha256(data), bytes: data.length, ...page(redactSecrets(text), offset, limit) };
+  }
+
+  /** Contents for a gate check, without redaction or paging. */
+  readForCheck(input: string) {
+    const { data, text } = this.load(input);
+    return { text, sha256: sha256(data) };
+  }
+
+  private *walk(dir: string, recursive: boolean): Generator<{ file: string; directory: boolean }> {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      // Links are listed by neither tool. Reading one directly still goes through resolve().
+      if (!(entry.isFile() || entry.isDirectory()) || isProtected(entry.name)) continue;
+      const file = path.join(dir, entry.name);
+      yield { file, directory: entry.isDirectory() };
+      if (recursive && entry.isDirectory() && !SKIPPED_DIRS.has(entry.name)) yield* this.walk(file, true);
+    }
+  }
+
+  list(input = ".", recursive = false) {
+    const target = this.resolve(input);
+    if (!fs.statSync(target, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`"${input}" is not a directory.`);
+    const entries: string[] = [];
+    let truncated = false;
+    for (const { file, directory } of this.walk(target, recursive)) {
+      if (entries.length >= MAX_ENTRIES) { truncated = true; break; }
+      entries.push(this.display(file) + (directory ? "/" : ""));
+    }
+    return { path: this.display(target), entries, truncated };
+  }
+
+  search(query: string, input = ".") {
+    if (!query) throw new Error("query must not be empty.");
+    const target = this.resolve(input);
+    const stat = fs.statSync(target, { throwIfNoEntry: false });
+    if (!stat) throw new Error(`"${input}" does not exist.`);
+    const matches: Array<{ path: string; line: number; text: string }> = [];
+    let scanned = 0;
+    let truncated = false;
+    const files = stat.isDirectory() ? this.walk(target, true) : [{ file: target, directory: false }];
+    scan: for (const { file, directory } of files) {
+      if (directory) continue;
+      if (++scanned > MAX_SEARCH_FILES) { truncated = true; break; }
+      let data: Buffer;
+      try { data = this.readRegular(file, this.display(file)); }
+      catch { continue; }
+      if (data.includes(0)) continue;
+      for (const [i, line] of data.toString("utf8").split("\n").entries()) {
+        if (!line.includes(query)) continue;
+        if (matches.length >= MAX_MATCHES) { truncated = true; break scan; }
+        matches.push({ path: this.display(file), line: i + 1, text: redactSecrets(line.trim()).slice(0, 240) });
+      }
+    }
+    return { matches, truncated };
+  }
+
+  /**
+   * Create a file, or replace one the caller has read. The hash requirement
+   * stops parallel specialists from silently overwriting each other.
+   */
+  write(input: string, content: string, expected?: string) {
+    if (typeof content !== "string") throw new Error("content must be a string.");
+    const data = Buffer.from(content, "utf8");
+    if (data.length > MAX_FILE_BYTES) throw new Error(`content exceeds ${MAX_FILE_BYTES} bytes.`);
+    if (relativeSegments(input).length === 0) throw new Error("path must name a file.");
+    const target = this.resolve(input);
+    const stat = fs.statSync(target, { throwIfNoEntry: false });
+    if (stat && !stat.isFile()) throw new Error(`"${input}" is not a file.`);
+    const current = stat ? sha256(this.readRegular(target, input)) : undefined;
+    if (current && !expected) throw new Error(`"${input}" already exists. Read it and pass its sha256 as expected_sha256.`);
+    if (expected && expected !== current) {
+      throw new Error(current ? `"${input}" changed since you read it. Read it again before writing.` : `"${input}" no longer exists.`);
+    }
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const parent = fs.realpathSync.native(path.dirname(target));
+    if (!inside(this.root, parent) || protectedPath(this.root, parent)) throw new Error(`Path "${input}" leaves the workspace through a link.`);
+    const temp = path.join(path.dirname(target), `.${randomUUID()}.tmp`);
+    try {
+      fs.writeFileSync(temp, data, { flag: "wx", mode: stat ? stat.mode & 0o777 : 0o644 });
+      fs.renameSync(temp, target);
+    } catch (e) {
+      fs.rmSync(temp, { force: true });
+      throw e;
+    }
+    return { path: this.display(target), sha256: sha256(data), bytes: data.length, created: !stat };
+  }
+
+  /**
+   * Hash of every file's contents, to tell whether a command changed anything.
+   * Skips .git and node_modules. Throws when the workspace is too large to hash.
+   */
+  async snapshot(): Promise<string> {
+    const lines: string[] = [];
+    let total = 0;
+    const visit = async (dir: string): Promise<void> => {
+      for (const entry of await fs.promises.readdir(dir, { withFileTypes: true })) {
+        const name = entry.name.toLowerCase();
+        if (name === ".git" || SKIPPED_DIRS.has(name)) continue;
+        const file = path.join(dir, entry.name);
+        const at = this.display(file);
+        if (entry.isDirectory()) await visit(file);
+        else if (entry.isSymbolicLink()) lines.push(`link ${at} ${await fs.promises.readlink(file)}`);
+        else if (entry.isFile()) {
+          total += (await fs.promises.stat(file)).size;
+          if (lines.length >= MAX_SNAPSHOT_FILES || total > MAX_SNAPSHOT_BYTES) throw new Error("The workspace is too large to compare between commands.");
+          lines.push(`file ${at} ${sha256(await fs.promises.readFile(file))}`);
+        }
+      }
+    };
+    await visit(this.root);
+    return sha256(JSON.stringify(lines.sort()));
+  }
+
+  async run(name: string, signal?: AbortSignal): Promise<CommandResult> {
+    if (!Object.hasOwn(this.commands, name)) {
+      throw new Error(`Unknown command "${name}". Available: ${Object.keys(this.commands).join(", ") || "none"}.`);
+    }
+    const result = await runCommand(this.commands[name], this.root, signal);
+    if (result.still_running) this.unsafe = true;
+    return result;
+  }
+}
+
+/** Node's filesystem messages contain absolute host paths. Keep only the code. */
+export function publicError(e: unknown): string {
+  const err = e as NodeJS.ErrnoException;
+  return err.syscall ? `File operation failed (${err.code}).` : redactSecrets(err.message);
+}
+
+/** A bounded slice of text with the offset to continue from. */
+export function page(text: string, offset = 0, limit = MAX_READ_CHARS) {
+  if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1) {
+    throw new Error("offset must be a non-negative integer and limit a positive integer.");
+  }
+  const end = Math.min(text.length, offset + Math.min(limit, MAX_READ_CHARS));
+  return { offset, text: text.slice(offset, end), total_chars: text.length, next_offset: end < text.length ? end : null };
+}
+
+export class ExecutionRuntime {
+  readonly root: string;
+  readonly commands: Record<string, CommandSpec>;
+  private readonly open = new Map<string, Workspace>();
+
+  constructor(config: ExecutionConfig) {
+    if (!config || typeof config.root !== "string" || !path.isAbsolute(config.root)) {
+      throw new Error("execution.root must be an absolute path.");
+    }
+    if (!fs.statSync(config.root, { throwIfNoEntry: false })?.isDirectory()) throw new Error("execution.root must be an existing directory.");
+    this.root = fs.realpathSync.native(config.root);
+    this.commands = Object.create(null) as Record<string, CommandSpec>;
+    for (const [name, spec] of Object.entries(config.commands ?? {})) {
+      if (!NAME.test(name)) throw new Error(`Invalid execution command name "${name}".`);
+      if (!Array.isArray(spec?.argv) || !spec.argv.length || spec.argv.some((a) => typeof a !== "string") || !spec.argv[0]) {
+        throw new Error(`execution.commands.${name}.argv must be a non-empty array of strings.`);
+      }
+      const ms = spec.timeout_ms;
+      if (ms !== undefined && (!Number.isSafeInteger(ms) || ms < 1 || ms > 3_600_000)) {
+        throw new Error(`execution.commands.${name}.timeout_ms must be between 1 and 3600000.`);
+      }
+      this.commands[name] = { argv: [...spec.argv], description: spec.description, timeout_ms: ms };
+    }
+  }
+
+  workspace(name: string): Workspace {
+    const target = path.join(this.root, ...relativeSegments(name));
+    if (!fs.statSync(target, { throwIfNoEntry: false })?.isDirectory()) {
+      throw new Error(`Workspace "${name}" must be an existing directory under the configured execution root.`);
+    }
+    const real = fs.realpathSync.native(target);
+    if (!inside(this.root, real)) throw new Error(`Workspace "${name}" leaves the execution root through a link.`);
+    if (protectedPath(this.root, real)) throw new Error(`Workspace "${name}" is protected.`);
+    for (const other of this.open.values()) {
+      if (other.unsafe && (inside(other.root, real) || inside(real, other.root))) throw new Error(UNSAFE);
+    }
+    let ws = this.open.get(real);
+    if (!ws) this.open.set(real, ws = new Workspace(real, this.commands));
+    return ws;
+  }
+
+  /** Nested workspaces share files, so they conflict as well. */
+  overlaps(a: string, b: string): boolean {
+    const [x, y] = [this.workspace(a).root, this.workspace(b).root];
+    return inside(x, y) || inside(y, x);
+  }
+}

@@ -1,0 +1,104 @@
+# Workspaces, tools and executable gates
+
+Specialists normally return text. With execution enabled, they can also read, change and test files, and the server can check the result itself before it accepts a delivery.
+
+Execution is off by default. The operator enables it in the server config file, and each swarm then opts in. It isn't available over the HTTP gateway.
+
+> **`fs_write` with `run_command` lets a model run code on your machine.** A specialist can change a file that your test command then executes, with your user's permissions and network access. The checks below limit mistakes. They are not a sandbox. Use a disposable checkout, and run the server in a container or VM when you don't trust the model, the prompt or the files.
+
+## 1. Enable it on the server
+
+Add an `execution` section to the file you pass with `--config`:
+
+```json
+{
+  "models": {},
+  "execution": {
+    "root": "/home/me/swarm-work",
+    "commands": {
+      "test": { "argv": ["node", "--test"], "timeout_ms": 60000, "description": "Run the unit tests" }
+    }
+  }
+}
+```
+
+- `root` is an existing absolute directory. Every workspace must be inside it.
+- Each command is a fixed argument list that runs without a shell. Models choose a command by name and can't add arguments. The default timeout is two minutes.
+- Commands don't receive API keys or other environment variables beyond basics like `PATH` and `HOME`.
+- On Windows, `npm` and other `.cmd` files can't start without a shell. Call Node directly, for example `["node", "C:/path/to/npm-cli.js", "test"]`.
+
+## 2. Opt in for a swarm
+
+Create the workspace directory yourself, such as a fresh clone or `git worktree`. Then pass `execution` to `swarm_init` or `swarm_run_autonomous`:
+
+```json
+{
+  "request": "Fix the failing date parser",
+  "execution": {
+    "workspace": "date-parser",
+    "allow": {
+      "*": ["fs_list", "fs_read", "fs_search"],
+      "backend_engineer": ["fs_list", "fs_read", "fs_search", "fs_write", "run_command"]
+    },
+    "required_gates": [
+      { "gate_id": "tests_pass", "criteria": ["The unit tests pass"], "check": { "type": "command", "command": "test" } }
+    ]
+  }
+}
+```
+
+Without `allow`, every specialist gets the three read-only tools. A role entry replaces the `*` entry. A profile's `tool_allowlist` can narrow the grant but can't widen it. Only one open swarm can use a workspace.
+
+| Tool | What it does |
+|---|---|
+| `fs_list`, `fs_read`, `fs_search` | Browse and read text files up to 2 MiB. |
+| `fs_write` | Create a file, or replace one in full. Replacing needs the hash from the latest read, so specialists can't silently overwrite each other. |
+| `run_command` | Run a configured command. Commands and writes take turns. |
+| `artifact_read` | Read a long upstream deliverable in full. Offered in any swarm when a task's inputs include an `artifact_ref`. |
+
+File tools refuse paths that leave the workspace, including through links. They take turns with commands, but another program that swaps files at the same moment could still win a race, so keep other writers out of the workspace. `.git` and `.env` files are hidden and can't be read or written through the file tools. A command you configure can still reach them.
+
+File contents that a specialist reads are sent to its model provider. Specialists with workspace tools need a model that supports tool calling.
+
+## 3. Executable gates
+
+A gate with a `check` is decided by the server. A model or host can't pass it by saying so, but an explicit `passed: false` still fails it.
+
+| Check | Passes when |
+|---|---|
+| `{ "type": "command", "command": "test" }` | The command exits with code 0. |
+| `{ "type": "file", "path": "report.json", "contains": "total", "json": true }` | The file exists and meets the optional conditions. |
+
+- Checks run each time the orchestrator tries to deliver, and each time you call `swarm_merge`.
+- Commands run first, then file checks look at the result. If you have several command checks, the set repeats until a full pass changes no file, up to three times. Changes in `.git` and `node_modules` aren't compared. Commands that never settle, or workspaces over 20,000 files or 256 MB, fail. Combine the checks into one command instead.
+- Gates in `required_gates` must stay in the plan with the same check, owner, criteria and human approval. Plans can add more checks, using configured commands only.
+- With `requires_human`, a gate needs both a passing check and a human decision.
+- Evidence becomes stale when accepted work or the workspace changes through the server, and it's discarded on resume.
+
+Each entry in `gate_results` has a `trust` value:
+
+| `trust` | Based on |
+|---|---|
+| `executable` | A check the server ran. See `evidence` for the exit code, output and time. |
+| `human_asserted` | A decision submitted for a `requires_human` gate. The server doesn't verify who made it. |
+| `host_asserted`, `model_asserted` | A claim from the MCP client or the orchestrator model. |
+| `issue_scan` | No claim. No blocking issues were open. |
+| `none` | Nothing. The gate failed. |
+
+A passing check proves only what the command tests. Specialists with `fs_write` can edit the tests too, so review the diff.
+
+## Resume after a restart
+
+Pass the same `execution` settings to `swarm_resume` again. The server doesn't trust the copy in the checkpoint file, because anyone who can edit that file could widen it. Until you do, the swarm can't dispatch work or pass its checks. If the plan in the checkpoint no longer contains your required gates, the resume is refused.
+
+## What gets recorded
+
+`swarm://{id}/log` includes a `tool_log` with every call, its result, duration and exit code. File contents appear only as a size and hash. Team leads see the same record when they review a task.
+
+## Limits
+
+- Specialists in a swarm share one workspace. There's no per-task isolation, branch or merge step yet.
+- There are no CPU, memory or network limits.
+- A command that leaves a process running fails, and its workspace stays locked until you stop that process and restart the server. On Windows, the server can't detect a leftover process that has also closed its output.
+- A task retried after a provider error starts again with the files its earlier attempt changed.
+- Tool use is tested with mock models and stubbed provider responses, not live providers.

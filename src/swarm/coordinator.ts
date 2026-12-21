@@ -4,6 +4,7 @@ import { indexGateResults } from "./gates.js";
 import fs from "node:fs";
 import path from "node:path";
 import type {
+  AcceptanceGate,
   AgentInstance,
   ArtifactRecord,
   BudgetSnapshot,
@@ -11,6 +12,8 @@ import type {
   ContractChangeRequest,
   ExternalMessagePolicy,
   FinalDeliverable,
+  GateCheck,
+  GateResult,
   InterfaceContract,
   ModelEntry,
   PlannedTeam,
@@ -18,6 +21,8 @@ import type {
   SenderProvenance,
   SpecialistEnvelope,
   SwarmConfig,
+  ExecutionInput,
+  SwarmExecution,
   SwarmLimits,
   SwarmMessage,
   SwarmPlan,
@@ -28,6 +33,7 @@ import type {
   TeamDeliverable,
   TeamState,
   Tier,
+  ToolCall,
 } from "../types.js";
 import type { AdapterRegistry, InheritAdapter } from "../adapters/index.js";
 import { ProfileRegistry } from "../profiles/registry.js";
@@ -45,6 +51,10 @@ import {
 import { buildDataDisclosure, redactSecrets, trackSecretEnvVar, validateApiKeyEnvName, validateBaseUrl, validateSafeIdentifier } from "../security.js";
 import { BudgetTracker, CallPipeline, budgetTrackerOptionsFromConfig } from "../routing/pipeline.js";
 import { DEFAULT_LIMITS, ModelRouter, normalizeSwarmConfig } from "../routing/router.js";
+import { ExecutionRuntime, publicError, type ExecutionConfig } from "../tools/workspace.js";
+import { artifactRef, callTool, grantedTools, toolsForTask, validateGrants, type TaskTools } from "../tools/specialist-tools.js";
+import { checkProblem, describeEvidence, freshEvidence, runChecks } from "./gate-checks.js";
+import { isDeepStrictEqual } from "node:util";
 import { getAutonomyState } from "./autonomy-runtime.js";
 import { acquireCheckpointLock, cleanupOrphanCheckpointTemps, readCheckpointLock, releaseCheckpointLock } from "./checkpoint-store.js";
 
@@ -101,6 +111,16 @@ export class SwarmCoordinator {
   public readonly router: ModelRouter;
   public readonly pipeline: CallPipeline;
 
+  private readonly execution?: ExecutionRuntime;
+  /** Stops tools that are still running when a swarm closes. */
+  private readonly toolStops = new Map<string, AbortController>();
+  /**
+   * Swarms whose execution grant came from a caller of this process. A grant
+   * read from a checkpoint file isn't trusted, since anyone who can edit the
+   * file could widen it.
+   */
+  private readonly executionGrants = new Set<string>();
+  private readonly merges = new Map<string, Promise<unknown>>();
   private swarms = new Map<string, SwarmRecord>();
   /** Includes queued continuations that haven't emitted autonomy_started yet. */
   private readonly autonomousOwners = new Set<string>();
@@ -125,7 +145,10 @@ export class SwarmCoordinator {
     inheritAdapter?: InheritAdapter;
     profiles?: ProfileRegistry;
     initialModels?: Record<string, ModelEntry>;
+    /** Operator settings for workspaces and commands. Execution is off without them. */
+    execution?: ExecutionConfig;
   }) {
+    if (opts.execution) this.execution = new ExecutionRuntime(opts.execution);
     this.adapters = opts.adapters;
     this.profiles = opts.profiles ?? new ProfileRegistry();
     this.router = new ModelRouter(opts.adapters, opts.inheritAdapter);
@@ -324,6 +347,7 @@ export class SwarmCoordinator {
     skip_validation_pings?: boolean;
     checkpoint_path?: string;
     message_policy?: ExternalMessagePolicy;
+    execution?: { workspace: string; allow?: Record<string, string[]>; required_gates?: AcceptanceGate[] };
   }): Promise<{
     swarm_id: string;
     phase: string;
@@ -378,6 +402,14 @@ export class SwarmCoordinator {
     const swarmId = shortId("sw");
     const classification = this.profiles.classify(input.request, input.profile_hint, input.complexity ?? "auto");
     const profile = classification.requires_meta_prompt ? undefined : this.profiles.get(classification.profile_id);
+
+    const execution = input.execution ? this.prepareExecution(input.execution, profile?.acceptance_gates ?? []) : undefined;
+    if (execution) {
+      warnings.push(
+        `Specialists can use files in workspace "${execution.workspace}". Contents they read are sent to the providers listed in data_disclosure.`
+      );
+    }
+    const requiredGates = [...(profile?.acceptance_gates ?? []), ...(execution?.required_gates ?? [])];
 
     const pool = this.router.getApprovedPool(config);
     const orchPrompt = assembleOrchestratorPrompt({
@@ -438,7 +470,7 @@ export class SwarmCoordinator {
       classification: structuredClone(classification),
       plan_requirements: structuredClone({
         floor: profile?.min_staffing?.[classification.complexity],
-        gates: profile?.acceptance_gates ?? [],
+        gates: requiredGates,
       }),
       reference_material: input.reference_material ?? [],
       constraints: input.constraints,
@@ -463,9 +495,11 @@ export class SwarmCoordinator {
       artifacts: {},
       schema_version: CHECKPOINT_SCHEMA_VERSION,
       message_policy: input.message_policy,
+      ...(execution ? { execution, workspace_revision: 0, tool_log: [], gate_evidence: {} } : {}),
     };
 
     this.swarms.set(swarmId, record);
+    if (execution) this.executionGrants.add(swarmId);
     this.budgets.set(swarmId, new BudgetTracker(trackerOptions));
 
     this.logDecision(record, "orchestrator", "classification", `Classified as ${classification.profile_id} (${classification.complexity})`, classification.rationale);
@@ -484,6 +518,7 @@ export class SwarmCoordinator {
         input.constraints?.must_include_teams,
         input.constraints?.must_exclude_teams
       );
+      suggestedPlan.gates.push(...structuredClone(execution?.required_gates ?? []));
     } else {
       metaPrompt = buildUnknownDomainMetaPrompt(input.request);
     }
@@ -501,6 +536,81 @@ export class SwarmCoordinator {
       warnings,
       limits,
     };
+  }
+
+  private executionFor(sw: SwarmRecord): ExecutionRuntime | undefined {
+    return this.executionGrants.has(sw.swarm_id) && this.swarms.get(sw.swarm_id) === sw ? this.execution : undefined;
+  }
+
+  /** Why a resumed swarm can't use its workspace yet, or undefined when it can. */
+  executionLocked(sw: SwarmRecord): string | undefined {
+    if (!sw.execution || sw.final || this.executionGrants.has(sw.swarm_id)) return undefined;
+    return `This swarm uses workspace "${sw.execution.workspace}", and a checkpoint file can't authorize that. ` +
+      "Call swarm_resume again with the same execution settings you started it with.";
+  }
+
+  /** Specialists without their tools would report on work they could not do. */
+  assertExecutionAuthorized(sw: SwarmRecord): void {
+    const locked = this.executionLocked(sw);
+    if (locked) throw new Error(locked);
+  }
+
+  /** Rebuild every execution permission from the caller's settings and the live profile. */
+  private reauthorizeExecution(sw: SwarmRecord, input: ExecutionInput): void {
+    if (!sw.execution) throw new Error("This checkpoint has no execution settings, so none can be authorized.");
+    if (sw.execution.workspace !== input.workspace) {
+      throw new Error(`This swarm's work is in workspace "${sw.execution.workspace}", not "${input.workspace}".`);
+    }
+    const { profile_id, requires_meta_prompt } = sw.classification;
+    const profile = requires_meta_prompt ? undefined : this.profiles.get(profile_id);
+    sw.execution = this.prepareExecution(input, profile?.acceptance_gates ?? [], sw.swarm_id);
+    const trusted = [...(profile?.acceptance_gates ?? []), ...(sw.execution.required_gates ?? [])];
+    const ids = new Set(trusted.map((g) => g.gate_id));
+    // Requirements found only in the checkpoint can add restrictions, never remove one.
+    const stored = (sw.plan_requirements?.gates ?? []).filter((g) => !ids.has(g.gate_id));
+    sw.plan_requirements = { ...sw.plan_requirements, gates: structuredClone([...trusted, ...stored]) };
+    if (sw.blackboard.plan) {
+      const errors = missingRequiredGates(sw.blackboard.plan, trusted, this.isAutonomousSwarm(sw));
+      if (errors.length) throw new Error(`The checkpoint's plan doesn't match the authorized settings: ${errors.join(" ")}`);
+    }
+    const planProfile = sw.blackboard.plan?.profile_id ? this.profiles.get(sw.blackboard.plan.profile_id) : profile;
+    for (const team of Object.values(sw.teams)) {
+      const template = findTeamTemplate(planProfile, team.team_id);
+      for (const agent of team.specialists) {
+        agent.tool_allowlist = grantedTools(sw, agent.role_id, template?.specialists.find((s) => s.role_id === agent.role_id)?.tool_allowlist);
+      }
+    }
+  }
+
+  private prepareExecution(input: ExecutionInput, profileGates: AcceptanceGate[], except?: string): SwarmExecution {
+    if (!this.execution) {
+      throw new Error("Execution is not enabled on this server. The operator must add an execution section to the server config file.");
+    }
+    this.execution.workspace(input.workspace);
+    this.assertWorkspaceFree(input.workspace, except);
+    const allow = validateGrants(input.allow, this.execution);
+    const required = input.required_gates ?? [];
+    indexGateResults([...profileGates, ...required]);
+    const execution: SwarmExecution = { workspace: input.workspace, allow, required_gates: structuredClone(required) };
+    for (const gate of required) {
+      if (!gate.check) throw new Error(`execution.required_gates "${gate.gate_id}" needs a check.`);
+      const problem = checkProblem(gate.check, { execution } as SwarmRecord, this.execution);
+      if (problem) throw new Error(`execution.required_gates "${gate.gate_id}": ${problem}.`);
+    }
+    return execution;
+  }
+
+  /** Two swarms in one directory would overwrite each other and share gate evidence. */
+  private assertWorkspaceFree(workspace: string, except?: string): void {
+    for (const sw of this.swarms.values()) {
+      if (sw.swarm_id === except || sw.final || !sw.execution || !this.executionGrants.has(sw.swarm_id)) continue;
+      let overlaps: boolean;
+      try { overlaps = this.execution!.overlaps(workspace, sw.execution.workspace); }
+      catch { continue; } // The other swarm's directory is gone.
+      if (overlaps) {
+        throw new Error(`Workspace "${workspace}" overlaps the one used by open swarm ${sw.swarm_id}. Finish or terminate that swarm first.`);
+      }
+    }
   }
 
   submitPlan(plan: SwarmPlan, opts?: { strict_staffing?: boolean }): {
@@ -667,14 +777,11 @@ export class SwarmCoordinator {
     if (autonomous) {
       if (plan.profile_id !== undefined && plan.profile_id !== profile_id) errors.push("PLAN cannot change profile_id.");
       if (plan.complexity !== complexity) errors.push("PLAN cannot change mission complexity.");
-      for (const gate of requirements.gates) {
-        const proposed = plan.gates.find((g) => g.gate_id === gate.gate_id);
-        if (!proposed || proposed.owner !== gate.owner || proposed.phase !== gate.phase ||
-            (gate.requires_human && !proposed.requires_human) ||
-            !gate.criteria.every((criterion) => proposed.criteria.includes(criterion))) {
-          errors.push(`PLAN must preserve required gate "${gate.gate_id}" and its approval requirements.`);
-        }
-      }
+    }
+    errors.push(...missingRequiredGates(plan, requirements.gates, autonomous));
+    for (const gate of plan.gates) {
+      const problem = gate.check && checkProblem(gate.check, sw, this.executionFor(sw));
+      if (problem) errors.push(`Gate "${gate.gate_id}": ${problem}.`);
     }
     const minFloor = requirements.floor;
     if (minFloor) {
@@ -818,7 +925,7 @@ export class SwarmCoordinator {
             model_hint: sTmpl?.model_hint,
             assigned_model: assignedModel,
             resolved_alias: resolvedAlias,
-            tool_allowlist: sTmpl?.tool_allowlist ?? [],
+            tool_allowlist: sw.execution ? grantedTools(sw, group.role_id, sTmpl?.tool_allowlist) : sTmpl?.tool_allowlist ?? [],
             system_prompt: "",
             status: "idle",
           });
@@ -906,6 +1013,7 @@ export class SwarmCoordinator {
   }): Promise<TaskRecord> {
     const sw = this.getSwarm(params.swarm_id);
     this.assertOpen(sw);
+    this.assertExecutionAuthorized(sw);
     const team = sw.teams[params.team_id];
     if (!team) throw new Error(`Unknown team_id "${params.team_id}".`);
 
@@ -1202,6 +1310,11 @@ export class SwarmCoordinator {
       ? this.adapters.get(previewEntry.provider)!.capabilities(previewEntry)
       : undefined;
 
+    // The spawned allowlist already reflects the swarm grant and the profile.
+    const granted = grantedTools(sw, agent.role_id).filter((tool) => agent.tool_allowlist.includes(tool));
+    const tools = toolsForTask(sw, record, granted, this.executionFor(sw));
+    if (!tools.required && !previewCaps?.tool_calling) tools.defs = [];
+
     const assembled = assembleSpecialistPrompt({
       agent,
       teamName: team.name,
@@ -1210,6 +1323,7 @@ export class SwarmCoordinator {
       conventions: sw.blackboard.style_guide,
       outOfScope: team.does_not_own,
       relevantContracts,
+      tools: tools.defs.map((t) => t.name),
       priorFeedback: feedback,
       includeActionsConvention: previewCaps ? !previewCaps.tool_calling : false,
       upstreamArtifacts,
@@ -1255,12 +1369,14 @@ export class SwarmCoordinator {
         requirements: {
           private_only: Boolean(record.spec.private || sw.config.privacy?.default_private),
           needs_vision: Boolean(record.spec.requires_vision || record.spec.attachments?.length),
+          needs_tools: tools.required,
         },
         request: {
           system: assembled.system,
           messages: [{ role: "user", content: userContent }],
           response_format: { type: "json", schema: record.spec.output_schema ?? SPECIALIST_ENVELOPE_SCHEMA },
           attachments: record.spec.attachments,
+          ...(tools.defs.length ? { tools: tools.defs } : {}),
         },
         callbacks: {
           onEvent: (type, payload) => this.emit(sw, type, payload),
@@ -1285,19 +1401,7 @@ export class SwarmCoordinator {
               `tokens=${bSnap.total_tokens}/${bSnap.token_budget_total}, cost=${bSnap.total_cost}/${bSnap.cost_ceiling}`
             );
           },
-          toolExecutor: async (call) => {
-            if (call.name === "swarm_message") {
-              const args = call.input;
-              return this.sendMessage({
-                swarm_id: sw.swarm_id,
-                from: agent.agent_id,
-                to: String(args.to ?? "lead"),
-                body: String(args.body ?? ""),
-                subject: args.subject ? String(args.subject) : undefined,
-              });
-            }
-            return { ok: false, error: `Tool "${call.name}" is not allowed for specialist ${agent.agent_id}.` };
-          },
+          toolExecutor: (call) => this.executeTool(sw, record, agent, tools, call),
         },
       });
 
@@ -1340,6 +1444,75 @@ export class SwarmCoordinator {
     }
 
     record.updated_at = nowIso();
+    this.checkpoint(sw);
+  }
+
+  /**
+   * Run one specialist tool call. A refusal or failure is returned to the model
+   * as data, so it can correct itself without failing the whole attempt.
+   */
+  private async executeTool(sw: SwarmRecord, task: TaskRecord, agent: AgentInstance, tools: TaskTools, call: ToolCall): Promise<unknown> {
+    if (call.name === "swarm_message") {
+      const args = call.input;
+      return this.sendMessage({
+        swarm_id: sw.swarm_id,
+        from: agent.agent_id,
+        to: String(args.to ?? "lead"),
+        body: String(args.body ?? ""),
+        subject: args.subject ? String(args.subject) : undefined,
+      });
+    }
+    const started = Date.now();
+    let result: Record<string, unknown>;
+    let detail: Record<string, unknown>;
+    let ok = false;
+    let mutated = false;
+    try {
+      if (sw.final) throw new Error("The swarm has stopped.");
+      // A resume replaces the record. Work still running on the old one loses its tools.
+      const runtime = this.executionFor(sw);
+      const workspace = runtime && sw.execution ? () => runtime.workspace(sw.execution!.workspace) : undefined;
+      const outcome = await callTool(sw, tools, workspace, call.name, call.input, this.toolSignal(sw));
+      ({ result, summary: detail, mutated } = outcome);
+      ok = result.ok !== false;
+    } catch (e) {
+      const error = publicError(e);
+      result = { ok: false, error };
+      detail = { error };
+    }
+    if (mutated) sw.workspace_revision = (sw.workspace_revision ?? 0) + 1;
+    (sw.tool_log ??= []).push({
+      timestamp: nowIso(), task_id: task.task_id, agent_id: agent.agent_id, attempt: task.execution_attempts ?? 1,
+      tool: call.name.slice(0, 64), ok, duration_ms: Date.now() - started, detail,
+    });
+    this.emit(sw, "tool_called", { task_id: task.task_id, agent_id: agent.agent_id, tool: call.name.slice(0, 64), ok });
+    if (mutated) this.checkpoint(sw);
+    return result;
+  }
+
+  private toolSignal(sw: SwarmRecord): AbortSignal {
+    let stop = this.toolStops.get(sw.swarm_id);
+    if (!stop) this.toolStops.set(sw.swarm_id, stop = new AbortController());
+    return stop.signal;
+  }
+
+  /**
+   * Run every gate check in the plan and store the evidence. Merging reads only
+   * this evidence, so a caller that skips this step fails closed.
+   */
+  async runGateChecks(swarmId: string, signal?: AbortSignal): Promise<void> {
+    const sw = this.getSwarm(swarmId);
+    this.assertOpen(sw);
+    const gates = (sw.blackboard.plan?.gates ?? []).filter((g): g is AcceptanceGate & { check: GateCheck } => Boolean(g.check));
+    if (!gates.length) return;
+    this.assertIdle(sw);
+    const stop = this.toolSignal(sw);
+    const batch = await runChecks(sw, gates, this.executionFor(sw), signal ? AbortSignal.any([stop, signal]) : stop);
+    if (sw.final) return;
+    sw.gate_evidence = batch;
+    for (const [gate_id, evidence] of Object.entries(batch)) {
+      this.emit(sw, "gate_checked", { gate_id, passed: evidence.passed, exit_code: evidence.exit_code });
+    }
     this.checkpoint(sw);
   }
 
@@ -1395,6 +1568,7 @@ export class SwarmCoordinator {
       produced_by: task.produced_by,
       objective: task.spec.objective,
       accepted_at: nowIso(),
+      content_ref: artifactRef(task.envelope?.deliverable),
     };
     sw.artifacts[task.task_id] = artifact;
     task.artifact_version = version;
@@ -1418,6 +1592,7 @@ export class SwarmCoordinator {
   }> {
     const sw = this.getSwarm(params.swarm_id);
     this.assertOpen(sw);
+    this.assertExecutionAuthorized(sw);
     const task = sw.tasks[params.task_id];
     if (!task) throw new Error(`Unknown task_id "${params.task_id}".`);
     const team = sw.teams[task.team_id];
@@ -1638,6 +1813,7 @@ export class SwarmCoordinator {
   async runQueued(swarmId: string): Promise<SwarmRecord> {
     const sw = this.getSwarm(swarmId);
     this.assertOpen(sw);
+    this.assertExecutionAuthorized(sw);
     this.unblockReady(sw);
     if (Object.values(sw.tasks).some((t) => t.status === "queued")) this.kickPump(sw);
     await this.waitForPump(swarmId);
@@ -2006,6 +2182,25 @@ export class SwarmCoordinator {
     return this.completeMerge(params);
   }
 
+  /** swarm_merge: run the plan's gate checks, then merge against that evidence. */
+  async checkAndMerge(params: Parameters<SwarmCoordinator["mergeSwarm"]>[0]): Promise<FinalDeliverable> {
+    this.assertManualMutation(params.swarm_id);
+    // Reject a malformed batch before spending time on commands.
+    indexGateResults(this.getSwarm(params.swarm_id).blackboard.plan?.gates ?? [], params.gate_results);
+    // One attempt at a time: each merge uses the evidence it collected itself.
+    const attempt = (this.merges.get(params.swarm_id) ?? Promise.resolve()).then(async () => {
+      this.assertManualMutation(params.swarm_id);
+      await this.runGateChecks(params.swarm_id);
+      return this.mergeSwarm(params);
+    });
+    const settled = attempt.catch(() => undefined);
+    this.merges.set(params.swarm_id, settled);
+    void settled.then(() => {
+      if (this.merges.get(params.swarm_id) === settled) this.merges.delete(params.swarm_id);
+    });
+    return attempt;
+  }
+
   private modelsUsed(sw: SwarmRecord): FinalDeliverable["models_used"] {
     const models: FinalDeliverable["models_used"] = {};
     for (const log of sw.call_logs) {
@@ -2037,6 +2232,7 @@ export class SwarmCoordinator {
     const final = this.integrate(sw, params, true);
     sw.final = final;
     sw.phase = "DELIVER";
+    this.toolStops.delete(sw.swarm_id);
     sw.updated_at = nowIso();
     for (const g of final.gate_results) {
       if (g.passed) this.emit(sw, "gate_passed", { gate_id: g.gate_id });
@@ -2196,8 +2392,9 @@ export class SwarmCoordinator {
     provided: ReturnType<typeof indexGateResults>,
     knownIssues: string[],
     autoPassAbsent = true
-  ): { results: Array<{ gate_id: string; passed: boolean; notes?: string }>; failures: string[] } {
-    const results: Array<{ gate_id: string; passed: boolean; notes?: string }> = [];
+  ): { results: GateResult[]; failures: string[] } {
+    const results: GateResult[] = [];
+    const asserted = this.isAutonomousSwarm(sw) ? "model_asserted" as const : "host_asserted" as const;
     const failures: string[] = [];
     const hasBlockingIssues = knownIssues.some((i) => i.startsWith("[blocker]") || i.startsWith("[error]"));
 
@@ -2205,7 +2402,24 @@ export class SwarmCoordinator {
       const explicit = provided.get(g.gate_id);
       let passed: boolean;
       let notes: string;
-      if (explicit) {
+      let trust: GateResult["trust"] = "none";
+      const evidence = g.check ? freshEvidence(sw, g) : undefined;
+      if (explicit) trust = g.requires_human ? "human_asserted" : asserted;
+      if (g.check && !(evidence?.passed && (explicit?.passed ?? !g.requires_human))) {
+        // The check must pass. An explicit rejection or a missing human
+        // decision still fails the gate, but no claim can rescue it.
+        passed = false;
+        if (evidence?.passed) {
+          notes = explicit ? explicit.notes ?? "Explicitly failed via gate_results." : "The check passed. requires_human: waiting for an explicit decision.";
+        } else {
+          notes = describeEvidence(evidence);
+          trust = evidence ? "executable" : "none";
+        }
+      } else if (g.check) {
+        passed = true;
+        notes = describeEvidence(evidence);
+        trust = "executable";
+      } else if (explicit) {
         // An explicit gate_results entry is the human/host sign-off channel,
         // and the only way to satisfy a requires_human gate.
         passed = explicit.passed === true;
@@ -2218,12 +2432,13 @@ export class SwarmCoordinator {
         notes = "Explicit passing gate_results required by require_gate_evidence.";
       } else if (autoPassAbsent) {
         passed = !hasBlockingIssues;
+        trust = "issue_scan";
         notes = "Auto-evaluated against open issues.";
       } else {
         passed = false;
         notes = "No gate evidence recorded before termination; gate is not passed.";
       }
-      results.push({ gate_id: g.gate_id, passed, notes });
+      results.push({ gate_id: g.gate_id, passed, notes, trust, ...(evidence ? { evidence } : {}) });
       if (!passed) failures.push(`Gate "${g.gate_id}" not passed: ${notes}`);
     }
 
@@ -2274,6 +2489,8 @@ export class SwarmCoordinator {
     partial.status = "partial_terminated";
     sw.final = partial;
     sw.phase = "TERMINATED";
+    this.toolStops.get(sw.swarm_id)?.abort();
+    this.toolStops.delete(sw.swarm_id);
     sw.updated_at = nowIso();
     this.emit(sw, "swarm_terminated", { reason });
     this.checkpoint(sw);
@@ -2314,6 +2531,7 @@ export class SwarmCoordinator {
       contracts_count: Object.keys(sw.blackboard.contracts).length,
       messages_count: sw.blackboard.messages.length,
       mailbox_pending: sw.blackboard.messages.filter((m) => !m.consumed_by).length,
+      ...(sw.execution ? { execution: { workspace: sw.execution.workspace, authorized: !this.executionLocked(sw), tool_calls: sw.tool_log?.length ?? 0, gate_evidence: sw.gate_evidence ?? {} } } : {}),
       artifacts_count: Object.keys(sw.artifacts ?? {}).length,
       updated_at: sw.updated_at,
     };
@@ -2334,7 +2552,7 @@ export class SwarmCoordinator {
    * untouched. Orphaned temp writes from crashed writers of this checkpoint
    * are swept after the lock is held. This is not a distributed lock.
    */
-  async resumeSwarm(checkpointPath: string): Promise<SwarmRecord> {
+  async resumeSwarm(checkpointPath: string, opts?: { execution?: ExecutionInput }): Promise<SwarmRecord> {
     const safePath = resolveSafeCheckpointPath(checkpointPath);
     let token: string;
     try {
@@ -2360,6 +2578,10 @@ export class SwarmCoordinator {
         throw new Error(`Checkpoint "${safePath}" is not valid JSON.`);
       }
       sw = this.validateCheckpoint(parsed, safePath);
+      if (opts?.execution) {
+        if (sw.final) throw new Error("This swarm is already final, so it can't use a workspace.");
+        this.reauthorizeExecution(sw, opts.execution);
+      }
     } catch (e) {
       // A rejected resume leaves neither state nor lock behind, and never
       // mutates the prior checkpoint.
@@ -2374,10 +2596,16 @@ export class SwarmCoordinator {
     this.restoreBudget(sw, budget);
     this.reconcileRecovered(sw);
 
+    if (opts?.execution) this.executionGrants.add(sw.swarm_id);
+    else this.executionGrants.delete(sw.swarm_id);
     this.swarms.set(sw.swarm_id, sw);
     this.budgets.set(sw.swarm_id, budget);
     this.pumps.delete(sw.swarm_id);
     this.completions.delete(sw.swarm_id);
+    this.toolStops.get(sw.swarm_id)?.abort();
+    this.toolStops.delete(sw.swarm_id);
+    // Files may have changed while the swarm was closed. Checks run again.
+    if (sw.execution && !sw.final) sw.gate_evidence = {};
     sw.checkpoint_path = safePath;
     sw.recovered_at = nowIso();
     sw.updated_at = nowIso();
@@ -2785,6 +3013,22 @@ function assignedSpecialist(team: SwarmRecord["teams"][string] | undefined, task
     throw new Error(`Task "${task.task_id}" has an invalid agent_id or role for team "${task.team_id}".`);
   }
   return agent;
+}
+
+/**
+ * Required gates the plan drops or weakens. Autonomous plans must keep all of
+ * them. Manual plans may adapt a profile's ordinary gates, but never one with a
+ * check, since that would turn a verified gate back into a claim.
+ */
+function missingRequiredGates(plan: SwarmPlan, required: AcceptanceGate[], autonomous: boolean): string[] {
+  return required.filter((gate) => {
+    if (!autonomous && !gate.check) return false;
+    const proposed = plan.gates.find((g) => g.gate_id === gate.gate_id);
+    return !proposed || proposed.owner !== gate.owner || proposed.phase !== gate.phase ||
+      (gate.requires_human && !proposed.requires_human) ||
+      (gate.check && !isDeepStrictEqual(proposed.check, gate.check)) ||
+      !gate.criteria.every((criterion) => proposed.criteria.includes(criterion));
+  }).map((gate) => `PLAN must preserve required gate "${gate.gate_id}", with its check and approval requirements.`);
 }
 
 function rosterErrors(plan: SwarmPlan): string[] {

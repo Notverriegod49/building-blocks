@@ -4,16 +4,18 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { createBuildingBlocksServer } from "./server.js";
 import { validateApiKeyEnvName, validateBaseUrl, validateSafeIdentifier } from "./security.js";
 import type { ModelEntry, RoleProfile } from "./types.js";
+import type { ExecutionConfig } from "./tools/workspace.js";
 
 function loadConfigFile(): {
   models?: Record<string, ModelEntry>;
   profiles?: RoleProfile[];
+  execution?: ExecutionConfig;
 } {
   const idx = process.argv.indexOf("--config");
   const configPath = idx !== -1 ? process.argv[idx + 1] : process.env.BUILDING_BLOCKS_CONFIG;
   if (!configPath) return {};
   const raw = fs.readFileSync(configPath, "utf-8");
-  const parsed = JSON.parse(raw) as { swarm?: { models?: Record<string, ModelEntry> }; models?: Record<string, ModelEntry>; profiles?: RoleProfile[] };
+  const parsed = JSON.parse(raw) as { swarm?: { models?: Record<string, ModelEntry> }; models?: Record<string, ModelEntry>; profiles?: RoleProfile[]; execution?: ExecutionConfig };
   const models = parsed.swarm?.models ?? parsed.models;
   if (models) {
     for (const [alias, entry] of Object.entries(models)) {
@@ -28,6 +30,7 @@ function loadConfigFile(): {
   return {
     models,
     profiles: parsed.profiles,
+    execution: parsed.execution,
   };
 }
 
@@ -39,6 +42,7 @@ async function main() {
   const cfg = loadConfigFile();
   const { server, coordinator } = createBuildingBlocksServer({
     initialModels: cfg.models,
+    execution: cfg.execution,
   });
 
   if (cfg.profiles) {
