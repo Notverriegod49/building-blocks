@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { runAutonomousSwarm, type AutonomyOptions, type AutonomyResult } from "./autonomy.js";
-import type { SwarmCoordinator } from "./coordinator.js";
+import { boundedReason, runAutonomousSwarm, type AutonomyOptions, type AutonomyResult } from "./autonomy.js";
+import { checkpointName, type SwarmCoordinator } from "./coordinator.js";
 import { getCoordinatorInternals } from "./autonomy-runtime.js";
 
 export interface JobLimits {
@@ -23,7 +23,9 @@ interface Job {
   eventEnd?: number;
   finishedPhase?: AutonomyResult["phase"];
   options?: AutonomyOptions;
-  result?: Pick<AutonomyResult, "status" | "phase" | "total_model_calls" | "calls_by_tier" | "tasks" | "topology">;
+  result?: Pick<AutonomyResult, "status" | "phase" | "total_model_calls" | "calls_by_tier" | "tasks" | "topology" | "failure_reason">;
+  /** Redacted and bounded. Covers runs that failed before producing a result. */
+  failureReason?: string;
   stopReason?: "cancelled" | "timed_out";
 }
 
@@ -132,12 +134,14 @@ export class AutonomousJobs {
           job.swarmId = id;
         },
       });
-      const { status, phase, total_model_calls, calls_by_tier, tasks, topology } = result;
-      job.result = { status, phase, total_model_calls, calls_by_tier, tasks, topology };
+      const { status, phase, total_model_calls, calls_by_tier, tasks, topology, failure_reason } = result;
+      job.result = { status, phase, total_model_calls, calls_by_tier, tasks, topology, failure_reason };
+      if (failure_reason) job.failureReason = failure_reason;
       job.status = status === "delivered" ? "completed" : job.stopReason ?? (status === "failed" ? "failed" : "completed");
-    } catch {
-      // Provider/validation errors may contain sensitive input. Expose only a
-      // terminal state here; full run evidence belongs to the swarm resources.
+    } catch (e) {
+      // A run rejected before it starts has no swarm resource to inspect, so
+      // this is the only explanation the caller gets. Secrets are redacted.
+      job.failureReason = boundedReason((e as Error).message);
       job.status = job.stopReason ?? "failed";
     }
   }
@@ -179,6 +183,8 @@ export class AutonomousJobs {
       job_id: job.id, swarm_id: job.swarmId, status: job.status,
       created_at: job.created, finished_at: job.finished, phase: job.result?.phase ?? job.finishedPhase ?? sw?.phase,
       events: page, next_cursor: cursor + page.length, has_more: cursor + page.length < available,
+      failure_reason: job.failureReason ?? null,
+      checkpoint_path: sw?.checkpoint_path ? checkpointName(sw.checkpoint_path) : null,
       result: job.result,
     };
   }

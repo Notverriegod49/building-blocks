@@ -30,7 +30,7 @@ Always run `npm run build` and `npm test` after modifying `src/`. If you edit `s
 | `src/index.ts` | Stdio CLI entrypoint (`#!/usr/bin/env node`), `--config` / `BUILDING_BLOCKS_CONFIG` loader |
 | `src/gateway/` | Optional loopback HTTP gateway with isolated sessions and tenant authentication. See [setup](docs/gateway.md). |
 | `src/swarm/jobs.ts` | Bounded session queue, job deadlines, event pagination, cancellation and foreground progress |
-| `src/server.ts` | Thin MCP wiring (`McpServer`, `ResourceTemplate`, `zod` schemas) for 20 tools including `swarm_job_status` and `swarm_job_cancel`, 12 resources, 3 prompts |
+| `src/server.ts` | Thin MCP wiring (`McpServer`, `ResourceTemplate`, `zod` schemas) for 21 tools including `swarm_job_status` and `swarm_job_cancel`, 12 resources, 3 prompts |
 | `src/types.ts` | All shared TypeScript interfaces, error taxonomy, and `SwarmAdapterError` |
 | `src/security.ts` | `validateApiKeyEnvName`, `readApiKey`, `redactSecrets`, `buildDataDisclosure` |
 | `src/adapters/` | `ProviderAdapter` implementations (`inherit`, `anthropic`, `openai`, `google`, `openai_compatible`, `mock`) and `AdapterRegistry` |
@@ -70,9 +70,11 @@ Always run `npm run build` and `npm test` after modifying `src/`. If you edit `s
 
 ## Testing Rules
 
+- `npm test` loads `tests/setup.ts`, which points automatic checkpoints at a temporary directory. Pass the same `--import` when running one file directly.
+- `npm run smoke` calls real providers and spends money. Run it only when asked.
 - Keep job progress and OpenAI-compatible streaming progress metadata-only. Test expiry, cancellation and queue bounds without external traffic.
 - Keep lead clarification limited to same-team explicitly blocked envelopes with satisfied dependencies. Preserve IDs, bounded attempt counts, guards and lead review. Maintain fair role dispatch and the opt-in `limits.require_gate_evidence` contract. See `tests/healing.test.ts`.
 - Do not make live network calls in `tests/`. Use `MockAdapter` and `InMemoryTransport`.
 - When adding a new built-in profile, update the expected profile count in `tests/coordinator-and-mcp.test.ts` and the table in `README.md`.
-- When adding a new MCP tool, update the tool-list assertions (currently **20 tools**) in `tests/coordinator-and-mcp.test.ts` and `tests/autonomy-stdio.test.ts`, plus the tool tables in `README.md` and `SKILL.md`.
+- When adding a new MCP tool, update the tool-list assertions (currently **21 tools**) in `tests/coordinator-and-mcp.test.ts` and `tests/autonomy-stdio.test.ts`, plus the tool tables in `README.md` and `SKILL.md`.
 - Autonomy tests bind **all three tiers** to explicit mock providers (`model_bindings.tiers`) so they never depend on host sampling; keep that pattern when adding runtime tests. Regression probes by area: `admission.test.ts` / `reassessment.test.ts` (concurrency/budget/delivery integrity), `provider-boundaries.test.ts` (wire token clamps, overspend, swarm-scoped caps, error normalization), `recovery.test.ts` / `restart-identity.test.ts` (checkpoint resume, interrupted-task consent, task identity, gate evidence on termination), `autonomy-receipts.test.ts` (call-guard admission, mailbox receipts, `retry_interrupted` tool wiring), `profile-matrix.test.ts` / `profile-fixes.test.ts` (classification, staffing floors, brief signals), `routing-preview.test.ts` (preview vs execution routing). Extend the matching probe when touching that area.

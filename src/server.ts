@@ -3,11 +3,12 @@ import { z } from "zod";
 import { createDefaultAdapterRegistry, type AdapterRegistry, type McpSamplingBridge } from "./adapters/index.js";
 import { MEDIEVAL_KNIGHT_EXAMPLE } from "./profiles/examples.js";
 import { ProfileRegistry } from "./profiles/registry.js";
-import { SwarmCoordinator, parseBroadcastAddress, resolveSafeCheckpointPath } from "./swarm/coordinator.js";
+import { SwarmCoordinator, defaultCheckpoint, parseBroadcastAddress, resolveSafeCheckpointPath } from "./swarm/coordinator.js";
 import { AutonomousJobs, type JobLimits } from "./swarm/jobs.js";
 import type { AutonomyInitOptions, AutonomyOptions } from "./swarm/autonomy.js";
 import { getCoordinatorInternals } from "./swarm/autonomy-runtime.js";
 import { budgetTrackerOptionsFromConfig } from "./routing/pipeline.js";
+import { VERSION } from "./version.js";
 import type { BudgetConfig, ModelEntry, RoleProfile, SwarmPlan } from "./types.js";
 
 function jsonText(data: unknown) {
@@ -79,7 +80,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
   jobs: AutonomousJobs;
 } {
   const server = new McpServer(
-    { name: "building-blocks", version: "1.0.0" },
+    { name: "building-blocks", version: VERSION },
     { capabilities: { tools: {}, resources: {}, prompts: {}, logging: {} } }
   );
 
@@ -121,7 +122,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
   server.server.onclose = () => { jobs.close(); priorClose?.(); };
 
   // ---------------------------------------------------------------------------
-  // TOOLS (15 core tools matching SWARM_MCP.md §6.1 + 5 autonomous runtime tools)
+  // TOOLS (15 core tools matching SWARM_MCP.md §6.1 + validation + 5 autonomous runtime tools)
   // ---------------------------------------------------------------------------
 
   server.registerTool(
@@ -261,6 +262,26 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
       try {
         const res = coordinator.submitPlan(args.plan as unknown as SwarmPlan, { strict_staffing: args.strict_staffing });
         return jsonText(res);
+      } catch (e) {
+        return errorResult(e);
+      }
+    }
+  );
+
+  server.registerTool(
+    "swarm_validate_plan",
+    {
+      description:
+        "Dry-run a SwarmPlan without installing it. Applies the same checks as swarm_plan and returns every problem at once with its field path, plus the active limits. Malformed plans return valid=false instead of a tool error.",
+      inputSchema: {
+        swarm_id: z.string(),
+        plan: z.record(z.string(), z.unknown()).describe("Candidate SwarmPlan. Any shape is accepted so that structural errors can be reported."),
+        strict_staffing: z.boolean().optional().describe("Treat the profile's staffing floor as an error, as swarm_plan does with the same flag"),
+      },
+    },
+    async (args) => {
+      try {
+        return jsonText(coordinator.previewPlan(args.swarm_id, args.plan, { strict_staffing: args.strict_staffing }));
       } catch (e) {
         return errorResult(e);
       }
@@ -637,7 +658,8 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
         prompt_adapters: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
         reference_material: z.array(z.string()).optional(),
         skip_validation_pings: z.boolean().optional(),
-        checkpoint_path: z.string().optional(),
+        checkpoint_path: z.string().optional().describe("Checkpoint filename. New runs get an automatic auto-*.json checkpoint when omitted."),
+        checkpoint: z.boolean().optional().describe("Set false to disable the automatic checkpoint for a new run. Mutually exclusive with checkpoint_path."),
         message_policy: z
           .enum(["host_asserted", "user_only"])
           .optional()
@@ -667,6 +689,8 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     },
     async (args, extra) => {
       try {
+        if (args.checkpoint === false && args.checkpoint_path) throw new Error("checkpoint=false conflicts with checkpoint_path");
+        const automatic = args.request && !args.swarm_id && !args.checkpoint_path && args.checkpoint !== false ? defaultCheckpoint() : {};
         const init: AutonomyInitOptions = {
           specialist_model: args.specialist_model,
           models: args.models as AutonomyInitOptions["models"],
@@ -684,7 +708,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
           prompt_adapters: args.prompt_adapters as AutonomyInitOptions["prompt_adapters"],
           reference_material: args.reference_material,
           skip_validation_pings: args.skip_validation_pings,
-          checkpoint_path: args.checkpoint_path,
+          checkpoint_path: args.checkpoint_path ?? automatic.path,
           message_policy: args.message_policy,
         };
         // Explicit recovery opt-in, forwarded only when the caller sets it.
@@ -704,6 +728,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
           max_lead_rounds: args.max_lead_rounds,
           max_rework_rounds: args.max_rework_rounds,
           human_gate_results: args.human_gate_results,
+          notes: automatic.warning ? [automatic.warning] : undefined,
           // Admission-only cancellation: a cancelled MCP request stops queued
           // and future model-call admissions; provider calls already running
           // finish normally (their requests are not aborted).
