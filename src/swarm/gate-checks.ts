@@ -43,7 +43,7 @@ const MAX_PASSES = 3;
  * every result describes the same final files:
  * - Commands run first, and file checks read what the commands left behind.
  * - With several commands, a later one can undo what an earlier one verified.
- *   The set repeats until a full pass changes no file.
+ *   The set repeats until no command in a full pass changes a file.
  */
 export async function runChecks(
   sw: SwarmRecord, gates: CheckedGate[], runtime: ExecutionRuntime | undefined, signal: AbortSignal
@@ -102,16 +102,19 @@ export async function runChecks(
 async function runCommands(ws: Workspace, names: string[], signal: AbortSignal) {
   const results = new Map<string, CommandResult>();
   for (let pass = 1; ; pass++) {
-    let before = "";
+    // Compare after every command: a change that a later command reverts would
+    // otherwise go unnoticed, although the commands between them saw it.
+    let changed = false;
     try {
-      if (names.length > 1) before = await ws.snapshot();
+      const before = names.length > 1 ? await ws.snapshot() : undefined;
       for (const name of names) {
         const result = await ws.run(name, signal);
         results.set(name, result);
         // Later results can't matter once one command fails or leaves a process behind.
         if (signal.aborted || result.still_running) return { results };
+        if (before !== undefined && !changed) changed = before !== await ws.snapshot();
       }
-      if (names.length < 2 || [...results.values()].some((r) => !r.ok) || before === await ws.snapshot()) return { results };
+      if (!changed || [...results.values()].some((r) => !r.ok)) return { results };
     } catch (e) {
       return { results, unstable: `The result can't be relied on: ${publicError(e)} Combine the checks into one command.` };
     }

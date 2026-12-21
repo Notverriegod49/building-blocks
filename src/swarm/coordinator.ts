@@ -2554,6 +2554,7 @@ export class SwarmCoordinator {
    */
   async resumeSwarm(checkpointPath: string, opts?: { execution?: ExecutionInput }): Promise<SwarmRecord> {
     const safePath = resolveSafeCheckpointPath(checkpointPath);
+    const owned = this.checkpointTokens.has(safePath);
     let token: string;
     try {
       token = acquireCheckpointLock(safePath);
@@ -2584,8 +2585,10 @@ export class SwarmCoordinator {
       }
     } catch (e) {
       // A rejected resume leaves neither state nor lock behind, and never
-      // mutates the prior checkpoint.
-      releaseCheckpointLock(safePath, token);
+      // mutates the prior checkpoint. If this coordinator already owned the
+      // checkpoint, its open swarm keeps the lock and can go on saving.
+      if (owned) this.checkpointTokens.set(safePath, token);
+      else releaseCheckpointLock(safePath, token);
       throw e;
     }
     this.checkpointTokens.set(safePath, token);
@@ -2601,6 +2604,8 @@ export class SwarmCoordinator {
     this.swarms.set(sw.swarm_id, sw);
     this.budgets.set(sw.swarm_id, budget);
     this.pumps.delete(sw.swarm_id);
+    // Release callers still waiting on the replaced record.
+    for (const waiting of this.completions.get(sw.swarm_id)?.values() ?? []) waiting.resolve();
     this.completions.delete(sw.swarm_id);
     this.toolStops.get(sw.swarm_id)?.abort();
     this.toolStops.delete(sw.swarm_id);
@@ -2897,6 +2902,10 @@ export class SwarmCoordinator {
    */
   private checkpoint(sw: SwarmRecord): void {
     if (!sw.checkpoint_path) return;
+    // A resume replaced this record. Work still finishing on the old one must
+    // not save over the resumed state.
+    const current = this.swarms.get(sw.swarm_id);
+    if (current && current !== sw) return;
     const budget = this.budgets.get(sw.swarm_id);
     if (budget) sw.budget_snapshot = budget.snapshot(sw.config);
     sw.schema_version = CHECKPOINT_SCHEMA_VERSION;

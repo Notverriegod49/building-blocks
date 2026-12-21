@@ -251,6 +251,10 @@ describe("several checks in one batch", () => {
     const never = await evidence(t, { stamp: 'require("fs").appendFileSync("out.js", "x")', lint: ok }, [cmd("stamp"), cmd("lint")]);
     assert.deepEqual([never.stamp.passed, never.lint.passed], [false, false]);
     assert.match(never.lint.summary, /keep changing the workspace/);
+    const write = (x: string) => `require("fs").writeFileSync("state", "${x}")`;
+    const reverted = await evidence(t, { good: write("good"), verify: 'process.exit(require("fs").readFileSync("state", "utf8") === "good" ? 0 : 1)', bad: write("bad") },
+      [cmd("good"), cmd("verify"), cmd("bad")]);
+    assert.equal(reverted.verify.passed, false, "a state that was reverted is not the delivered one");
   });
 });
 
@@ -323,8 +327,12 @@ describe("tool grants", () => {
 });
 
 describe("resume", () => {
-  const saved = async (t: TestContext) => {
-    const env = setup(t, fix);
+  const saved = async (t: TestContext, commands?: ExecutionConfig["commands"], specialist = fix) => {
+    const env = setup(t, specialist);
+    if (commands) {
+      env.coordinator = createBuildingBlocksServer({ adapters: env.registry, execution: { root: env.root, commands } }).coordinator;
+      env.coordinator.profiles.register(profile());
+    }
     const name = `exec-${Date.now()}-${Math.random().toString(36).slice(2)}.json`;
     const { swarm_id, suggested_plan } = await env.coordinator.initSwarm({ ...env.init, request: "coding", profile_hint: "coding", complexity: "M", checkpoint_path: name });
     env.coordinator.submitPlan(suggested_plan!);
@@ -337,7 +345,8 @@ describe("resume", () => {
       fs.writeFileSync(file, JSON.stringify(sw));
     };
     const task = { swarm_id, team_id: "dev", specialist_role: "coder", task: { objective: "Fix", output_spec: "JSON", acceptance: ["ok"] } };
-    return { ...env, name, swarm_id, tamper, task };
+    const read = () => JSON.parse(fs.readFileSync(file, "utf8"));
+    return { ...env, name, swarm_id, tamper, task, read };
   };
 
   it("keeps the workspace locked until the caller authorizes it again", async (t) => {
@@ -365,6 +374,26 @@ describe("resume", () => {
     const sw = await env.coordinator.resumeSwarm(env.name, { execution: { workspace: "app", required_gates: [testsPass] } });
     assert.deepEqual(sw.teams.dev.specialists[0].tool_allowlist, ["fs_list", "fs_read", "fs_search"]);
     assert.deepEqual({ ...sw.execution!.allow }, { "*": ["fs_list", "fs_read", "fs_search"] });
+  });
+
+  it("keeps an open swarm able to save after a rejected resume", async (t) => {
+    const env = await saved(t);
+    await assert.rejects(env.coordinator.resumeSwarm(env.name, { execution: { workspace: "other" } }), /is in workspace/);
+    await env.coordinator.dispatchTask(env.task);
+    assert.equal(Object.keys(env.read().tasks).length, 1);
+  });
+
+  it("doesn't let work from before a resume overwrite the resumed checkpoint", async (t) => {
+    const env = await saved(t, { slow: { argv: [process.execPath, "-e", "setTimeout(() => {}, 60000)"] }, test: { argv: [process.execPath, "check.mjs"] } },
+      (_req, turn) => turn === 1 ? { tool_calls: [use("run_command", { name: "slow" })] } : submit());
+    const old = env.coordinator.dispatchTask(env.task);
+    while (!env.read().tasks || !Object.values<any>(env.read().tasks).some((x) => x.status === "running")) await new Promise((r) => setTimeout(r, 10));
+    const sw = await env.coordinator.resumeSwarm(env.name, { execution: env.init.execution });
+    await old;
+    const task = Object.values<any>(env.read().tasks)[0];
+    assert.equal(task.status, "failed");
+    assert.match(task.error.message, /interrupted by restart/);
+    assert.equal(env.read().recovered_at, sw.recovered_at);
   });
 
   it("refuses a checkpoint whose plan or workspace no longer matches", async (t) => {
