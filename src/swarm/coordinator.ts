@@ -421,7 +421,7 @@ export class SwarmCoordinator {
       if (fs.existsSync(safeCheckpointPath)) {
         releaseCheckpointLock(safeCheckpointPath, token);
         throw new Error(
-          `Checkpoint "${safeCheckpointPath}" already exists; initSwarm will not overwrite a prior run. ` +
+          `Checkpoint "${checkpointName(safeCheckpointPath)}" already exists; initSwarm will not overwrite a prior run. ` +
             `Use resumeSwarm to recover it or choose a different checkpoint_path.`
         );
       }
@@ -536,6 +536,7 @@ export class SwarmCoordinator {
     const checked = this.checkPlan(sw, plan as SwarmPlan, opts, this.isAutonomousSwarm(sw));
     const frozen = this.planFrozenReason(sw);
     if (frozen) checked.errors.push(frozen);
+    else if (this.isAutonomousSwarm(sw)) checked.errors.push("swarm_run_autonomous manages this swarm, so swarm_plan can't change its plan.");
     const valid = checked.errors.length === 0;
     return {
       valid, stage: "rules" as const, errors: checked.errors, warnings: checked.warnings, limits,
@@ -2728,7 +2729,7 @@ export function parseBroadcastAddress(to: string): string | undefined {
   return teamId;
 }
 
-function checkpointBaseDir(): string {
+export function checkpointBaseDir(): string {
   return path.resolve(
     process.env.BUILDING_BLOCKS_CHECKPOINT_DIR || path.join(process.cwd(), ".building-blocks-checkpoints")
   );

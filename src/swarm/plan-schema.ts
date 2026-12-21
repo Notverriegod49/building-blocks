@@ -42,8 +42,11 @@ export const planSchema = z.strictObject({
 /** Every structural problem, addressed by field path. Empty when the shape is valid. */
 export function planIssues(plan: unknown): string[] {
   const result = planSchema.safeParse(plan);
-  if (result.success) return [];
-  return result.error.issues.map((issue) => {
+  return result.success ? [] : issuePaths(result.error);
+}
+
+export function issuePaths(error: z.ZodError): string[] {
+  return error.issues.map((issue) => {
     const at = issue.path.reduce<string>(
       (acc, key) => typeof key === "number" ? `${acc}[${key}]` : acc ? `${acc}.${String(key)}` : String(key), "");
     return `${at || "plan"}: ${issue.message}`;

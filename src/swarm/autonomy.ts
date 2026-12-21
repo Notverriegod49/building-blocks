@@ -280,10 +280,15 @@ export function boundedReason(reason: string): string {
   return text.length > 1000 ? `${text.slice(0, 999)}…` : text;
 }
 
-/** Terminate carrying the run's last gate evidence so failed gates never appear passed. */
-function terminateWithEvidence(ctx: RunContext, reason: string): void {
+/**
+ * Terminate carrying the run's last gate evidence so failed gates never appear
+ * passed. `summary` must contain no model or provider text: background job
+ * status returns it.
+ */
+function terminateWithEvidence(ctx: RunContext, reason: string, summary: string): void {
   // Record first so the terminal checkpoint carries the cause.
   ctx.state.failure_reason = boundedReason(reason);
+  ctx.state.failure_summary = summary;
   ctx.internals.completeTermination(ctx.sw.swarm_id, reason, { gate_results: ctx.state.last_gate_results });
 }
 
@@ -353,6 +358,7 @@ export async function runAutonomousSwarm(
     invalidateStaleApprovals(state, pending);
   }
   delete state.failure_reason;
+  delete state.failure_summary;
   state.notes.push(...(opts.notes ?? []));
   saveAutonomyState(sw, state, internals);
   opts.onSwarm?.(sw.swarm_id);
@@ -415,19 +421,19 @@ export async function runAutonomousSwarm(
     if (!(e instanceof AdmissionCancelled)) await internals.waitForPump(sw.swarm_id);
     if (e instanceof AutonomyLimitError && e.kind === "call_cap") {
       state.status = "call_cap_reached";
-      terminateWithEvidence(ctx, e.message);
+      terminateWithEvidence(ctx, e.message, e.message);
     } else if (e instanceof SwarmAdapterError && e.code === "budget_exceeded") {
       state.status = "budget_exhausted";
-      terminateWithEvidence(ctx, `Budget exhausted during autonomous run: ${e.message}`);
+      terminateWithEvidence(ctx, `Budget exhausted during autonomous run: ${e.message}`, "The run exhausted its budget.");
     } else if (e instanceof AutonomyLimitError) {
       state.status = "budget_exhausted";
-      terminateWithEvidence(ctx, e.message);
+      terminateWithEvidence(ctx, e.message, "The run exhausted its budget.");
     } else {
       state.status = "failed";
       const msg = redactSecrets((e as Error).message);
       internals.addIssue(sw, "error", "autonomy", `Autonomous run failed: ${msg}`);
       try {
-        terminateWithEvidence(ctx, msg);
+        terminateWithEvidence(ctx, msg, e instanceof SwarmAdapterError ? `A model call failed (${e.code}).` : "The run failed on an unusable decision or an internal error.");
       } catch {
         // termination before planning may itself fail; the issue above records the cause
       }
@@ -586,7 +592,7 @@ async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffin
 
   if (decision.action === "abort") {
     state.status = "terminated";
-    terminateWithEvidence(ctx, `Orchestrator aborted planning: ${decision.rationale}`);
+    terminateWithEvidence(ctx, `Orchestrator aborted planning: ${decision.rationale}`, "The orchestrator aborted planning.");
     return;
   }
 
@@ -1393,7 +1399,7 @@ async function integrationLoop(ctx: RunContext): Promise<void> {
 
     if (decision.action === "terminate") {
       state.status = "terminated";
-      terminateWithEvidence(ctx, `Orchestrator terminated: ${decision.rationale}`);
+      terminateWithEvidence(ctx, `Orchestrator terminated: ${decision.rationale}`, "The orchestrator terminated the run.");
       return;
     }
 
@@ -1408,7 +1414,8 @@ async function integrationLoop(ctx: RunContext): Promise<void> {
     if (decision.action === "rework") {
       if (state.rework_rounds > ctx.opts.max_rework_rounds) {
         state.status = "terminated";
-        terminateWithEvidence(ctx, `Rework rounds exhausted (${ctx.opts.max_rework_rounds}): ${decision.rationale}`);
+        const summary = `Rework rounds exhausted (${ctx.opts.max_rework_rounds}).`;
+        terminateWithEvidence(ctx, `${summary.slice(0, -1)}: ${decision.rationale}`, summary);
         return;
       }
       const targets = decision.rework!;
@@ -1471,7 +1478,8 @@ async function integrationLoop(ctx: RunContext): Promise<void> {
 
   state.status = "terminated";
   const refusal = state.notes.filter((note) => note.startsWith("Delivery refused")).at(-1);
-  terminateWithEvidence(ctx, `Integration rounds exhausted (${ctx.opts.max_integration_rounds}) without a passing delivery.${refusal ? ` ${refusal}` : ""}`);
+  const summary = `Integration rounds exhausted (${ctx.opts.max_integration_rounds}) without a passing delivery.`;
+  terminateWithEvidence(ctx, `${summary}${refusal ? ` ${refusal}` : ""}`, summary);
 }
 
 // ---------------------------------------------------------------------------

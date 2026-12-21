@@ -7,6 +7,7 @@ import { SwarmCoordinator, defaultCheckpoint, parseBroadcastAddress, resolveSafe
 import { AutonomousJobs, type JobLimits } from "./swarm/jobs.js";
 import type { AutonomyInitOptions, AutonomyOptions } from "./swarm/autonomy.js";
 import { getCoordinatorInternals } from "./swarm/autonomy-runtime.js";
+import { issuePaths, planIssues } from "./swarm/plan-schema.js";
 import { budgetTrackerOptionsFromConfig } from "./routing/pipeline.js";
 import { VERSION } from "./version.js";
 import type { BudgetConfig, ModelEntry, RoleProfile, SwarmPlan } from "./types.js";
@@ -64,6 +65,49 @@ const BudgetsSchema = z
   .describe(
     "Budget limits (token_budget_total, cost_ceiling, cost_units, per_provider). Optional conservative: true with worst_case_output_tokens (finite number >= 1) opts into no-shrink worst-case admission on every provider call; invalid combinations are rejected before any call. Options persist in checkpoints and are restored on swarm_resume."
   );
+
+/** Shape and defaults for swarm_plan. swarm_validate_plan applies the same ones. */
+const PlanInput = z.object({
+  swarm_id: z.string(),
+  profile_id: z.string().optional(),
+  domain: z.string(),
+  complexity: z.enum(["S", "M", "L", "XL"]),
+  deliverables: z.array(
+    z.object({
+      id: z.string(),
+      description: z.string(),
+      acceptance: z.array(z.string()),
+    })
+  ),
+  teams: z.array(
+    z.object({
+      team_id: z.string(),
+      name: z.string().optional(),
+      lead_title: z.string(),
+      lead_model: z.string().optional(),
+      mandate: z.string(),
+      specialists: z.array(
+        z.object({
+          role_id: z.string(),
+          title: z.string().optional(),
+          count: z.number().int().positive(),
+          model: z.string().optional(),
+          task_seeds: z.array(z.string()).optional(),
+        })
+      ),
+      consumes: z.array(z.string()),
+      produces: z.array(z.string()),
+      optional: z.boolean().optional(),
+      owns: z.array(z.string()).optional(),
+      does_not_own: z.array(z.string()).optional(),
+    })
+  ),
+  contracts: z.array(z.record(z.string(), z.unknown())).default([]),
+  integration_order: z.array(z.string()),
+  gates: z.array(z.record(z.string(), z.unknown())).default([]),
+  style_guide: z.record(z.string(), z.unknown()).default({}),
+  adaptation_notes: z.array(z.string()).optional(),
+});
 
 export interface CreateServerOptions {
   jobLimits?: JobLimits;
@@ -214,47 +258,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
       description:
         "Submit and validate a SwarmPlan (teams, specialist counts, interface contracts, integration order, gates, style guide). Validates assisted-mode model pool membership, budget ceiling, constraints, and staffing adequacy.",
       inputSchema: {
-        plan: z.object({
-          swarm_id: z.string(),
-          profile_id: z.string().optional(),
-          domain: z.string(),
-          complexity: z.enum(["S", "M", "L", "XL"]),
-          deliverables: z.array(
-            z.object({
-              id: z.string(),
-              description: z.string(),
-              acceptance: z.array(z.string()),
-            })
-          ),
-          teams: z.array(
-            z.object({
-              team_id: z.string(),
-              name: z.string().optional(),
-              lead_title: z.string(),
-              lead_model: z.string().optional(),
-              mandate: z.string(),
-              specialists: z.array(
-                z.object({
-                  role_id: z.string(),
-                  title: z.string().optional(),
-                  count: z.number().int().positive(),
-                  model: z.string().optional(),
-                  task_seeds: z.array(z.string()).optional(),
-                })
-              ),
-              consumes: z.array(z.string()),
-              produces: z.array(z.string()),
-              optional: z.boolean().optional(),
-              owns: z.array(z.string()).optional(),
-              does_not_own: z.array(z.string()).optional(),
-            })
-          ),
-          contracts: z.array(z.record(z.string(), z.unknown())).default([]),
-          integration_order: z.array(z.string()),
-          gates: z.array(z.record(z.string(), z.unknown())).default([]),
-          style_guide: z.record(z.string(), z.unknown()).default({}),
-          adaptation_notes: z.array(z.string()).optional(),
-        }),
+        plan: PlanInput,
         strict_staffing: z.boolean().optional().describe("If true, reject plans below the profile's recommended minimum team/specialist count"),
       },
     },
@@ -281,7 +285,17 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     },
     async (args) => {
       try {
-        return jsonText(coordinator.previewPlan(args.swarm_id, args.plan, { strict_staffing: args.strict_staffing }));
+        const opts = { strict_staffing: args.strict_staffing };
+        const candidate = { contracts: [], gates: [], style_guide: {}, ...args.plan };
+        const submitted = PlanInput.safeParse(args.plan);
+        if (!submitted.success) {
+          const preview = coordinator.previewPlan(args.swarm_id, candidate, opts);
+          return jsonText(preview.valid ? { ...preview, valid: false, stage: "structure", errors: issuePaths(submitted.error) } : preview);
+        }
+        const preview = coordinator.previewPlan(args.swarm_id, submitted.data, opts);
+        // swarm_plan drops fields it does not know. Say so, since they are often typos.
+        const dropped = planIssues(candidate).filter((issue) => !preview.errors.includes(issue));
+        return jsonText({ ...preview, warnings: [...preview.warnings, ...dropped.map((issue) => `Ignored by swarm_plan: ${issue}`)] });
       } catch (e) {
         return errorResult(e);
       }

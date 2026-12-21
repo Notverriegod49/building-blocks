@@ -31,7 +31,7 @@ const base = {
   model_bindings: { tiers: { orchestrator: "m", team_lead: "m", specialist: "m" } },
 };
 
-async function env(t: TestContext, opts: { tasks?: number; pin?: number; gate?: unknown } = {}) {
+async function env(t: TestContext, opts: { tasks?: number; pin?: number; gate?: unknown; integrate?: unknown } = {}) {
   const previous = process.env.BUILDING_BLOCKS_CHECKPOINT_DIR;
   const dir = mkdtempSync(join(tmpdir(), "phase0-"));
   process.env.BUILDING_BLOCKS_CHECKPOINT_DIR = dir;
@@ -45,6 +45,7 @@ async function env(t: TestContext, opts: { tasks?: number; pin?: number; gate?: 
     }
     if (text.includes("REQUEST: PLAN")) return { json: { action: "approve_suggested", rationale: "ok" } };
     if (ctx.tier === "orchestrator") {
+      if (opts.integrate) return { json: opts.integrate };
       return { json: { action: "deliver", rationale: "ok", gate_results: [opts.gate ?? { gate_id: "quality", passed: true }] } };
     }
     if (text.includes("REQUEST: REVIEW")) return { json: { verdict: "accept", feedback: [], rationale: "ok" } };
@@ -110,8 +111,18 @@ describe("failure reasons", () => {
     let job = await call("swarm_run_autonomous", { ...base, background: true });
     while (!job.finished_at) { await new Promise((r) => setTimeout(r, 5)); job = await call("swarm_job_status", { job_id: job.job_id }); }
     assert.equal(job.status, "failed");
-    assert.match(job.failure_reason, /Unknown gate_id/);
-    assert.equal(job.result.failure_reason, job.failure_reason);
+    assert.match(job.failure_reason, /unusable decision.*swarm_status/);
+    assert.doesNotMatch(JSON.stringify(job), /__proto__x/, "model text stays out of job status");
+    assert.match((await call("swarm_status", { swarm_id: job.swarm_id })).failure_reason, /Unknown gate_id/);
+  });
+
+  it("keeps a model-written rationale out of background job status", async (t) => {
+    const { call } = await env(t, { integrate: { action: "terminate", rationale: "PRIVATE-RATIONALE" } });
+    let job = await call("swarm_run_autonomous", { ...base, background: true });
+    while (!job.finished_at) { await new Promise((r) => setTimeout(r, 5)); job = await call("swarm_job_status", { job_id: job.job_id }); }
+    assert.match(job.failure_reason, /orchestrator terminated the run/);
+    assert.doesNotMatch(JSON.stringify(job), /PRIVATE-RATIONALE/);
+    assert.match((await call("swarm_status", { swarm_id: job.swarm_id })).failure_reason, /PRIVATE-RATIONALE/);
   });
 
   it("carries the refused gate into an exhausted run", async (t) => {
@@ -130,6 +141,15 @@ describe("failure reasons", () => {
     assert.equal(job.status, "failed");
     assert.match(job.failure_reason, /already exists/);
     assert.doesNotMatch(JSON.stringify(job), /sk-abcdefgh/);
+    assert.ok(!job.failure_reason.includes(dir), "the server's directory stays private");
+
+    writeFileSync(join(dir, "blocker"), "");
+    for (const checkpoint_path of ["../escape.json", "blocker/nested.json"]) {
+      job = await call("swarm_run_autonomous", { ...base, background: true, checkpoint_path });
+      while (!job.finished_at) { await new Promise((r) => setTimeout(r, 5)); job = await call("swarm_job_status", { job_id: job.job_id }); }
+      assert.equal(job.status, "failed");
+      assert.ok(!job.failure_reason.includes(dir), job.failure_reason);
+    }
   });
 
   it("is null on delivery", async (t) => {
@@ -199,9 +219,25 @@ describe("swarm_validate_plan", () => {
 
     const good = await call("swarm_validate_plan", { swarm_id, plan: suggested_plan });
     assert.deepEqual([good.valid, good.errors], [true, []]);
-    await call("swarm_plan", { plan: suggested_plan });
+
+    // Same defaults and unknown-field handling as swarm_plan.
+    const sparse = { ...structuredClone(suggested_plan), typo: 1 };
+    delete sparse.contracts; delete sparse.style_guide;
+    const preview = await call("swarm_validate_plan", { swarm_id, plan: sparse });
+    assert.equal(preview.valid, true, preview.errors.join());
+    assert.match(preview.warnings.join("\n"), /Ignored by swarm_plan.*typo/);
+    await call("swarm_plan", { plan: sparse });
     await call("swarm_spawn_team", { swarm_id });
     assert.match((await call("swarm_validate_plan", { swarm_id, plan: suggested_plan })).errors.join(), /frozen/);
+  });
+
+  it("rejects a plan for a swarm that an autonomous run manages, as swarm_plan does", async (t) => {
+    const { call, raw, coordinator } = await env(t);
+    const { swarm_id, suggested_plan } = await call("swarm_init", base);
+    coordinator.getSwarm(swarm_id).events.push({ event_id: "e", timestamp: "", swarm_id, type: "autonomy_started", payload: {} } as never);
+    const preview = await call("swarm_validate_plan", { swarm_id, plan: suggested_plan });
+    const submitted = await raw("swarm_plan", { plan: suggested_plan });
+    assert.deepEqual([preview.valid, submitted.error], [false, true]);
   });
 });
 

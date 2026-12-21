@@ -346,7 +346,7 @@ Foreground calls wait for the run to settle. Clients can include an MCP `_meta.p
 
 The default session allows 4 concurrent background runs, 32 pending and 128 retained finished records. The default deadline is one hour including queue time. Only one autonomous run can own a given swarm at a time. Job records are ephemeral, but new runs write a checkpoint by default. After a restart, pass the reported `checkpoint_path` to `swarm_resume` and continue with the recovered swarm ID.
 
-**When a run stops early.** Read `failure_reason` first. It explains any run that failed, terminated or hit a cap, and is `null` for a delivered or paused run. `top_issues` lists up to five open issues, most severe first. `swarm_status` and `swarm_job_status` report the same reason.
+**When a run stops early.** Read `failure_reason` first. It explains any run that failed, terminated or hit a cap, and is `null` for a delivered or paused run. `top_issues` lists up to five open issues, most severe first. `swarm_status` reports the same reason. `swarm_job_status` gives a short summary without model or provider text.
 
 **Automatic checkpoints.** New autonomous runs save their state to `auto-<time>-<id>.json` in the checkpoint directory. The result includes the name as `checkpoint_path`. These files contain project data and the server never deletes them, so remove old ones yourself. If the directory isn't writable, the run continues without a checkpoint and says so in `notes`.
 

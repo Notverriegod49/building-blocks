@@ -7,7 +7,7 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 ### Added
 
 - `swarm_validate_plan` checks a plan without installing it and reports every problem at once.
-- `failure_reason`, `top_issues` and `checkpoint_path` in autonomous results. `swarm_status` and `swarm_job_status` also report the failure reason and checkpoint name.
+- `failure_reason`, `top_issues` and `checkpoint_path` in autonomous results. `swarm_status` also reports the reason and checkpoint name, and `swarm_job_status` reports a short summary without model text.
 - `npm run smoke` and a manual **Provider smoke** workflow run one capped autonomous mission per configured provider.
 - A changelog and a compatibility policy.
 
