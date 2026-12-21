@@ -421,9 +421,12 @@ describe("resume", () => {
     const execution = { ...env.init.execution, required_gates: [{ ...testsPass, requires_human: true }] };
     const paused = await env.auto({ init: { ...env.init, execution, checkpoint_path: name } });
     seen.push(paused.status);
-    const done = await runAutonomousSwarm(env.coordinator, { swarm_id: paused.swarm_id, human_gate_results: [{ gate_id: "tests_pass", passed: true }] });
+    let early: Promise<string> | undefined;
+    const done = await runAutonomousSwarm(env.coordinator, { swarm_id: paused.swarm_id,
+      onSwarm: () => { early = env.coordinator.resumeSwarm(name).then(() => "resumed", (e) => e.message); }, human_gate_results: [{ gate_id: "tests_pass", passed: true }] });
     seen.push(done.status);
     assert.deepEqual(seen, ["awaiting_human", "delivered"]);
+    assert.match(await early!, /autonomous run in progress/);
     assert.match(await attempt!, /autonomous run in progress/);
   });
 

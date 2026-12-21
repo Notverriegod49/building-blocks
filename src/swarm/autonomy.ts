@@ -348,7 +348,14 @@ export async function runAutonomousSwarm(
     suggestedPlan = init.suggested_plan;
     state.notes.push(...(init.warnings ?? []));
   }
+  // Covers startup too: onSwarm hands the ID to a caller before the loop begins.
+  return coordinator.whileRunning(sw.swarm_id, () => driveRun(coordinator, internals, sw, state, opts, resolved, suggestedPlan));
+}
 
+async function driveRun(
+  coordinator: SwarmCoordinator, internals: CoordinatorInternals, sw: SwarmRecord, state: AutonomyState,
+  opts: AutonomyOptions, resolved: RunContext["opts"], suggestedPlan: SwarmPlan | undefined
+): Promise<AutonomyResult> {
   if (sw.blackboard.plan) {
     internals.validatePlan(sw, sw.blackboard.plan, resolved, true);
   }
@@ -382,11 +389,7 @@ export async function runAutonomousSwarm(
     }
   );
   const ctx: RunContext = { abort: opts.abort, coordinator, internals, sw, state, guard, opts: resolved, drainChain: Promise.resolve() };
-  return coordinator.whileRunning(sw.swarm_id, () => driveRun(ctx, opts, suggestedPlan));
-}
 
-async function driveRun(ctx: RunContext, opts: AutonomyOptions, suggestedPlan: SwarmPlan | undefined): Promise<AutonomyResult> {
-  const { coordinator, internals, sw, state, guard, opts: resolved } = ctx;
   internals.emit(sw, "autonomy_started", {
     mode: opts.swarm_id ? "continue" : "new",
     max_model_calls: opts.max_model_calls ?? 400,
