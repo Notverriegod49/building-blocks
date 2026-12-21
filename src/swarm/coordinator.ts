@@ -124,6 +124,12 @@ export class SwarmCoordinator {
   private swarms = new Map<string, SwarmRecord>();
   /** Includes queued continuations that haven't emitted autonomy_started yet. */
   private readonly autonomousOwners = new Set<string>();
+  /**
+   * Autonomous loops executing right now, by swarm. The saved status can't tell:
+   * a checkpoint from a crashed run says "running", and a continuation starts
+   * out as "awaiting_human".
+   */
+  private readonly activeRuns = new Map<string, number>();
   private budgets = new Map<string, BudgetTracker>();
   /** One drain promise and one coalesced wakeup per active swarm. */
   private pumps = new Map<string, { done: Promise<void>; wake: () => void }>();
@@ -1708,6 +1714,18 @@ export class SwarmCoordinator {
     return d;
   }
 
+  /** Hold off resumes of this swarm while an autonomous loop works on it. */
+  async whileRunning<T>(swarmId: string, run: () => Promise<T>): Promise<T> {
+    this.activeRuns.set(swarmId, (this.activeRuns.get(swarmId) ?? 0) + 1);
+    try {
+      return await run();
+    } finally {
+      const left = this.activeRuns.get(swarmId)! - 1;
+      if (left) this.activeRuns.set(swarmId, left);
+      else this.activeRuns.delete(swarmId);
+    }
+  }
+
   /** True once a resume has replaced this record. */
   private superseded(sw: SwarmRecord): boolean {
     const current = this.swarms.get(sw.swarm_id);
@@ -2598,8 +2616,7 @@ export class SwarmCoordinator {
       }
       sw = this.validateCheckpoint(parsed, safePath);
       // Its loop would go on making decisions against the replaced record.
-      const open = this.swarms.get(sw.swarm_id);
-      if (this.autonomousOwners.has(sw.swarm_id) || (open && !open.final && getAutonomyState(open)?.status === "running")) {
+      if (this.autonomousOwners.has(sw.swarm_id) || this.activeRuns.has(sw.swarm_id)) {
         throw new Error("This swarm has an autonomous run in progress on this server. Wait for it or cancel its job before resuming.");
       }
       if (opts?.execution) {

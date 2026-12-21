@@ -382,7 +382,11 @@ export async function runAutonomousSwarm(
     }
   );
   const ctx: RunContext = { abort: opts.abort, coordinator, internals, sw, state, guard, opts: resolved, drainChain: Promise.resolve() };
+  return coordinator.whileRunning(sw.swarm_id, () => driveRun(ctx, opts, suggestedPlan));
+}
 
+async function driveRun(ctx: RunContext, opts: AutonomyOptions, suggestedPlan: SwarmPlan | undefined): Promise<AutonomyResult> {
+  const { coordinator, internals, sw, state, guard, opts: resolved } = ctx;
   internals.emit(sw, "autonomy_started", {
     mode: opts.swarm_id ? "continue" : "new",
     max_model_calls: opts.max_model_calls ?? 400,

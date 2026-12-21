@@ -410,6 +410,40 @@ describe("resume", () => {
     assert.equal(run.status, "delivered", run.failure_reason ?? "");
   });
 
+  it("refuses to resume under a continuation that was waiting for a person", async (t) => {
+    const name = `exec-human-${Date.now()}.json`;
+    const seen: string[] = [];
+    let attempt: Promise<string> | undefined;
+    const env = setup(t, fix, { onIntegrate: (n) => {
+      if (n === 2) attempt = env.coordinator.resumeSwarm(name).then(() => "resumed", (e) => e.message);
+      return { action: "deliver", rationale: "ok" };
+    } });
+    const execution = { ...env.init.execution, required_gates: [{ ...testsPass, requires_human: true }] };
+    const paused = await env.auto({ init: { ...env.init, execution, checkpoint_path: name } });
+    seen.push(paused.status);
+    const done = await runAutonomousSwarm(env.coordinator, { swarm_id: paused.swarm_id, human_gate_results: [{ gate_id: "tests_pass", passed: true }] });
+    seen.push(done.status);
+    assert.deepEqual(seen, ["awaiting_human", "delivered"]);
+    assert.match(await attempt!, /autonomous run in progress/);
+  });
+
+  it("can resume twice after a crash, first locked and then authorized", async (t) => {
+    const name = `exec-crash-${Date.now()}.json`;
+    const copy = name.replace("crash", "copy");
+    const env = setup(t, (req, turn, id) => {
+      // A copy taken mid-run is what a crash would leave behind.
+      const file = env.coordinator.getSwarm(swarmId()).checkpoint_path!;
+      if (turn === 1) fs.copyFileSync(file, path.join(path.dirname(file), copy));
+      return fix(req, turn, id);
+    });
+    const swarmId = () => [...env.coordinator["swarms"].keys()][0];
+    await env.auto({ init: { ...env.init, checkpoint_path: name } });
+    const { coordinator } = createBuildingBlocksServer({ adapters: env.registry, execution: { root: env.root, commands: { test: { argv: [process.execPath, "check.mjs"] } } } });
+    coordinator.profiles.register(profile());
+    assert.ok(coordinator.executionLocked(await coordinator.resumeSwarm(copy)));
+    assert.equal(coordinator.executionLocked(await coordinator.resumeSwarm(copy, { execution: env.init.execution })), undefined);
+  });
+
   it("doesn't let work from before a resume overwrite the resumed checkpoint", async (t) => {
     const env = await saved(t, { slow: { argv: [process.execPath, "-e", "setTimeout(() => {}, 60000)"] }, test: { argv: [process.execPath, "check.mjs"] } },
       (_req, turn) => turn === 1 ? { tool_calls: [use("run_command", { name: "slow" })] } : submit());
