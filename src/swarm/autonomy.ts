@@ -18,7 +18,7 @@ import type { BudgetTracker } from "../routing/pipeline.js";
 import { scalePlanStaffing, type StaffingTargets } from "../profiles/staffing.js";
 import { buildModelCatalogText } from "../prompts/assembler.js";
 import { redactSecrets, validateSafeIdentifier } from "../security.js";
-import { isInterruptedTask, type SwarmCoordinator } from "./coordinator.js";
+import { checkpointName, isInterruptedTask, type SwarmCoordinator } from "./coordinator.js";
 import {
   AUTONOMY_KV_KEY,
   AdmissionCancelled,
@@ -83,6 +83,8 @@ export interface AutonomyOptions {
    * side effects are unknown. Accepted work is never re-executed either way.
    */
   retry_interrupted?: boolean;
+  /** Caller-side warnings to surface in the result notes. */
+  notes?: string[];
   /**
    * Run-wide admission cancellation (e.g. the MCP handler's extra.signal).
    * Bounds ADMISSION only: once aborted, queued and future guarded dispatches
@@ -112,7 +114,13 @@ export interface AutonomyResult {
   pending_human_gates: AcceptanceGate[];
   gate_results: FinalDeliverable["gate_results"] | null;
   final: FinalDeliverable | null;
+  /** Why the run stopped without delivering. Null when delivered or awaiting a human. */
+  failure_reason: string | null;
+  /** Most severe open issues first, with details. At most five. */
+  top_issues: Array<{ severity: IssueEntry["severity"]; source: string; summary: string; details?: string }>;
   open_issues: Array<{ severity: IssueEntry["severity"]; source: string; summary: string }>;
+  /** Pass to swarm_resume after a restart. Null when the run is not checkpointed. */
+  checkpoint_path: string | null;
   notes: string[];
 }
 
@@ -267,8 +275,20 @@ async function joinBranches(branches: Promise<void>[]): Promise<void> {
   if (failure) throw failure.reason;
 }
 
-/** Terminate carrying the run's last gate evidence so failed gates never appear passed. */
-function terminateWithEvidence(ctx: RunContext, reason: string): void {
+export function boundedReason(reason: string): string {
+  const text = redactSecrets(reason);
+  return text.length > 1000 ? `${text.slice(0, 999)}…` : text;
+}
+
+/**
+ * Terminate carrying the run's last gate evidence so failed gates never appear
+ * passed. `summary` must contain no model or provider text: background job
+ * status returns it.
+ */
+function terminateWithEvidence(ctx: RunContext, reason: string, summary: string): void {
+  // Record first so the terminal checkpoint carries the cause.
+  ctx.state.failure_reason = boundedReason(reason);
+  ctx.state.failure_summary = summary;
   ctx.internals.completeTermination(ctx.sw.swarm_id, reason, { gate_results: ctx.state.last_gate_results });
 }
 
@@ -337,6 +357,9 @@ export async function runAutonomousSwarm(
     }
     invalidateStaleApprovals(state, pending);
   }
+  delete state.failure_reason;
+  delete state.failure_summary;
+  state.notes.push(...(opts.notes ?? []));
   saveAutonomyState(sw, state, internals);
   opts.onSwarm?.(sw.swarm_id);
   applyHumanGateDecisions(sw, state, internals, opts.human_gate_results);
@@ -398,19 +421,19 @@ export async function runAutonomousSwarm(
     if (!(e instanceof AdmissionCancelled)) await internals.waitForPump(sw.swarm_id);
     if (e instanceof AutonomyLimitError && e.kind === "call_cap") {
       state.status = "call_cap_reached";
-      terminateWithEvidence(ctx, e.message);
+      terminateWithEvidence(ctx, e.message, e.message);
     } else if (e instanceof SwarmAdapterError && e.code === "budget_exceeded") {
       state.status = "budget_exhausted";
-      terminateWithEvidence(ctx, `Budget exhausted during autonomous run: ${e.message}`);
+      terminateWithEvidence(ctx, `Budget exhausted during autonomous run: ${e.message}`, "The run exhausted its budget.");
     } else if (e instanceof AutonomyLimitError) {
       state.status = "budget_exhausted";
-      terminateWithEvidence(ctx, e.message);
+      terminateWithEvidence(ctx, e.message, "The run exhausted its budget.");
     } else {
       state.status = "failed";
       const msg = redactSecrets((e as Error).message);
       internals.addIssue(sw, "error", "autonomy", `Autonomous run failed: ${msg}`);
       try {
-        terminateWithEvidence(ctx, msg);
+        terminateWithEvidence(ctx, msg, e instanceof SwarmAdapterError ? `A model call failed (${e.code}).` : "The run failed on an unusable decision or an internal error.");
       } catch {
         // termination before planning may itself fail; the issue above records the cause
       }
@@ -569,7 +592,7 @@ async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffin
 
   if (decision.action === "abort") {
     state.status = "terminated";
-    terminateWithEvidence(ctx, `Orchestrator aborted planning: ${decision.rationale}`);
+    terminateWithEvidence(ctx, `Orchestrator aborted planning: ${decision.rationale}`, "The orchestrator aborted planning.");
     return;
   }
 
@@ -1026,7 +1049,11 @@ async function dispatchWave(
 ): Promise<void> {
   const { sw, coordinator, guard, state } = ctx;
   const team = sw.teams[teamId];
-  const usedAgents = new Set<string>();
+  // Seed pinned tasks first so implicit picks avoid them regardless of order.
+  const waveLoad = new Map<string, number>();
+  for (const { task } of ready) {
+    if (task.agent_id !== undefined) waveLoad.set(task.agent_id, (waveLoad.get(task.agent_id) ?? 0) + 1);
+  }
 
   const assignments: Array<{ task: LeadTask; index: number; agent: AgentInstance }> = [];
   for (const { task, index } of ready) {
@@ -1037,11 +1064,13 @@ async function dispatchWave(
         throw new Error(`agent_id "${task.agent_id}" does not match role "${task.specialist_role}" in team "${teamId}".`);
       }
     } else {
-      const roleMatches = team.specialists.filter((s) => s.role_id === task.specialist_role);
-      agent = roleMatches.find((s) => s.status === "idle" && !usedAgents.has(s.agent_id)) ?? roleMatches.find((s) => !usedAgents.has(s.agent_id)) ?? roleMatches[0];
+      // A wave can exceed the roster. Spread the overflow by assigned load.
+      const load = (s: AgentInstance) => waveLoad.get(s.agent_id) ?? 0;
+      agent = team.specialists.filter((s) => s.role_id === task.specialist_role)
+        .sort((a, b) => load(a) - load(b) || Number(b.status === "idle") - Number(a.status === "idle"))[0];
     }
     if (!agent) throw new Error(`No specialist for role "${task.specialist_role}" in "${teamId}".`);
-    usedAgents.add(agent.agent_id);
+    if (task.agent_id === undefined) waveLoad.set(agent.agent_id, (waveLoad.get(agent.agent_id) ?? 0) + 1);
     assignments.push({ task, index, agent });
   }
 
@@ -1370,7 +1399,7 @@ async function integrationLoop(ctx: RunContext): Promise<void> {
 
     if (decision.action === "terminate") {
       state.status = "terminated";
-      terminateWithEvidence(ctx, `Orchestrator terminated: ${decision.rationale}`);
+      terminateWithEvidence(ctx, `Orchestrator terminated: ${decision.rationale}`, "The orchestrator terminated the run.");
       return;
     }
 
@@ -1385,7 +1414,8 @@ async function integrationLoop(ctx: RunContext): Promise<void> {
     if (decision.action === "rework") {
       if (state.rework_rounds > ctx.opts.max_rework_rounds) {
         state.status = "terminated";
-        terminateWithEvidence(ctx, `Rework rounds exhausted (${ctx.opts.max_rework_rounds}): ${decision.rationale}`);
+        const summary = `Rework rounds exhausted (${ctx.opts.max_rework_rounds}).`;
+        terminateWithEvidence(ctx, `${summary.slice(0, -1)}: ${decision.rationale}`, summary);
         return;
       }
       const targets = decision.rework!;
@@ -1447,7 +1477,9 @@ async function integrationLoop(ctx: RunContext): Promise<void> {
   }
 
   state.status = "terminated";
-  terminateWithEvidence(ctx, `Integration rounds exhausted (${ctx.opts.max_integration_rounds}) without a passing delivery.`);
+  const refusal = state.notes.filter((note) => note.startsWith("Delivery refused")).at(-1);
+  const summary = `Integration rounds exhausted (${ctx.opts.max_integration_rounds}) without a passing delivery.`;
+  terminateWithEvidence(ctx, `${summary}${refusal ? ` ${refusal}` : ""}`, summary);
 }
 
 // ---------------------------------------------------------------------------
@@ -1476,6 +1508,8 @@ function applyHumanGateDecisions(
     internals.emit(sw, "human_gate_decided", { gate_id: d.gate_id, passed: d.passed });
   }
 }
+
+const ISSUE_RANK: Record<IssueEntry["severity"], number> = { blocker: 0, error: 1, warning: 2, info: 3 };
 
 function buildResult(
   sw: SwarmRecord,
@@ -1512,9 +1546,19 @@ function buildResult(
     pending_human_gates: pendingHumanGates(sw, state),
     gate_results: state.last_gate_results ?? sw.final?.gate_results ?? null,
     final: sw.final ?? null,
+    failure_reason: ["delivered", "awaiting_human", "running"].includes(state.status)
+      ? null
+      : state.failure_reason ?? sw.final?.summary ?? `Run ended with status ${state.status}.`,
+    top_issues: sw.blackboard.issues
+      .filter((i) => i.status === "open")
+      .sort((a, b) => ISSUE_RANK[a.severity] - ISSUE_RANK[b.severity])
+      .slice(0, 5)
+      .map((i) => ({ severity: i.severity, source: i.source, summary: redactSecrets(i.summary),
+        ...(i.details ? { details: boundedReason(i.details) } : {}) })),
     open_issues: sw.blackboard.issues
       .filter((i) => i.status === "open")
       .map((i) => ({ severity: i.severity, source: i.source, summary: redactSecrets(i.summary) })),
+    checkpoint_path: sw.checkpoint_path ? checkpointName(sw.checkpoint_path) : null,
     notes: [...state.notes, ...(sw.blackboard.plan?.adaptation_notes ?? [])],
   };
 }

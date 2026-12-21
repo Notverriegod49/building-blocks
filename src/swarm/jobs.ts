@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { runAutonomousSwarm, type AutonomyOptions, type AutonomyResult } from "./autonomy.js";
-import type { SwarmCoordinator } from "./coordinator.js";
-import { getCoordinatorInternals } from "./autonomy-runtime.js";
+import { boundedReason, runAutonomousSwarm, type AutonomyOptions, type AutonomyResult } from "./autonomy.js";
+import { checkpointBaseDir, checkpointName, type SwarmCoordinator } from "./coordinator.js";
+import { getAutonomyState, getCoordinatorInternals } from "./autonomy-runtime.js";
 
 export interface JobLimits {
   concurrency?: number;
@@ -24,12 +24,20 @@ interface Job {
   finishedPhase?: AutonomyResult["phase"];
   options?: AutonomyOptions;
   result?: Pick<AutonomyResult, "status" | "phase" | "total_model_calls" | "calls_by_tier" | "tasks" | "topology">;
+  /** Redacted and bounded. Covers runs that failed before producing a result. */
+  failureReason?: string;
   stopReason?: "cancelled" | "timed_out";
 }
 
 function bounded(value: number, name: string) {
   if (!Number.isSafeInteger(value) || value <= 0 || value > 2 ** 31 - 1) throw new Error("Invalid job " + name);
   return value;
+}
+
+/** Why a run was rejected, without host paths. Node filesystem messages contain them. */
+function rejection(e: NodeJS.ErrnoException): string {
+  if (e.syscall) return `The run could not start: a file operation failed (${e.code}).`;
+  return boundedReason(e.message.replaceAll(checkpointBaseDir(), "the checkpoint directory").replace(/ on host "[^"]*"/, ""));
 }
 
 /** Per-MCP-server job handles, never global. Continuation ownership spans queued
@@ -134,10 +142,16 @@ export class AutonomousJobs {
       });
       const { status, phase, total_model_calls, calls_by_tier, tasks, topology } = result;
       job.result = { status, phase, total_model_calls, calls_by_tier, tasks, topology };
+      if (result.failure_reason) {
+        // Job status stays free of model and provider text. The full reason is one call away.
+        const summary = getAutonomyState(this.coordinator.getSwarm(result.swarm_id))?.failure_summary ?? `The run ended with status ${status}.`;
+        job.failureReason = `${summary} Call swarm_status with this swarm_id for the full reason.`;
+      }
       job.status = status === "delivered" ? "completed" : job.stopReason ?? (status === "failed" ? "failed" : "completed");
-    } catch {
-      // Provider/validation errors may contain sensitive input. Expose only a
-      // terminal state here; full run evidence belongs to the swarm resources.
+    } catch (e) {
+      // A run rejected before it starts has no swarm resource to inspect, so
+      // this is the only explanation the caller gets.
+      job.failureReason = rejection(e as NodeJS.ErrnoException);
       job.status = job.stopReason ?? "failed";
     }
   }
@@ -179,6 +193,8 @@ export class AutonomousJobs {
       job_id: job.id, swarm_id: job.swarmId, status: job.status,
       created_at: job.created, finished_at: job.finished, phase: job.result?.phase ?? job.finishedPhase ?? sw?.phase,
       events: page, next_cursor: cursor + page.length, has_more: cursor + page.length < available,
+      failure_reason: job.failureReason ?? null,
+      checkpoint_path: sw?.checkpoint_path ? checkpointName(sw.checkpoint_path) : null,
       result: job.result,
     };
   }

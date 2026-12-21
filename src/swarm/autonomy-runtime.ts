@@ -781,6 +781,10 @@ export interface AutonomyState {
   last_gate_results?: Array<{ gate_id: string; passed: boolean; notes?: string }>;
   notes: string[];
   started_at: string;
+  /** Redacted cause of the last unsuccessful stop. Cleared when a run continues. */
+  failure_reason?: string;
+  /** Server-written version of failure_reason, without model or provider text. */
+  failure_summary?: string;
 }
 
 export function freshAutonomyState(): AutonomyState {

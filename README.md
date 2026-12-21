@@ -32,7 +32,7 @@ Two execution modes share the same routing, budget, and gate machinery:
 - [Usage](#usage)
   - [Workflow Lifecycle](#workflow-lifecycle)
   - [Autonomous Runs](#autonomous-runs)
-  - [Tools (20)](#tools-20)
+  - [Tools (21)](#tools-21)
   - [Resources (12)](#resources-12)
   - [Prompt Primitives (3)](#prompt-primitives-3)
   - [Static vs. Assisted Model Selection](#static-vs-assisted-model-selection)
@@ -320,6 +320,7 @@ Both modes traverse the same phases. In host-driven mode your agent drives each 
 
 | Option | Default | Meaning |
 |---|---|---|
+| `checkpoint` | `true` | Write an automatic `auto-*.json` checkpoint for a new run when `checkpoint_path` is omitted. |
 | `background` | `false` | Return a job ID immediately and poll for progress. |
 | `job_timeout_ms` | Server deadline | Positive integer for background runs only. Includes queue time and cannot extend the server deadline. |
 | `strict_staffing` | `true` | Reject plans below the minimum staffing for the classified mission. Setting this to `false` makes the staffing floor advisory. |
@@ -343,7 +344,11 @@ Foreground calls wait for the run to settle. Clients can include an MCP `_meta.p
 2. Read the job's `status` (`queued`, `running`, `cancelling`, `cancelled`, `timed_out`, `completed` or `failed`), `created_at` and optional `swarm_id`, `phase` and `finished_at`. A completed job can still require human input. Check **`result.status`** for delivery. When available, `result` also includes `phase`, `total_model_calls`, `calls_by_tier`, `tasks` and `topology`.
 3. To stop work, call `swarm_job_cancel` with `{"job_id":"<id>"}`. Cancellation and deadlines block future guarded admissions. Already admitted calls can finish and incur usage. Check the terminal outcome before continuing.
 
-The default session allows 4 concurrent background runs, 32 pending and 128 retained finished records. The default deadline is one hour including queue time. Only one autonomous run can own a given swarm at a time. Job records are ephemeral. Set `checkpoint_path` for restart recovery, then use `swarm_resume` and the recovered swarm ID.
+The default session allows 4 concurrent background runs, 32 pending and 128 retained finished records. The default deadline is one hour including queue time. Only one autonomous run can own a given swarm at a time. Job records are ephemeral, but new runs write a checkpoint by default. After a restart, pass the reported `checkpoint_path` to `swarm_resume` and continue with the recovered swarm ID.
+
+**When a run stops early.** Read `failure_reason` first. It explains any run that failed, terminated or hit a cap, and is `null` for a delivered or paused run. `top_issues` lists up to five open issues, most severe first. `swarm_status` reports the same reason. `swarm_job_status` gives a short summary without model or provider text.
+
+**Automatic checkpoints.** New autonomous runs save their state to `auto-<time>-<id>.json` in the checkpoint directory. The result includes the name as `checkpoint_path`. These files contain project data and the server never deletes them, so remove old ones yourself. If the directory isn't writable, the run continues without a checkpoint and says so in `notes`.
 
 **Run statuses.** The result's `status` is one of `delivered`, `awaiting_human`, `terminated`, `failed`, `budget_exhausted`, or `call_cap_reached`. `awaiting_human` covers both pending `requires_human` gates (or an orchestrator `escalate_human`) and the safe pause after a restart when interrupted tasks await your retry decision. The summary includes topology, task counts by status, `calls_by_tier`, `total_model_calls`, `peak_concurrent_calls`, the budget snapshot, gate results, escalations, pending human gates, open issues, and the final deliverable when delivered — never raw prompts or registry secrets. `calls_by_tier` and `total_model_calls` count recorded provider *attempts* (`call_logs` entries), not raw provider round-trips.
 
@@ -368,12 +373,13 @@ The default session allows 4 concurrent background runs, 32 pending and 128 reta
 
 Consented retries reuse the **same task ID, spec, review history, and artifact lineage** (never a replacement task) and are bounded at **3 provider executions per task** (the interrupted attempt counts). A task at the cap stays `failed` with an error issue and an escalation for manual resolution. Accepted work is never re-executed, with or without consent.
 
-### Tools (20)
+### Tools (21)
 
 | Tool | Primary Caller | Purpose |
 |---|---|---|
 | `swarm_init` | User / Client | Start a swarm. Accepts shorthand `specialist_model` or full `models` + `model_bindings`. Classifies request, runs 7-point validation, returns data disclosure, orchestrator prompt, and `suggested_plan` (or `meta_prompt`). |
 | `swarm_plan` | Orchestrator | Validate and lock a `SwarmPlan` (teams, specialist counts, contracts, integration order, gates, style guide). Supports `strict_staffing: true`. |
+| `swarm_validate_plan` | Orchestrator | Check a candidate plan without installing it. Returns `valid`, every error with its field path, warnings and the active limits. |
 | `swarm_spawn_team` | Orchestrator | Instantiate one `team_id` or all planned teams, previewing resolved model aliases and assembling Team Lead prompts. |
 | `swarm_dispatch` | Team Lead | Assign a task to a specialist (`depends_on`, `model` override, `private`, `optional`, `requires_vision`, `output_schema`, `execute: true\|false`). With `execute: true` (default) the scheduler runs the task and returns it settled (`awaiting_review`/`blocked`/`failed`/`frozen_budget`); `execute: false` only enqueues and assembles the prompt. |
 | `swarm_status` | Any | Inspect phase, team counts, task statuses, open issues, token/cost budget snapshot, admission mode (`budget_mode`), in-flight reservations (`budget_reserved`), outstanding overshoot exposure (`budget_exposure`), cumulative truthful overspend (`budget_overspend`), and fallbacks taken. |
@@ -476,7 +482,8 @@ building-blocks/
 ├── src/
 │   ├── index.ts                      # Stdio CLI entrypoint & --config loader
 │   ├── gateway/                      # Optional authenticated loopback HTTP transport
-│   ├── server.ts                     # McpServer wiring: 20 tools, 12 resources, 3 prompts
+│   ├── server.ts                     # McpServer wiring: 21 tools, 12 resources, 3 prompts
+│   ├── version.ts                    # Package version reported over MCP
 │   ├── types.ts                      # Shared domain, routing, adapter, and state types
 │   ├── security.ts                   # Env-var validation, secret redaction, data disclosure
 │   ├── adapters/
@@ -529,13 +536,15 @@ building-blocks/
 │   ├── healing.test.ts               # Blocked work, fair assignment and explicit evidence
 │   ├── jobs.test.ts                  # Session job lifecycle and progress
 │   ├── gateway.test.ts               # Loopback transport and session isolation
-│   ├── autonomy-stdio.test.ts        # Compiled stdio entrypoint: 20-tool list & runtime tool errors
+│   ├── autonomy-stdio.test.ts        # Compiled stdio entrypoint: 21-tool list & runtime tool errors
 │   ├── roundtrip-observability.test.ts # Generated all-tier checkpoint on disk fed through the viewer's derive/timeline
 │   ├── roundtrip-routing.test.ts     # Spawn preview aliases equal executed/logged aliases for the whole roster
+│   ├── phase0.test.ts                # Failure reasons, automatic checkpoints, plan validation, provider smoke runner
 │   └── roundtrip-sampling.test.ts    # MCP sampling round trips: dispatch, all-tier orchestration, repair accounting, fail-closed without sampling
 ├── package.json
 ├── tsconfig.json
 ├── AGENTS.md                         # Repository guide for AI coding agents
+├── CHANGELOG.md                      # Release notes
 ├── CONTRIBUTING.md                   # Contribution guidelines
 ├── SKILL.md                          # Agent skill instructions for using building-blocks
 └── LICENSE                           # GNU General Public License v3.0
@@ -693,16 +702,17 @@ Normalized error codes: `rate_limit`, `timeout`, `server_error`, `auth_error`, `
 
 ## Limitations
 
-- **In-memory state & explicit resume**: Swarms live in server memory. `checkpoint_path` writes atomic, redacted JSON state after each phase and before provider calls, and `swarm_resume` restores a run from that file. Accepted work is preserved; a task caught mid-execution is marked failed-interrupted (its outcome is unknown) and is never re-run automatically — continuing pauses for diagnostics until you pass `retry_interrupted: true`, which retries under the same task ID, bounded at 3 provider executions per task. There is still no automatic reload on server restart — call `swarm_resume` yourself.
+- **In-memory state & explicit resume**: Swarms live in server memory. A checkpoint (automatic for new autonomous runs, or set with `checkpoint_path`) writes atomic, redacted JSON state after each phase and before provider calls, and `swarm_resume` restores a run from that file. Accepted work is preserved; a task caught mid-execution is marked failed-interrupted (its outcome is unknown) and is never re-run automatically — continuing pauses for diagnostics until you pass `retry_interrupted: true`, which retries under the same task ID, bounded at 3 provider executions per task. There is still no automatic reload on server restart — call `swarm_resume` yourself.
 - **Bounded execution**. Foreground runs can time out at the client. Background jobs remain tied to the server session. Reasoning stops at configured round and call caps. A blocked specialist can receive limited lead clarification, but missing human input or unresolved dependencies can still prevent delivery.
 - **The call cap is a floor for provider activity**: `max_model_calls` is exact for admitted logical executions, but the last admitted execution can still add retry/fallback attempts (each logged) and tool-iteration/repair round-trips (aggregated into their attempt's log entry). Total provider round-trips can therefore exceed the cap, bounded by the retry policy and `max_tool_iterations`.
 - **Gate evidence is model-asserted**: For non-human gates the runtime requires passing evidence from the orchestrator and (in strict mode) no open `blocker`/`error` issues, but it cannot independently verify deliverable content quality. `human_gate_results` decisions are caller-declared at the MCP boundary, not authenticated.
 - **Message sender identity is bounded, not authenticated**: The server cannot cryptographically verify which agent or user is behind an MCP call. The trust boundary is mechanical: in-process runtime sends are bound to the executing agent (`sender_provenance: "runtime"`); external agent impersonation is refused on autonomous swarms; host-driven swarms accept host-asserted agent senders for manual delegation but mark them `host_asserted` (optionally refused via `message_policy: "user_only"`); `from: "user"` is the accepted external principal channel. A malicious MCP client can still send as `user` — treat blackboard mail from external callers as host/user assertions, not agent-authenticated traffic.
-- **Single-process execution**: All tiers run as reasoning loops and provider calls inside one Node process. There is no distributed execution or worker isolation beyond per-agent call serialization; large runs are bounded by the configured concurrency and budget limits, not by independent worker capacity.
+- **One process per server or session**: Over stdio, all tiers run inside one Node process. The HTTP gateway gives each session its own worker process, which separates state but is not an OS sandbox. A single swarm is never distributed across processes; large runs are bounded by the configured concurrency and budget limits, not by independent worker capacity.
 - **Estimates at admission time**: Budget reservations use local token estimates (`ceil(chars / 4)`, including tool/schema overhead and tool-argument output); settlement reconciles actual provider usage afterwards, or records local estimates marked `usage.estimated = true` when a provider omits usage.
 - **Budgets bound admission, not provider billing**: No mode can control what a provider actually bills. Default mode guarantees committed + reserved ≤ limits at admission time, with bounded non-stacking overshoot exposure from shrunk reservations. Conservative mode (`budgets.conservative` + `budgets.worst_case_output_tokens`) guarantees settled totals stay within the limits **only for providers whose actual usage stays within the declared worst case**; the operator declares that bound. Usage beyond it is always recorded truthfully, surfaced via `budget_overspend`/`swarm_status`, and stops all further spend — it is never hidden or clamped.
 - **Provider streaming**. Set `capabilities.streaming: true` on an OpenAI-compatible model entry to consume streaming responses from a compatible endpoint. MCP progress exposes metadata only. The pipeline assembles the response before structured validation and review.
 - **Heuristic token counting**: Pre-call context checks and providers that omit `usage` use a local `ceil(chars / 4)` approximation (marked `usage.estimated = true`); tool-only responses estimate output from tool arguments, not zero.
+- **Provider coverage**: The test suite uses mock models and loopback servers. Run `npm run smoke` with your own keys to check a real provider with one small capped mission. It spends money.
 - **Config-only startup validation**: Built-in adapters' `validate()` checks required fields and presence of the configured environment variable rather than issuing a billable test request.
 - **Zero-SDK REST adapters**: `anthropic`, `openai`, and `google` call standard HTTP endpoints directly via `fetch`. Provider-specific newer endpoints (e.g., OpenAI Responses API) or beta headers can be added by extending or registering a custom adapter.
 - **Host sampling depends on the client**: If your MCP client does not support `sampling/createMessage`, the server cannot invoke the `host` model—it either uses `host_model_fallback` or relies on the client agent driving the orchestrator/lead tools directly. For autonomous runs without client sampling, bind `tiers.orchestrator` and `tiers.team_lead` to registered provider aliases.

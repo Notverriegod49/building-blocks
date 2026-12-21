@@ -39,4 +39,18 @@ export const planSchema = z.strictObject({
   adaptation_notes: strings.optional(),
 });
 
+/** Every structural problem, addressed by field path. Empty when the shape is valid. */
+export function planIssues(plan: unknown): string[] {
+  const result = planSchema.safeParse(plan);
+  return result.success ? [] : issuePaths(result.error);
+}
+
+export function issuePaths(error: z.ZodError): string[] {
+  return error.issues.map((issue) => {
+    const at = issue.path.reduce<string>(
+      (acc, key) => typeof key === "number" ? `${acc}[${key}]` : acc ? `${acc}.${String(key)}` : String(key), "");
+    return `${at || "plan"}: ${issue.message}`;
+  });
+}
+
 export const planJsonSchema = z.toJSONSchema(planSchema, { target: "draft-7" });

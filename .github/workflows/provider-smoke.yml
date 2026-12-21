@@ -1,0 +1,35 @@
+name: Provider smoke
+
+# Manual only: this calls real providers and spends money. Add the provider keys
+# you want to test as repository secrets.
+on:
+  workflow_dispatch:
+    inputs:
+      provider:
+        description: Provider to test
+        type: choice
+        options: [all, anthropic, openai, google]
+        default: all
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Run capped autonomous missions
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          PROVIDER: ${{ inputs.provider }}
+        run: |
+          if [ "$PROVIDER" = "all" ]; then npm run smoke; else npm run smoke -- "$PROVIDER"; fi

@@ -93,7 +93,7 @@ async function assertInitializeAndTools(child: ChildProcessWithoutNullStreams): 
     for (const expected of ["swarm_run_autonomous", "swarm_run_queued", "swarm_resume", "swarm_job_status", "swarm_job_cancel"]) {
       assert.ok(names.includes(expected), `stdio server missing tool ${expected}`);
     }
-    assert.equal(names.length, 20);
+    assert.equal(names.length, 21);
 
     // Graceful errors, never crashes: unknown swarm and unavailable coordinator methods.
     const queued = await session.request("tools/call", { name: "swarm_run_queued", arguments: { swarm_id: "sw_missing" } });

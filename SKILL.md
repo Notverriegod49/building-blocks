@@ -85,6 +85,8 @@ Before submitting, adapt `suggested_plan` to the exact brief:
 - **Ensure adequate staffing**: verify `team_count` and total specialists meet the profile's `min_staffing` floor for the complexity level (or pass `strict_staffing: true` to enforce it).
 - **Write clear interface contracts** (units, naming, formats, required fields) and a shared `style_guide` so mixed-provider outputs fit together.
 
+Call `swarm_validate_plan({ swarm_id, plan })` to check a tailored plan first. It lists every problem without installing the plan.
+
 ### 4. Spawn Teams (`swarm_spawn_team`)
 Call `swarm_spawn_team({ swarm_id })` (omit `team_id` to spawn all planned teams, or pass a specific `team_id` to spawn in phases). Review the resolved model alias for each lead and specialist.
 
@@ -176,7 +178,8 @@ Never invent human decisions. A failed human decision keeps the gate failed; the
 
 - `swarm_run_queued { swarm_id }` — executes all queued tasks whose dependencies are accepted (also useful after host-driven `execute: false` dispatches). Returns the status summary.
 - `swarm_resume { checkpoint_path }` — restores a run from a checkpoint written via `checkpoint_path` (path must stay inside the checkpoint directory, default `.building-blocks-checkpoints/`, and end in `.json`). Accepted work is never re-executed. Budget accounting **and the admission mode** (`budgets.conservative` / `worst_case_output_tokens`) are restored from the checkpoint, so a resumed conservative run keeps refusing to shrink. A task interrupted mid-call is marked failed-interrupted (`interrupted_at`): its outcome is unknown, so nothing re-runs it automatically.
-- Set `checkpoint_path` on long runs so a crash or server restart is recoverable. Checkpoints can contain project data — keep them private. The final checkpoint includes the run's `autonomy_completed` event (status and recorded call count), so a checkpoint reader can see how the run settled; checkpoints written by older server builds lack that event.
+- New autonomous runs write an automatic checkpoint and return its name as `checkpoint_path`. Pass `checkpoint: false` to opt out. Host-driven swarms still need an explicit `checkpoint_path`.
+- When a run ends without delivering, read `failure_reason`, then `top_issues`. Checkpoints can contain project data — keep them private. The final checkpoint includes the run's `autonomy_completed` event (status and recorded call count), so a checkpoint reader can see how the run settled; checkpoints written by older server builds lack that event.
 
 **Explicit safe retry after a resume.** Continue with `swarm_run_autonomous { swarm_id }`. If interrupted tasks exist, the run pauses with `status: "awaiting_human"` and notes/issues listing them — no duplicate replacement tasks are dispatched. Read the listed tasks, confirm with the user that re-execution is safe (the interrupted call may already have had side effects), then consent:
 
@@ -194,7 +197,7 @@ The default transport is stdio. The [optional HTTP gateway](docs/gateway.md) req
 
 ### Tools (20)
 - **Background jobs** — `swarm_job_status`, `swarm_job_cancel`.
-- **Lifecycle**: `swarm_init`, `swarm_plan`, `swarm_spawn_team`, `swarm_dispatch`, `swarm_review`, `swarm_merge`, `swarm_terminate`
+- **Lifecycle**: `swarm_init`, `swarm_validate_plan`, `swarm_plan`, `swarm_spawn_team`, `swarm_dispatch`, `swarm_review`, `swarm_merge`, `swarm_terminate`
 - **Autonomous runtime**: `swarm_run_autonomous` (one-request run / continue with `human_gate_results` or `retry_interrupted`), `swarm_run_queued` (drain ready tasks), `swarm_resume` (checkpoint recovery)
 - **Coordination & Status**: `swarm_status`, `swarm_message`, `swarm_contract_update`
 - **Profiles**: `swarm_list_profiles`, `swarm_register_profile`
@@ -228,4 +231,4 @@ The default transport is stdio. The [optional HTTP gateway](docs/gateway.md) req
 - **`Sender provenance violation`**: You claimed an agent `from` on an autonomous swarm (or a `user_only` host-driven swarm). Send as `from: "user"` instead; agent-to-agent mail is produced by the runtime itself. In host-driven mode without `user_only`, host-asserted agent senders are allowed and marked `host_asserted`.
 - **`Task ... is not reviewable`**: The task never executed or is not in `awaiting_review`. Execute it first (`swarm_dispatch` or `swarm_run_queued`), then review.
 - **`call_cap_reached` / `budget_exhausted`**: The autonomous run hit `max_model_calls` or the shared budget and terminated with partial results. Report usage; raise limits only with the user's approval on a new run.
-- **Server restarted mid-run**: Call `swarm_resume { checkpoint_path }` (requires `checkpoint_path` to have been set), then continue with `swarm_run_autonomous { swarm_id }`. Interrupted tasks are marked failed-interrupted and the continue run pauses with diagnostics; after the user confirms re-execution is safe, retry them with `{ swarm_id, retry_interrupted: true }` (same task IDs, bounded attempts). Accepted work is preserved either way.
+- **Server restarted mid-run**: Call `swarm_resume { checkpoint_path }` (use the `checkpoint_path` the run reported), then continue with `swarm_run_autonomous { swarm_id }`. Interrupted tasks are marked failed-interrupted and the continue run pauses with diagnostics; after the user confirms re-execution is safe, retry them with `{ swarm_id, retry_interrupted: true }` (same task IDs, bounded attempts). Accepted work is preserved either way.

@@ -1,4 +1,4 @@
-import { planSchema } from "./plan-schema.js";
+import { planIssues, planSchema } from "./plan-schema.js";
 import crypto from "node:crypto";
 import { indexGateResults } from "./gates.js";
 import fs from "node:fs";
@@ -421,7 +421,7 @@ export class SwarmCoordinator {
       if (fs.existsSync(safeCheckpointPath)) {
         releaseCheckpointLock(safeCheckpointPath, token);
         throw new Error(
-          `Checkpoint "${safeCheckpointPath}" already exists; initSwarm will not overwrite a prior run. ` +
+          `Checkpoint "${checkpointName(safeCheckpointPath)}" already exists; initSwarm will not overwrite a prior run. ` +
             `Use resumeSwarm to recover it or choose a different checkpoint_path.`
         );
       }
@@ -517,13 +517,63 @@ export class SwarmCoordinator {
     return this.installPlan(plan, opts, false);
   }
 
+  /**
+   * Dry run of swarm_plan: the same checks, nothing installed, every problem
+   * reported together. Rule checks need a well-formed plan, so a structural
+   * failure reports all structural problems and says the rest were skipped.
+   */
+  previewPlan(swarmId: string, plan: unknown, opts?: { strict_staffing?: boolean }) {
+    const sw = this.getSwarm(swarmId);
+    const limits = {
+      max_teams: sw.limits.max_teams,
+      max_specialists_per_team: sw.limits.max_specialists_per_team,
+    };
+    const errors = planIssues(plan);
+    if (errors.length) {
+      return { valid: false, stage: "structure" as const, errors, warnings: [], limits,
+        next_step: "Fix these fields and validate again. Team, contract, gate and staffing rules were not checked." };
+    }
+    const checked = this.checkPlan(sw, plan as SwarmPlan, opts, this.isAutonomousSwarm(sw));
+    const frozen = this.planFrozenReason(sw);
+    if (frozen) checked.errors.push(frozen);
+    else if (this.isAutonomousSwarm(sw)) checked.errors.push("swarm_run_autonomous manages this swarm, so swarm_plan can't change its plan.");
+    const valid = checked.errors.length === 0;
+    return {
+      valid, stage: "rules" as const, errors: checked.errors, warnings: checked.warnings, limits,
+      team_count: (plan as SwarmPlan).teams.length, total_specialists: checked.totalSpecialists,
+      next_step: valid ? "Submit this plan with swarm_plan." : "Fix every listed error and validate again.",
+    };
+  }
+
   private validatePlan(sw: SwarmRecord, plan: SwarmPlan, opts: { strict_staffing?: boolean } | undefined, autonomous: boolean) {
-    const shape = planSchema.safeParse(plan);
-    if (!shape.success) throw new Error(`Invalid SwarmPlan: ${shape.error.message}`);
-    if (plan.swarm_id !== sw.swarm_id) throw new Error("Plan belongs to a different swarm.");
-    indexGateResults(plan.gates);
+    const shape = planIssues(plan);
+    if (shape.length) throw new Error(`Invalid SwarmPlan (${shape.length} issue(s)):\n- ${shape.join("\n- ")}`);
+    const { errors, ...checked } = this.checkPlan(sw, plan, opts, autonomous);
+    if (errors.length > 0) {
+      throw new Error(`SwarmPlan validation failed (${errors.length} issue(s)):\n- ${errors.join("\n- ")}`);
+    }
+    return checked;
+  }
+
+  private planFrozenReason(sw: SwarmRecord): string | undefined {
+    if (sw.final || sw.phase === "DELIVER" || sw.phase === "TERMINATED") return "Swarm is already final. Initialize a new swarm.";
+    if (Object.keys(sw.tasks).length ||
+        Object.values(sw.teams).some((team) => team.lead || team.specialists.length || team.status !== "planned")) {
+      return "The plan is frozen after spawning or starting work. Initialize a new swarm to change it.";
+    }
+    return undefined;
+  }
+
+  /** Rule checks for a structurally valid plan. Collects every problem and never mutates the swarm. */
+  private checkPlan(sw: SwarmRecord, plan: SwarmPlan, opts: { strict_staffing?: boolean } | undefined, autonomous: boolean) {
     const errors: string[] = [];
     const warnings: string[] = [];
+    if (plan.swarm_id !== sw.swarm_id) errors.push(`Plan belongs to a different swarm. Set swarm_id to "${sw.swarm_id}".`);
+    try {
+      indexGateResults(plan.gates);
+    } catch (e) {
+      errors.push((e as Error).message);
+    }
 
     if (!plan.teams || plan.teams.length === 0) {
       errors.push("SwarmPlan must contain at least one team.");
@@ -547,7 +597,7 @@ export class SwarmCoordinator {
         errors.push(`Team "${t.team_id}" must have at least 1 specialist.`);
       }
       if (count > sw.limits.max_specialists_per_team) {
-        errors.push(`Team "${t.team_id}" has ${count} specialists, exceeding max_specialists_per_team (${sw.limits.max_specialists_per_team}).`);
+        errors.push(`Team "${t.team_id}" has ${count} specialists, exceeding max_specialists_per_team (${sw.limits.max_specialists_per_team}). Split the team or raise limits.max_specialists_per_team at initialization.`);
       }
 
       if (sw.config.model_selection === "static") {
@@ -566,7 +616,13 @@ export class SwarmCoordinator {
     if (!Array.isArray(plan.integration_order) || plan.integration_order.length !== teamIds.size ||
         new Set(plan.integration_order).size !== teamIds.size ||
         plan.integration_order.some((id) => !teamIds.has(id))) {
-      errors.push("integration_order must contain every planned team exactly once and no unknown teams.");
+      const order = plan.integration_order;
+      const detail = [
+        ["missing", [...teamIds].filter((id) => !order.includes(id))],
+        ["unknown", [...new Set(order.filter((id) => !teamIds.has(id)))]],
+        ["repeated", [...new Set(order.filter((id, i) => order.indexOf(id) !== i))]],
+      ].filter(([, ids]) => ids.length).map(([label, ids]) => `${label}: ${(ids as string[]).join(", ")}`);
+      errors.push(`integration_order must contain every planned team exactly once and no unknown teams (${detail.join("; ")}).`);
     }
 
     // Check must_include / must_exclude constraints
@@ -643,18 +699,13 @@ export class SwarmCoordinator {
       }
     }
 
-    if (errors.length > 0) {
-      throw new Error(`SwarmPlan validation failed (${errors.length} issue(s)):\n- ${errors.join("\n- ")}`);
-    }
-
-    return { warnings, totalSpecialists, assistedCheck };
+    return { errors, warnings, totalSpecialists, assistedCheck };
   }
 
   private installPlan(plan: SwarmPlan, opts: { strict_staffing?: boolean } | undefined, autonomous: boolean) {
     const sw = this.getSwarm(plan.swarm_id);
     this.assertOpen(sw);
-    if ((autonomous && sw.blackboard.plan) || Object.keys(sw.tasks).length ||
-        Object.values(sw.teams).some((team) => team.lead || team.specialists.length || team.status !== "planned")) {
+    if ((autonomous && sw.blackboard.plan) || this.planFrozenReason(sw)) {
       throw new Error("The plan is frozen after spawning or starting work. Initialize a new swarm to change it.");
     }
     const { warnings, totalSpecialists, assistedCheck } = this.validatePlan(sw, plan, opts, autonomous);
@@ -2252,6 +2303,8 @@ export class SwarmCoordinator {
       })),
       tasks_summary: { total: tasks.length, by_status: byStatus },
       open_issues: sw.blackboard.issues.filter((i) => i.status === "open"),
+      failure_reason: getAutonomyState(sw)?.failure_reason ?? null,
+      checkpoint_path: sw.checkpoint_path ? checkpointName(sw.checkpoint_path) : null,
       budget: this.getBudget(swarmId),
       budget_mode: sw.config.budgets?.conservative === true ? "conservative" : "default",
       budget_reserved: tracker.getReserved(),
@@ -2676,10 +2729,41 @@ export function parseBroadcastAddress(to: string): string | undefined {
   return teamId;
 }
 
-export function resolveSafeCheckpointPath(requestedPath: string): string {
-  const baseDir = path.resolve(
+export function checkpointBaseDir(): string {
+  return path.resolve(
     process.env.BUILDING_BLOCKS_CHECKPOINT_DIR || path.join(process.cwd(), ".building-blocks-checkpoints")
   );
+}
+
+/** Name accepted by swarm_resume, without disclosing the server's directory. */
+export function checkpointName(safePath: string): string {
+  return path.relative(checkpointBaseDir(), safePath).split(path.sep).join("/");
+}
+
+/**
+ * Name a checkpoint for a run that did not choose one. MCP clients often start
+ * servers from an unwritable directory, so probe first: a default must not
+ * break a run that would otherwise work.
+ */
+export function defaultCheckpoint(): { path?: string; warning?: string } {
+  const dir = checkpointBaseDir();
+  const id = `${new Date().toISOString().replace(/[-:]|\..*/g, "")}-${crypto.randomUUID().slice(0, 8)}`;
+  const probe = path.join(dir, `.probe-${id}`);
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(probe, "", { mode: 0o600 });
+    fs.rmSync(probe);
+    return { path: `auto-${id}.json` };
+  } catch (e) {
+    return {
+      warning: `Automatic checkpoint disabled: the checkpoint directory is not writable (${(e as NodeJS.ErrnoException).code ?? "unknown error"}). ` +
+        "Set BUILDING_BLOCKS_CHECKPOINT_DIR to enable restart recovery.",
+    };
+  }
+}
+
+export function resolveSafeCheckpointPath(requestedPath: string): string {
+  const baseDir = checkpointBaseDir();
   const candidate = path.isAbsolute(requestedPath)
     ? path.resolve(requestedPath)
     : path.resolve(baseDir, requestedPath);
