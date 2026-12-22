@@ -271,11 +271,44 @@ it("checks output patterns in plans, manual dispatch and resumed tasks", async (
   await assert.rejects(c.dispatchTask({ ...args, task: { ...spec("work"), output_schema } }), /RE2/);
   const t = await c.dispatchTask({ ...args, task: spec("work") });
   const cp = readCheckpoint("patterns.json");
-  cp.blackboard.plan.output_schema = output_schema;
+  cp.blackboard.plan.style_guide.output_schema = output_schema;
+  assert.match(c.previewPlan(swarm_id, cp.blackboard.plan).errors.join(" "), /RE2/);
   writeCheckpoint("patterns.json", cp);
   await assert.rejects(newCoord().c.resumeSwarm("patterns.json"), /RE2/);
-  delete cp.blackboard.plan.output_schema;
+  delete cp.blackboard.plan.style_guide.output_schema;
   cp.tasks[t.task_id].spec.output_schema = output_schema;
   writeCheckpoint("patterns.json", cp);
   await assert.rejects(newCoord().c.resumeSwarm("patterns.json"), /RE2/);
+});
+
+it("enforces numeric ceilings on init, model registration and resume", async () => {
+  const { c } = newCoord();
+  const args = { request: "test", skip_validation_pings: true, specialist_model: { provider: "mock", model: "test" } };
+  for (const key of ["max_teams", "max_specialists_per_team", "max_concurrent_specialists",
+    "max_review_rounds", "token_budget_total", "timeout_seconds_per_task", "max_tool_iterations"]) {
+    await assert.rejects(c.initSwarm({ ...args, limits: { [key]: 1e9 } }), new RegExp(key));
+  }
+  await assert.rejects(c.registerModel("bad", { provider: "mock", model: "test", limits: { max_concurrent: 1e9 } }), /max_concurrent/);
+  await initWithCheckpoint(c, "limits.json");
+  const cp = readCheckpoint("limits.json");
+  cp.limits.max_teams = 1e9;
+  writeCheckpoint("limits.json", cp);
+  await assert.rejects(newCoord().c.resumeSwarm("limits.json"), /max_teams/);
+});
+
+it("expires old finals, preserves open work and allows checkpoint recovery", async () => {
+  const { c } = newCoord();
+  const open = await initWithCheckpoint(c, "open.json");
+  const first = await initWithCheckpoint(c, "old.json");
+  const queued = await c.dispatchTask({ swarm_id: open, team_id: "alpha", specialist_role: "worker", task: spec("later"), execute: false });
+  c.terminateSwarm(first);
+  for (let i = 0; i < 128; i++) {
+    const { swarm_id } = await c.initSwarm({ request: "test", skip_validation_pings: true, specialist_model: { provider: "mock", model: "test" } });
+    c.terminateSwarm(swarm_id);
+  }
+  assert.equal(c.listSwarms().length, 129);
+  assert.equal(c.getSwarm(open).tasks[queued.task_id].status, "queued");
+  assert.throws(() => c.getSwarm(first), /swarm_resume/);
+  assert.equal((await c.resumeSwarm("old.json")).swarm_id, first);
+  assert.equal(c.listSwarms().length, 129);
 });

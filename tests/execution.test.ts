@@ -576,6 +576,10 @@ describe("commands", () => {
     } finally { delete process.env.EXEC_TEST_SECRET; }
     const big = await runCommand(node("process.stdout.write('x'.repeat(100000) + 'END')"), tmpdir());
     assert.equal(big.output_bytes, 100_003);
+    const split = await runCommand(node("process.stdout.write('ghp_' + 'FAKE'.repeat(8) + ' '.repeat(32752))"), tmpdir());
+    assert.ok(!split.output.includes("FAKE"));
+    const over = await runCommand(node("process.stdout.write('x'.repeat(1048577))"), tmpdir());
+    assert.match(over.output, /omitted/);
     assert.ok(big.output.length <= 32 * 1024 && big.output.endsWith("END"));
   });
 

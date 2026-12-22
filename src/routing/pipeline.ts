@@ -133,6 +133,8 @@ class Semaphore {
     });
   }
 
+  get idle(): boolean { return this.active === 0; }
+
   release(): void {
     const next = this.queue.shift();
     if (next) {
@@ -153,7 +155,7 @@ export class ConcurrencyScheduler {
     fn: () => Promise<T>,
     opts?: { abort?: AbortSignal }
   ): Promise<T> {
-    const acquired: Semaphore[] = [];
+    const acquired: [string, Semaphore][] = [];
     // Sort keys to prevent deadlock; dedupe repeated keys.
     const sorted = [...keysAndCaps]
       .filter((k) => typeof k.max === "number" && k.max > 0)
@@ -164,6 +166,7 @@ export class ConcurrencyScheduler {
       for (const item of sorted) {
         if (seen.has(item.key)) continue;
         seen.add(item.key);
+        if (opts?.abort?.aborted) throw abortedError("Aborted before acquiring a concurrency slot.");
         let sem = this.locks.get(item.key);
         if (!sem) {
           // First use fixes the capacity for this key's lifetime.
@@ -171,12 +174,13 @@ export class ConcurrencyScheduler {
           this.locks.set(item.key, sem);
         }
         await sem.acquire(opts?.abort);
-        acquired.push(sem);
+        acquired.push([item.key, sem]);
       }
       return await fn();
     } finally {
-      for (const sem of acquired.reverse()) {
+      for (const [key, sem] of acquired.reverse()) {
         sem.release();
+        if (sem.idle) this.locks.delete(key);
       }
     }
   }

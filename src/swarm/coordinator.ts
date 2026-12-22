@@ -50,7 +50,7 @@ import {
 } from "../prompts/assembler.js";
 import { buildDataDisclosure, redactData, redactSecrets, trackSecretEnvVar, validateApiKeyEnvName, validateBaseUrl, validateSafeIdentifier } from "../security.js";
 import { BudgetTracker, CallPipeline, checkEmbeddedSchemas, checkSchemaPatterns, budgetTrackerOptionsFromConfig } from "../routing/pipeline.js";
-import { DEFAULT_LIMITS, ModelRouter, normalizeSwarmConfig } from "../routing/router.js";
+import { DEFAULT_LIMITS, limitErrors, MODEL_CEILINGS, ModelRouter, normalizeSwarmConfig } from "../routing/router.js";
 import { ExecutionRuntime, publicError, type ExecutionConfig } from "../tools/workspace.js";
 import { artifactRef, callTool, grantedTools, toolsForTask, validateGrants, type TaskTools } from "../tools/specialist-tools.js";
 import { checkProblem, describeEvidence, freshEvidence, runChecks } from "./gate-checks.js";
@@ -121,6 +121,7 @@ export class SwarmCoordinator {
    */
   private readonly executionGrants = new Set<string>();
   private readonly merges = new Map<string, Promise<unknown>>();
+  private readonly finished = new Set<string>();
   private swarms = new Map<string, SwarmRecord>();
   /** Includes queued continuations that haven't emitted autonomy_started yet. */
   private readonly autonomousOwners = new Set<string>();
@@ -169,11 +170,47 @@ export class SwarmCoordinator {
 
   getSwarm(swarmId: string): SwarmRecord {
     const sw = this.swarms.get(swarmId);
-    if (!sw) throw new Error(`Unknown swarm_id "${swarmId}".`);
+    if (!sw) throw new Error(`Unknown swarm_id "${swarmId}". Finished swarms may expire. Use swarm_resume with the checkpoint path if saved.`);
     return sw;
   }
 
+  // Track completion order, including resumed finals. A failed checkpoint
+  // write never makes a record eligible. Never create files for opt-out runs.
+  private rememberFinal(sw: SwarmRecord): void {
+    if (!sw.final) return;
+    this.finished.add(sw.swarm_id);
+    this.trimFinished();
+  }
+
+  private trimFinished(): void {
+    if (this.finished.size <= 128) return;
+    // Pinned finals do not consume slots until their work settles.
+    const eligible: string[] = [];
+    for (const id of this.finished) {
+      const sw = this.swarms.get(id);
+      if (!sw?.final || this.activeRuns.has(id) || this.autonomousOwners.has(id) ||
+          this.pumps.has(id) || this.merges.has(id) ||
+          Object.values(sw.tasks).some(t => t.status === "queued" || t.status === "running")) continue;
+      eligible.push(id);
+    }
+    for (const id of eligible.slice(0, -128)) {
+      const file = this.swarms.get(id)?.checkpoint_path;
+      if (file) {
+        const token = this.checkpointTokens.get(file);
+        if (token) releaseCheckpointLock(file, token);
+        this.checkpointTokens.delete(file);
+      }
+      this.finished.delete(id);
+      this.swarms.delete(id);
+      this.budgets.delete(id);
+      this.completions.delete(id);
+      this.toolStops.delete(id);
+      this.executionGrants.delete(id);
+    }
+  }
+
   listSwarms(): string[] {
+    this.trimFinished();
     return Array.from(this.swarms.keys());
   }
 
@@ -204,6 +241,8 @@ export class SwarmCoordinator {
     opts?: { skip_validate?: boolean; swarm_id?: string }
   ): Promise<{ ok: boolean; alias: string; entry: ModelEntry; validation_warning?: string }> {
     if (opts?.swarm_id) this.assertManualMutation(opts.swarm_id);
+    const problems = limitErrors(entry.limits, MODEL_CEILINGS);
+    if (problems.length) throw new Error(problems.join(" "));
     const idErr = validateSafeIdentifier(alias, "Model alias");
     if (idErr) throw new Error(idErr);
     const envErr = validateApiKeyEnvName(entry.api_key_env);
@@ -2649,6 +2688,7 @@ export class SwarmCoordinator {
 
     if (opts?.execution) this.executionGrants.add(sw.swarm_id);
     else this.executionGrants.delete(sw.swarm_id);
+    this.finished.delete(sw.swarm_id);
     this.swarms.set(sw.swarm_id, sw);
     this.budgets.set(sw.swarm_id, budget);
     this.pumps.delete(sw.swarm_id);
@@ -2705,6 +2745,9 @@ export class SwarmCoordinator {
         `Checkpoint "${sourcePath}" uses schema_version ${rec.schema_version}, newer than supported ${CHECKPOINT_SCHEMA_VERSION}.`
       );
     }
+    const problems = [...limitErrors(rec.limits), ...limitErrors(rec.config.limits)];
+    for (const model of Object.values(rec.config.models ?? {})) problems.push(...limitErrors(model.limits, MODEL_CEILINGS));
+    if (problems.length) throw new Error(problems.join(" "));
     checkEmbeddedSchemas(rec.blackboard?.plan);
     checkEmbeddedSchemas(rec.blackboard?.kv?.autonomy);
     const validStatuses = new Set(Object.keys(TASK_TRANSITIONS));
@@ -2952,10 +2995,11 @@ export class SwarmCoordinator {
    * assertCheckpointOwnership).
    */
   private checkpoint(sw: SwarmRecord): void {
-    if (!sw.checkpoint_path) return;
     // A resume replaced this record. Work still finishing on the old one must
     // not save over the resumed state.
-    if (this.superseded(sw)) return;
+    if (this.swarms.get(sw.swarm_id) !== sw) return;
+    if (!sw.checkpoint_path) return this.rememberFinal(sw);
+    this.finished.delete(sw.swarm_id);
     const budget = this.budgets.get(sw.swarm_id);
     if (budget) sw.budget_snapshot = budget.snapshot(sw.config);
     sw.schema_version = CHECKPOINT_SCHEMA_VERSION;
@@ -2974,6 +3018,7 @@ export class SwarmCoordinator {
       fs.closeSync(fd);
     }
     fs.renameSync(tmpPath, safePath);
+    this.rememberFinal(sw);
   }
 
   /**

@@ -381,7 +381,7 @@ async function driveRun(
       abort: opts.abort,
       // Bounded queue wait by default: the same task timeout the pipeline uses
       // for provider calls. Non-finite/non-positive limits fall back to 120s,
-      // mirroring the adapter timeout convention (limits arrive unvalidated).
+      // mirroring the adapter timeout convention.
       timeoutMs:
         Number.isFinite(sw.limits.timeout_seconds_per_task) && sw.limits.timeout_seconds_per_task > 0
           ? sw.limits.timeout_seconds_per_task * 1000
