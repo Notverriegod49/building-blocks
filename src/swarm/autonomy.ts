@@ -1,7 +1,8 @@
+import { deliveryState, type PartialDelivery } from "./partial.js";
 import { ForbiddenDecision, InvalidDecision } from "../decision-errors.js";
 import crypto from "node:crypto";
 import { indexGateResults, trustProblems } from "./gates.js";
-import { describeEvidence, freshEvidence } from "./gate-checks.js";
+import { describeEvidence, freshEvidence, workFingerprint } from "./gate-checks.js";
 import type {
   AcceptanceGate,
   AgentInstance,
@@ -115,6 +116,9 @@ export interface AutonomyResult {
   escalations: AutonomyState["escalations"];
   pending_human_gates: AcceptanceGate[];
   gate_results: FinalDeliverable["gate_results"] | null;
+  delivered: boolean;
+  partial: boolean;
+  partial_delivery?: PartialDelivery;
   decision_retries: number;
   minimum_gate_trust?: SwarmRecord["config"]["minimum_gate_trust"];
   final: FinalDeliverable | null;
@@ -370,6 +374,7 @@ async function driveRun(
     }
     invalidateStaleApprovals(state, pending);
   }
+  state.status = "running";
   delete state.failure_reason;
   delete state.failure_summary;
   state.notes.push(...(opts.notes ?? []));
@@ -741,10 +746,7 @@ function leadContext(ctx: RunContext, teamId: string, mail: MailWindow): Record<
     upstream_artifacts: collectUpstreamArtifacts(sw, teamId),
     existing_tasks: team.tasks.map((id) => ({ task_id: id, objective: redactSecrets(sw.tasks[id].spec.objective).slice(0, 160), status: sw.tasks[id].status })),
     mailbox: mailContext(mail.messages),
-    // runLeadLoop records the current 1-based lead round before building this
-    // context (initial decomposition = 1, follow-ups = 2, 3, ...), so adding 1
-    // here would show the lead a round number one ahead of the persisted state
-    // and the emitted autonomy_lead_round events.
+    // Follow-ups supply the proposed round and commit it after validation.
     round: state.lead_rounds[teamId] ?? 1,
     remaining_batch_capacity: leadCapacity(ctx, teamId),
     max_review_rounds: sw.limits.max_review_rounds,
@@ -1580,11 +1582,12 @@ async function integrationLoop(ctx: RunContext): Promise<void> {
 
     // deliver
     const pre = deliveryPreconditions(sw, state);
-    if (pre.ok) await coordinator.runGateChecks(sw.swarm_id, ctx.abort);
+    if (pre.ok || sw.config.partial_delivery) await coordinator.runGateChecks(sw.swarm_id, ctx.abort);
     const gateEval = evaluateGates(sw, state, evidence, ctx.opts.strict_gates);
     pre.problems.push(...trustProblems(sw.config.minimum_gate_trust, sw.blackboard.plan!.gates, gateEval.results));
     pre.ok = pre.problems.length === 0;
     state.last_gate_results = gateEval.results;
+    if (sw.config.partial_delivery) state.gate_fingerprint = workFingerprint(sw);
     if (gateEval.pending.length > 0) {
       state.status = "awaiting_human";
       internals.emit(sw, "autonomy_awaiting_human", { pending_gates: gateEval.pending.map((g) => g.gate_id) });
@@ -1622,6 +1625,12 @@ async function integrationLoop(ctx: RunContext): Promise<void> {
   state.status = "terminated";
   const refusal = state.notes.filter((note) => note.startsWith("Delivery refused")).at(-1);
   const summary = `Integration rounds exhausted (${ctx.opts.max_integration_rounds}) without a passing delivery.`;
+  if (sw.config.partial_delivery) {
+    state.status = "awaiting_human";
+    state.notes.push(summary + " Continue with a higher max_integration_rounds to try again.");
+    internals.emit(sw, "autonomy_awaiting_human", { reason: "integration_rounds_exhausted" });
+    return;
+  }
   terminateWithEvidence(ctx, `${summary}${refusal ? ` ${refusal}` : ""}`, summary);
 }
 
@@ -1689,6 +1698,7 @@ function buildResult(
     pending_human_gates: pendingHumanGates(sw, state),
     gate_results: state.last_gate_results ?? sw.final?.gate_results ?? null,
     minimum_gate_trust: sw.config.minimum_gate_trust,
+    ...deliveryState(sw),
     decision_retries: state.decision_retries ?? 0,
     final: sw.final ?? null,
     failure_reason: ["delivered", "awaiting_human", "running"].includes(state.status)

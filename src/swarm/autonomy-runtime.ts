@@ -786,6 +786,7 @@ export interface AutonomyState {
   human_gates: Record<string, { passed: boolean; notes?: string; rework_round?: number }>;
   escalations: Array<{ team_id: string; task_id?: string; reason: string }>;
   last_gate_results?: GateResult[];
+  gate_fingerprint?: string;
   notes: string[];
   started_at: string;
   /** Redacted cause of the last unsuccessful stop. Cleared when a run continues. */

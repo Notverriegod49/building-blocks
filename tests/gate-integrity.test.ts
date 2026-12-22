@@ -34,7 +34,7 @@ const human = { gate_id: "approval", passed: true };
 const unknown = { gate_id: "unknown", passed: true };
 const options = { request, profile_hint: profile.profile_id, complexity: "M" as const };
 
-function setup(gate_results = [pass], requiresHuman = false, beforeExecution?: () => Promise<void>) {
+function setup(gate_results = [pass], requiresHuman = false, beforeExecution?: () => Promise<void>, skipTeam?: string) {
   const { registry } = createDefaultAdapterRegistry();
   registry.register(new MockAdapter("mock", async (req, _entry, ctx) => {
     const part = req.messages.at(-1)!.content[0];
@@ -45,6 +45,7 @@ function setup(gate_results = [pass], requiresHuman = false, beforeExecution?: (
         { action: "deliver", gate_results, rationale: "Reviewed" });
     }
     if (ctx.tier === "team_lead") {
+      if (skipTeam && ctx.team_id === skipTeam) return reply({ action: "complete", rationale: "No work yet" });
       if (text.includes("REQUEST: REVIEW")) return reply({ verdict: "accept", feedback: [], rationale: "OK" });
       return reply({ action: "dispatch_tasks", tasks: [task], rationale: "Edit" });
     }
@@ -251,4 +252,91 @@ it("requires the caller and original trust pin even if the JSON policy is delete
   delete json.config.minimum_gate_trust;
   writeFileSync(path, JSON.stringify(json));
   await assert.rejects(c.resumeSwarm(checkpoint_path), /minimum_gate_trust/);
+});
+
+it("opt-in partial delivery excludes failed teams and transitive task and contract dependencies", async () => {
+  const c = setup();
+  const { swarm_id, suggested_plan } = await c.initSwarm({ ...init, ...options, partial_delivery: true });
+  const plan = suggested_plan!;
+  plan.integration_order = ["copy", "source", "middle", "end"];
+  plan.teams = plan.integration_order.map(team_id => ({ ...plan.teams[0], team_id }));
+  plan.contracts = [{ contract_id: "link", from_team: "middle", to_team: "end", artifact: "draft", format: "text" }];
+  c.submitPlan(plan);
+  c.spawnTeam(swarm_id);
+  async function work(team_id: string, depends_on: string[] = [], reject = false) {
+    const { task_id } = await c.dispatchTask({ swarm_id, team_id, specialist_role: "editor", task: { ...task, depends_on } });
+    await c.reviewTask({ swarm_id, task_id, verdict: reject ? "reject" : "accept" });
+    return task_id;
+  }
+  await work("copy");
+  const first = await work("source");
+  await work("middle", [first]);
+  await work("end");
+  await work("source", [], true);
+  const final = c.terminateSwarm(swarm_id, "stop", { gate_results: [pass] });
+  assert.deepEqual(final.team_deliverables.map(t => t.team_id), ["copy"]);
+  const status = c.getStatus(swarm_id);
+  assert.equal(status.delivered, false);
+  assert.equal(status.partial, true);
+  const report = status.partial_delivery as { missing: { team_id: string; reason: string }[] };
+  assert.deepEqual(report.missing.map(t => t.team_id), ["source", "middle", "end"]);
+  assert.match(report.missing[0].reason, /rejected/);
+  assert.match(report.missing[2].reason, /upstream: middle/);
+});
+
+it("keeps pending, failed and low-trust gates out of partial delivery", async () => {
+  for (const humanRequired of [true, false]) {
+    const c = setup(humanRequired ? [pass] : [fail], humanRequired);
+    const r = await runAutonomousSwarm(c, { ...options, init: { ...init, partial_delivery: true }, max_integration_rounds: 1 });
+    assert.equal(r.partial, false);
+    assert.equal(r.delivered, false);
+    assert.match(r.partial_delivery!.missing[0].reason, /Gate/);
+  }
+  const c = setup();
+  const { swarm_id, suggested_plan } = await c.initSwarm({ ...init, ...options, partial_delivery: true,
+    minimum_gate_trust: "executable_or_human" });
+  suggested_plan!.gates[0].requires_human = true;
+  c.submitPlan(suggested_plan!);
+  c.spawnTeam(swarm_id);
+  const { task_id } = await c.dispatchTask({ swarm_id, team_id: "copy", specialist_role: "editor", task });
+  await c.reviewTask({ swarm_id, task_id, verdict: "accept" });
+  c.getSwarm(swarm_id).blackboard.plan!.gates[0].requires_human = false;
+  assert.deepEqual(c.terminateSwarm(swarm_id, "stop", { gate_results: [pass] }).team_deliverables, []);
+  assert.equal(c.getStatus(swarm_id).partial, false);
+});
+
+it("resumes a verified partial result to full delivery without rerunning accepted work", async () => {
+  const checkpoint_path = crypto.randomUUID() + ".json";
+  const c = setup([pass], false, undefined, "second");
+  const { swarm_id, suggested_plan } = await c.initSwarm({ ...init, ...options, checkpoint_path, partial_delivery: true });
+  const plan = suggested_plan!;
+  plan.teams.push({ ...plan.teams[0], team_id: "second" });
+  plan.integration_order.push("second");
+  plan.contracts = [];
+  c.submitPlan(plan);
+  c.spawnTeam(swarm_id);
+  const r = await runAutonomousSwarm(c, { swarm_id, max_integration_rounds: 1 });
+  assert.equal(r.status, "awaiting_human", r.failure_reason ?? "");
+  assert.equal(r.delivered, false);
+  assert.equal(r.partial, true);
+  assert.equal(r.final, null);
+  assert.deepEqual(r.partial_delivery!.teams.map(t => t.team_id), ["copy"]);
+  assert.deepEqual(r.partial_delivery!.teams[0].artifacts[0].deliverable, { result: "edited" });
+  const again = setup();
+  await again.resumeSwarm(checkpoint_path);
+  assert.equal(again.getStatus(swarm_id).partial, true);
+  const full = await runAutonomousSwarm(again, { swarm_id, max_integration_rounds: 2 });
+  assert.equal(full.status, "delivered", full.failure_reason ?? "");
+  assert.equal(full.delivered, true);
+  assert.equal(full.partial, false);
+  assert.equal(full.calls_by_tier.specialist, 2);
+});
+
+it("leaves early termination unchanged by default", async () => {
+  const c = setup([fail]);
+  const r = await runAutonomousSwarm(c, { ...options, init, max_integration_rounds: 1 });
+  assert.equal(r.status, "terminated");
+  assert.equal(r.partial, false);
+  assert.equal(r.partial_delivery, undefined);
+  assert.equal(r.final!.team_deliverables.length, 1);
 });

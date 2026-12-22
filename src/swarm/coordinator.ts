@@ -1,3 +1,4 @@
+import { deliveryState } from "./partial.js";
 import { ForbiddenDecision, InvalidDecision } from "../decision-errors.js";
 import { planIssues, planSchema } from "./plan-schema.js";
 import crypto from "node:crypto";
@@ -2591,6 +2592,12 @@ export class SwarmCoordinator {
         };
     partial.status = "partial_terminated";
     sw.final = partial;
+    if (sw.config.partial_delivery) {
+      const report = deliveryState(sw).partial_delivery;
+      const verified = new Set(report?.teams.map(t => t.team_id));
+      partial.team_deliverables = partial.team_deliverables.filter(t => verified.has(t.team_id));
+      for (const team of Object.values(sw.teams)) if (!verified.has(team.team_id)) delete team.deliverable;
+    }
     sw.phase = "TERMINATED";
     this.toolStops.get(sw.swarm_id)?.abort();
     this.toolStops.delete(sw.swarm_id);
@@ -2603,6 +2610,7 @@ export class SwarmCoordinator {
   getStatus(swarmId: string): Record<string, unknown> {
     const sw = this.getSwarm(swarmId);
     const tracker = this.budgets.get(swarmId)!;
+    const delivery = deliveryState(sw);
     const tasks = Object.values(sw.tasks);
     const byStatus: Record<string, number> = {};
     for (const t of tasks) byStatus[t.status] = (byStatus[t.status] ?? 0) + 1;
@@ -2623,6 +2631,12 @@ export class SwarmCoordinator {
       })),
       tasks_summary: { total: tasks.length, by_status: byStatus },
       open_issues: sw.blackboard.issues.filter((i) => i.status === "open"),
+      delivered: delivery.delivered,
+      partial: delivery.partial,
+      partial_delivery: delivery.partial_delivery && {
+        teams: delivery.partial_delivery.teams.map(t => ({ team_id: t.team_id, tasks: t.artifacts.length })),
+        missing: delivery.partial_delivery.missing,
+      },
       decision_retries: getAutonomyState(sw)?.decision_retries ?? 0,
       minimum_gate_trust: sw.config.minimum_gate_trust,
       failure_reason: getAutonomyState(sw)?.failure_reason ?? null,

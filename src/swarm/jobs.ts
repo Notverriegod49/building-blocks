@@ -25,7 +25,7 @@ interface Job {
   checkpoint?: string;
   finishedPhase?: AutonomyResult["phase"];
   options?: AutonomyOptions;
-  result?: Pick<AutonomyResult, "status" | "phase" | "total_model_calls" | "calls_by_tier" | "tasks" | "topology" | "decision_retries" | "minimum_gate_trust">;
+  result?: Pick<AutonomyResult, "status" | "phase" | "total_model_calls" | "calls_by_tier" | "tasks" | "topology" | "decision_retries" | "minimum_gate_trust" | "delivered" | "partial">;
   /** Redacted and bounded. Covers runs that failed before producing a result. */
   failureReason?: string;
   stopReason?: "cancelled" | "timed_out";
@@ -143,7 +143,9 @@ export class AutonomousJobs {
         },
       });
       const { status, phase, total_model_calls, calls_by_tier, tasks, topology } = result;
-      job.result = { status, phase, total_model_calls, calls_by_tier, tasks, topology, decision_retries: result.decision_retries, minimum_gate_trust: result.minimum_gate_trust };
+      job.result = { status, phase, total_model_calls, calls_by_tier, tasks, topology,
+        delivered: result.delivered, partial: result.partial,
+        decision_retries: result.decision_retries, minimum_gate_trust: result.minimum_gate_trust };
       if (result.failure_reason) {
         // Job status stays free of model and provider text. The full reason is one call away.
         const summary = getAutonomyState(this.coordinator.getSwarm(result.swarm_id))?.failure_summary ?? `The run ended with status ${status}.`;
