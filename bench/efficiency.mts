@@ -1,0 +1,104 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { MockAdapter } from "../src/adapters/mock.js";
+import { createDefaultAdapterRegistry } from "../src/adapters/index.js";
+import { createBuildingBlocksServer } from "../src/server.js";
+
+function moduleSource(id: number) {
+  return Array.from({ length: 8 }, (_, i) => `export function parseField${id}_${i}(row: Record<string, unknown>): string {
+  const value = row["field_${i}"];
+  if (typeof value !== "string" || !value.trim()) throw new TypeError("Missing field_${i}");
+  return value.trim();
+}`).join("\n\n");
+}
+
+async function measure(count: number) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "bb-eff-"));
+  const previous = process.env.BUILDING_BLOCKS_CHECKPOINT_DIR;
+  process.env.BUILDING_BLOCKS_CHECKPOINT_DIR = root;
+  const checkpoint = { writes: 0, bytes: 0 };
+  const rename = fs.renameSync;
+  fs.renameSync = (from, to) => {
+    rename(from, to);
+    if (path.basename(String(to)) === "run.json") {
+      checkpoint.writes++;
+      checkpoint.bytes += fs.statSync(to).size;
+    }
+  };
+  const calls: Record<string, { calls: number; input: number; output: number }> = {};
+  let teams = 0, files = 0;
+  const { registry } = createDefaultAdapterRegistry();
+  registry.register(new MockAdapter("mock", async (req, _, ctx) => {
+    const message = req.messages.at(-1)!.content[0];
+    assert(message.type === "text");
+    const kind = ctx.tier === "specialist" ? "SPECIALIST" : message.text.match(/# DECISION REQUEST: (\w+)/)![1];
+    const context = kind === "SPECIALIST" ? {} : JSON.parse(message.text.split("# CONTEXT (JSON)\n")[1]);
+    let json;
+    if (kind === "PLAN") json = { action: "approve_suggested", rationale: "Covers all modules" };
+    else if (kind === "DECOMPOSE") {
+      const size = Math.floor(count / 8) + Number(teams++ < count % 8);
+      const tasks = Array.from({ length: size }, (_, i) => {
+        const agent = context.specialists[i % context.specialists.length];
+        return { specialist_role: agent.role_id, agent_id: agent.agent_id,
+          objective: `Implement ${context.team_id} row validator ${i}`, output_spec: "TypeScript module",
+          acceptance: ["Reject missing fields", "Trim valid strings"] };
+      });
+      json = { action: "dispatch_tasks", tasks, rationale: "Independent validators" };
+    } else if (kind === "REVIEW") json = { verdict: "accept", feedback: [], rationale: "Validates required fields" };
+    else if (kind === "SPECIALIST") json = { status: "complete", deliverable: { path: `validators/${files}.ts`, source: moduleSource(files++) },
+      assumptions: [], needs: [], self_check: { passed: true, notes: "Checked blank input" } };
+    else json = { action: "deliver", gate_results: context.gates.map(({ gate_id }: { gate_id: string }) => ({ gate_id, passed: true })),
+      summary: "Integrated row validators", rationale: "All modules reviewed" };
+    const totals = calls[kind] ??= { calls: 0, input: 0, output: 0 };
+    totals.calls++;
+    const text = JSON.stringify(json);
+    totals.input += JSON.stringify(req).length / 4;
+    totals.output += text.length / 4;
+    return { text, json, usage: { input_tokens: 1600, output_tokens: 400 } };
+  }));
+  const { server } = createBuildingBlocksServer({ adapters: registry });
+  const client = new Client({ name: "efficiency", version: "1" });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  try {
+    await Promise.all([server.connect(a), client.connect(b)]);
+    const discovery = await client.listTools();
+    const run = async (args: Record<string, unknown>) => {
+      const result = await client.callTool({ name: "swarm_run_autonomous", arguments: args }, undefined, { timeout: 3600000 });
+      const text = (result.content as { text: string }[])[0].text;
+      assert(!result.isError, text);
+      return text;
+    };
+    const start = performance.now();
+    const full = await run({
+      request: "Build a full-stack TypeScript application for validating inventory imports",
+      profile_hint: "software_project", complexity: "XL", staffing: { target_teams: 8, target_specialists: count },
+      limits: { max_specialists_per_team: Math.max(8, Math.ceil(count / 8)) },
+      models: { local: { provider: "mock", model: "local", tags: ["code", "reasoning", "general"], cost_tier: 1 } },
+      model_bindings: { tiers: { orchestrator: "local", team_lead: "local", specialist: "local" } },
+      budgets: { token_budget_total: 10000000, cost_ceiling: 10000 }, max_model_calls: 2000,
+      checkpoint_path: "run.json", skip_validation_pings: true,
+    });
+    const ms = Math.round(performance.now() - start);
+    const data = JSON.parse(full);
+    assert.equal(data.status, "delivered", JSON.stringify([data.failure_reason, data.top_issues, data.notes]));
+    assert.equal(files, count);
+    const summary = await run({ swarm_id: data.swarm_id, result_mode: "summary" });
+    console.log(JSON.stringify({ tasks: count, calls, total: data.total_model_calls, full: full.length / 4,
+      summary: JSON.parse(summary).has_final ? summary.length / 4 : "unsupported",
+      discovery: JSON.stringify(discovery).length / 4, checkpoint, ms }));
+  } finally {
+    fs.renameSync = rename;
+    if (previous === undefined) delete process.env.BUILDING_BLOCKS_CHECKPOINT_DIR;
+    else process.env.BUILDING_BLOCKS_CHECKPOINT_DIR = previous;
+    await client.close();
+    await server.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+console.log("Approximate tokens (serialized chars / 4), including normalized request schemas. Time covers the full run.");
+for (const count of process.argv.includes("--large") ? [46, 100, 400] : [46]) await measure(count);
