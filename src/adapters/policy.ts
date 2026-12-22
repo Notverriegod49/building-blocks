@@ -49,6 +49,9 @@ function internal(host: string): boolean {
 const denied = "Credential destination denied. Approve the exact api_key_env and HTTPS origin in the operator config (credentials or models).";
 const privateHost = "Internal provider destination denied. Add the origin to models in the operator config.";
 
+// Only for approved pairs, so a caller can't use it to discover what is set.
+const missing = (env: string) => `Missing environment variable ${env}. Set it in the server's environment.`;
+
 function endpoint(entry: ModelEntry) {
   const native = defaults.get(entry.provider);
   const env = entry.api_key_env ?? native?.env;
@@ -106,7 +109,7 @@ export class ProviderPolicy {
     const error = this.check(entry);
     if (error) return { ok: false, error };
     const { env } = endpoint(entry);
-    return env && !readApiKey(env) ? { ok: false, error: "Provider authentication unavailable." } : { ok: true };
+    return env && !readApiKey(env) ? { ok: false, error: missing(env) } : { ok: true };
   }
 
   async request(entry: ModelEntry) {
@@ -117,7 +120,7 @@ export class ProviderPolicy {
         if (!answers.length || answers.some(({ address }) => isLoopback(address) || internal(address))) throw new Error(privateHost);
       }
       const key = readApiKey(env);
-      if (env && !key) throw new Error("Provider authentication unavailable.");
+      if (env && !key) throw new Error(missing(env));
       // Append adapter paths only to the canonical URL that passed authorization.
       return { key: key ?? "", baseUrl: url.href.replace(/\/+$/, "") };
     } catch (error) {
