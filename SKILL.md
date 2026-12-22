@@ -141,10 +141,15 @@ Prefer this mode when the user wants a hands-off run and the orchestrator/lead t
 
 ### Start a run
 
+Use `result_mode: "summary"` on foreground `swarm_run_autonomous`, `swarm_merge` or `swarm_terminate` when you only need the outcome. The default `"full"` includes the delivery inline. Summary keeps status, gate results and usage. Read `final_uri` (`swarm://{id}/final`) in the same session when `has_final` is true. A partial delivery can exist after failure. With no final, `has_final` is false and `final_uri` is null. Resume and job status already omit deliveries.
+
+Use `swarm_log { swarm_id, cursor: 0, limit: 50, event_type: "fallback_taken" }` for event payloads. Omit `event_type` for all events. Pass the absolute `next_cursor` with the same filter while `has_more` is true or to poll later. The limit defaults to 50 (1–100). Read `swarm://{id}/log` for the complete log including decisions, call logs and tool logs.
+
 One call, one mission. New runs require `request` plus `specialist_model` (shorthand) or `models` + `model_bindings`:
 
 ```json
 {
+  "result_mode": "summary",
   "request": "<user goal>",
   "specialist_model": { "provider": "anthropic", "model": "<model-id>", "api_key_env": "ANTHROPIC_API_KEY" },
   "complexity": "auto",
@@ -158,7 +163,7 @@ Foreground calls wait for settlement and support MCP `_meta.progressToken`. For 
 
 Leads can clarify an explicitly blocked specialist response with `resolve_blocked` and `resolution: { task_id, guidance }`. Use only information available in the brief or accepted inputs. Unchanged needs or two retries trigger escalation. Never duplicate blocked work or use this path for interrupted calls.
 
-For foreground runs, read the returned summary: `status`, `topology`, `tasks.by_status`, `calls_by_tier`, `total_model_calls`, `peak_concurrent_calls`, `budget`, `budget_exposure`, `budget_overspend`, `gate_results`, `pending_human_gates`, `escalations`, `open_issues`, `notes`, and `final` when delivered. It never contains raw prompts or registry secrets. `calls_by_tier`/`total_model_calls` count recorded provider attempts (`call_logs` entries); retries and fallback hops add entries, while tool iterations and repairs are aggregated into their attempt's entry.
+For foreground runs, read the returned summary: `status`, `topology`, `tasks.by_status`, `calls_by_tier`, `total_model_calls`, `peak_concurrent_calls`, `budget`, `budget_exposure`, `budget_overspend`, `gate_results`, `pending_human_gates`, `escalations`, `open_issues`, `notes`, and `final` when delivered in full mode. It never contains raw prompts or registry secrets. `calls_by_tier`/`total_model_calls` count recorded provider attempts (`call_logs` entries); retries and fallback hops add entries, while tool iterations and repairs are aggregated into their attempt's entry.
 
 ### Continue a paused run
 
@@ -198,6 +203,7 @@ Retries keep the **same task ID, spec, and review history**, bounded at **3 prov
 The default transport is stdio. The [optional HTTP gateway](docs/gateway.md) requires tenant credentials and client sampling. OpenAI-compatible entries can request streaming via `capabilities.streaming: true`. MCP progress carries metadata only.
 
 ### Tools (20)
+- **Event pages** — `swarm_log` (optional `cursor`, `limit`, `event_type`).
 - **Background jobs** — `swarm_job_status`, `swarm_job_cancel`.
 - **Lifecycle**: `swarm_init`, `swarm_validate_plan`, `swarm_plan`, `swarm_spawn_team`, `swarm_dispatch`, `swarm_review`, `swarm_merge`, `swarm_terminate`
 - **Autonomous runtime**: `swarm_run_autonomous` (one-request run / continue with `human_gate_results` or `retry_interrupted`), `swarm_run_queued` (drain ready tasks), `swarm_resume` (checkpoint recovery)

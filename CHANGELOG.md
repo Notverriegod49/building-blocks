@@ -4,6 +4,11 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ## Unreleased
 
+### Efficiency
+
+- Added optional summary results for foreground autonomous runs, merges and termination, with links to available deliveries. Added `swarm_log` for filtered event pages.
+- Compacted model context JSON and checkpoint files. Existing checkpoints remain readable. Added a mock benchmark via `npm run bench:efficiency`.
+
 ### Changed
 
 - Keep the latest 128 eligible finished swarms per coordinator. Evicted runs without checkpoints lose their detailed history. Save a checkpoint for later access.

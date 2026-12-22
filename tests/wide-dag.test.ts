@@ -290,7 +290,7 @@ describe("Upstream artifact truncation through real execution", () => {
     const depCalls = mock.calls.filter((x) => x.ctx.task_id === dependent.task_id);
     assert.equal(depCalls.length, 1, "dependent executed exactly once");
     const prompt = requestText(depCalls[0].req);
-    assert.ok(prompt.includes('"truncated": true'), "the truncated flag reaches the provider prompt");
+    assert.ok(prompt.includes('"truncated":true'), "the truncated flag reaches the provider prompt");
     // The exact 2000-char preview appears JSON-escaped inside the INPUTS block.
     assert.ok(prompt.includes(JSON.stringify(expectedPreview).slice(1, -1)), "the bounded 2000-char preview reaches the provider prompt");
 

@@ -272,7 +272,7 @@ describe("Coordinator: dependency DAG, automatic execution & artifact propagatio
     const promptText = call.req.messages
       .map((m) => m.content.map((c) => (c.type === "text" ? c.text : "")).join(""))
       .join("\n");
-    assert.ok(promptText.includes('"revision": 2'), "downstream receives the accepted revision");
+    assert.ok(promptText.includes('"revision":2'), "downstream receives the accepted revision");
     assert.ok(!promptText.includes('"revision": 1'), "downstream must not receive the stale revision");
   });
 

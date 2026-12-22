@@ -19,7 +19,7 @@ The goal is a swarm engine whose agents can do real work, prove that it works, a
 | [1. Execution](#phase-1-execution) | Specialists can read, write, build and test | 🔨 Core done, isolation and merging later |
 | [2. Verification and trust](#phase-2-verification-and-trust) | Gates rest on evidence, not a model's claim | 🔨 Current phase |
 | [Security hardening](#security-hardening) | Safe defaults when content is untrusted | ✅ First round done, threat model later |
-| [Efficiency](#efficiency) | Less context, fewer tokens, fewer disk writes | ⏭️ Current phase |
+| [Efficiency](#efficiency) | Less context, fewer tokens, fewer disk writes | 🔨 First set done |
 | [3. Adaptive orchestration](#phase-3-adaptive-orchestration) | Swarms replan and recover | 🗓️ Later |
 | [4. Durable, remote platform](#phase-4-durable-remote-platform) | A team can run it as a service | 🗓️ Later |
 | [5. Observability and evaluation](#phase-5-observability-and-evaluation) | Benchmarks show what helps | 🗓️ Later, first benchmark sooner |
@@ -115,11 +115,11 @@ Measured on a mock run with 8 teams, 46 tasks and 102 model calls. **The 10x gai
 
 | Change | Before | After | Gain | Confidence | Status |
 |---|---:|---:|---:|---|---|
-| Return a summary and a link instead of the whole delivery | 43,567 tokens | 831 tokens | 52x | Measured | ⏭️ |
+| Return a summary and a link instead of the whole delivery | 43,567 tokens | 831 tokens | 52x | Measured | ✅ |
 | Save only what changed in each checkpoint | 123 MB written | about 3.4 MB | about 37x | Estimated from a prototype | ⏭️ |
 | Batch up to four reviews per call | 46 review calls | 13 review calls | 3.5x fewer calls, 1.4x less total input | Reconstructed prompts. Effect on review quality unknown | ⏭️ |
-| Remove whitespace from JSON sent to models | 140,383 input tokens | about 135,000 | 1.04x | Measured | ⏭️ |
-| Page the log resource | 111,404 tokens | 1,000 to 3,000 a page | Depends on use | Estimated | ⏭️ |
+| Remove whitespace from JSON sent to models | 140,383 input tokens | about 135,000 | 1.04x | Measured | ✅ |
+| Page the log resource | 111,404 tokens | 1,000 to 3,000 a page | Depends on use | Estimated | ✅ |
 | Provider prompt caching | 47,970 repeated tokens | Depends on the provider | Unknown | Needs a live test | ⏭️ |
 
 These overlap, so they can't be multiplied together. The first saving applies only when the caller doesn't go on to read the full delivery.
