@@ -4,6 +4,8 @@ Open [index.html](index.html) directly in Edge or Chrome. The self-contained vie
 
 ### Follow a run
 
+The viewer reads self-contained snapshots. It cannot replay an active schema 3 journal. Use `swarm_status` during that interval and reopen the JSON after the run finishes or pauses. See [checkpoint storage](../docs/checkpoints.md).
+
 1. Include `"checkpoint_path": "kira.json"` in the Building Blocks MCP `swarm_init` arguments. Relative paths resolve inside the server working directory's `.building-blocks-checkpoints` folder or `BUILDING_BLOCKS_CHECKPOINT_DIR`.
 2. Click **Open run** and select the JSON file. **Following** checks for changes every 1.5 seconds. Browsers without the File System Access picker load a **Snapshot**. Reopen the file to refresh a snapshot.
 3. The viewer sees only saved coordinator state. A provider call may finish between checkpoint writes. Inherited host models appear as host when their identities are unavailable. Protect checkpoints as project data.
