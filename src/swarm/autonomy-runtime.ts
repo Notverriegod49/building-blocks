@@ -766,6 +766,8 @@ export interface AutonomyState {
   integration_rounds: number;
   rework_rounds: number;
   lead_rounds: Record<string, number>;
+  decision_attempts?: Record<string, { count: number; rework?: boolean; feedback?: string; reason?: string }>;
+  decision_retries?: number;
   /** Absent from older v1 checkpoints. Counts survive rework and resume. */
   recovery_attempts?: Record<string, number>;
   pending_rework?: string[];

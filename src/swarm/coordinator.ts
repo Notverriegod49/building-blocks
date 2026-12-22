@@ -1,3 +1,4 @@
+import { ForbiddenDecision, InvalidDecision } from "../decision-errors.js";
 import { planIssues, planSchema } from "./plan-schema.js";
 import crypto from "node:crypto";
 import { indexGateResults, trustProblems } from "./gates.js";
@@ -722,10 +723,11 @@ export class SwarmCoordinator {
 
   private validatePlan(sw: SwarmRecord, plan: SwarmPlan, opts: { strict_staffing?: boolean } | undefined, autonomous: boolean) {
     const shape = planIssues(plan);
-    if (shape.length) throw new Error(`Invalid SwarmPlan (${shape.length} issue(s)):\n- ${shape.join("\n- ")}`);
-    const { errors, ...checked } = this.checkPlan(sw, plan, opts, autonomous);
+    if (shape.length) throw new InvalidDecision(`Invalid SwarmPlan (${shape.length} issue(s)):\n- ${shape.join("\n- ")}`);
+    const { errors, forbidden, ...checked } = this.checkPlan(sw, plan, opts, autonomous);
     if (errors.length > 0) {
-      throw new Error(`SwarmPlan validation failed (${errors.length} issue(s)):\n- ${errors.join("\n- ")}`);
+      const Failure = forbidden.length ? ForbiddenDecision : InvalidDecision;
+      throw new Failure(`SwarmPlan validation failed (${errors.length} issue(s)):\n- ${errors.join("\n- ")}`);
     }
     return checked;
   }
@@ -743,12 +745,13 @@ export class SwarmCoordinator {
   private checkPlan(sw: SwarmRecord, plan: SwarmPlan, opts: { strict_staffing?: boolean } | undefined, autonomous: boolean) {
     const errors: string[] = [];
     const warnings: string[] = [];
-    if (plan.swarm_id !== sw.swarm_id) errors.push(`Plan belongs to a different swarm. Set swarm_id to "${sw.swarm_id}".`);
+    const forbidden: string[] = [];
+    if (plan.swarm_id !== sw.swarm_id) forbidden.push(`Plan belongs to a different swarm. Set swarm_id to "${sw.swarm_id}".`);
     try {
       checkEmbeddedSchemas(plan);
       indexGateResults(plan.gates);
     } catch (e) {
-      errors.push((e as Error).message);
+      (e instanceof InvalidDecision ? errors : forbidden).push((e as Error).message);
     }
 
     if (!plan.teams || plan.teams.length === 0) {
@@ -803,10 +806,10 @@ export class SwarmCoordinator {
 
     // Check must_include / must_exclude constraints
     for (const reqTeam of sw.constraints?.must_include_teams ?? []) {
-      if (!teamIds.has(reqTeam)) errors.push(`Required team "${reqTeam}" (must_include_teams) is missing from plan.`);
+      if (!teamIds.has(reqTeam)) forbidden.push(`Required team "${reqTeam}" (must_include_teams) is missing from plan.`);
     }
     for (const excTeam of sw.constraints?.must_exclude_teams ?? []) {
-      if (teamIds.has(excTeam)) errors.push(`Excluded team "${excTeam}" (must_exclude_teams) must not be in plan.`);
+      if (teamIds.has(excTeam)) forbidden.push(`Excluded team "${excTeam}" (must_exclude_teams) must not be in plan.`);
     }
 
     // Check contracts reference valid teams
@@ -822,7 +825,7 @@ export class SwarmCoordinator {
 
     // Validate assisted mode choices against pool & budget
     const assistedCheck = this.router.validateAssistedPlan(sw.config, plan);
-    errors.push(...assistedCheck.errors);
+    forbidden.push(...assistedCheck.errors);
 
     // Check staffing adequacy against profile minimum staffing floors.
     // Strict staffing enforces the PUBLISHED floor, never a clamp: a caller
@@ -838,17 +841,17 @@ export class SwarmCoordinator {
       floor: profile?.min_staffing?.[complexity], gates: profile?.acceptance_gates ?? [],
     };
     if ((autonomous || opts?.strict_staffing) && !sw.plan_requirements && !requires_meta_prompt && !profile) {
-      errors.push(`Cannot verify requirements for missing profile "${profile_id}".`);
+      forbidden.push(`Cannot verify requirements for missing profile "${profile_id}".`);
     }
     if (autonomous) {
-      if (plan.profile_id !== undefined && plan.profile_id !== profile_id) errors.push("PLAN cannot change profile_id.");
-      if (plan.complexity !== complexity) errors.push("PLAN cannot change mission complexity.");
+      if (plan.profile_id !== undefined && plan.profile_id !== profile_id) forbidden.push("PLAN cannot change profile_id.");
+      if (plan.complexity !== complexity) forbidden.push("PLAN cannot change mission complexity.");
     }
-    errors.push(...trustProblems(sw.config.minimum_gate_trust, plan.gates));
-    errors.push(...missingRequiredGates(plan, requirements.gates, autonomous));
+    forbidden.push(...trustProblems(sw.config.minimum_gate_trust, plan.gates));
+    forbidden.push(...missingRequiredGates(plan, requirements.gates, autonomous));
     for (const gate of plan.gates) {
       const problem = gate.check && checkProblem(gate.check, sw, this.executionFor(sw));
-      if (problem) errors.push(`Gate "${gate.gate_id}": ${problem}.`);
+      if (problem) forbidden.push(`Gate "${gate.gate_id}": ${problem}.`);
     }
     const minFloor = requirements.floor;
     if (minFloor) {
@@ -857,7 +860,7 @@ export class SwarmCoordinator {
         const msg =
           `max_teams (${sw.limits.max_teams}) is below the published ${complexity} minimum of ${minFloor.min_teams} teams for "${profile_id}"; ` +
           `the full staffing floor is impossible under these limits (floors are never clamped to limits).`;
-        if (strict) errors.push(msg);
+        if (strict) forbidden.push(msg);
         else warnings.push(msg);
       }
       const effectiveMinTeams = strict ? minFloor.min_teams : Math.min(minFloor.min_teams, sw.limits.max_teams);
@@ -873,7 +876,7 @@ export class SwarmCoordinator {
       }
     }
 
-    return { errors, warnings, totalSpecialists, assistedCheck };
+    return { errors: [...forbidden, ...errors], forbidden, warnings, totalSpecialists, assistedCheck };
   }
 
   private installPlan(plan: SwarmPlan, opts: { strict_staffing?: boolean } | undefined, autonomous: boolean) {
@@ -2015,7 +2018,7 @@ export class SwarmCoordinator {
     body: string;
     subject?: string;
     contract_id?: string;
-  }, opts?: { origin?: "runtime" | "mcp" }): SwarmMessage {
+  }, opts?: { origin?: "runtime" | "mcp"; validateOnly?: boolean }): SwarmMessage {
     const sw = this.getSwarm(params.swarm_id);
     this.assertOpen(sw);
     const sender = this.identifyParticipant(sw, params.from);
@@ -2113,6 +2116,7 @@ export class SwarmCoordinator {
       sender_provenance: senderProvenance,
     };
 
+    if (opts?.validateOnly) return msg;
     sw.blackboard.messages.push(msg);
     sw.updated_at = nowIso();
     this.emit(sw, "message_sent", { message_id: msg.message_id, from: msg.from, to: msg.to, channel, sender_provenance: senderProvenance });
@@ -2619,6 +2623,7 @@ export class SwarmCoordinator {
       })),
       tasks_summary: { total: tasks.length, by_status: byStatus },
       open_issues: sw.blackboard.issues.filter((i) => i.status === "open"),
+      decision_retries: getAutonomyState(sw)?.decision_retries ?? 0,
       minimum_gate_trust: sw.config.minimum_gate_trust,
       failure_reason: getAutonomyState(sw)?.failure_reason ?? null,
       checkpoint_path: sw.checkpoint_path ? checkpointName(sw.checkpoint_path) : null,
@@ -2954,7 +2959,7 @@ export class SwarmCoordinator {
 
   private identifyParticipant(sw: SwarmRecord, id: string): { tier: Tier | "user"; team_id?: string } {
     const found = this.tryIdentifyParticipant(sw, id);
-    if (!found) throw new Error(`Unknown participant "${id}" in swarm "${sw.swarm_id}".`);
+    if (!found) throw new InvalidDecision(`Unknown participant "${id}" in swarm "${sw.swarm_id}".`);
     return found;
   }
 
