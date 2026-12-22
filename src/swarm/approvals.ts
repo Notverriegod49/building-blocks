@@ -1,5 +1,5 @@
 import { createHash, createPublicKey, randomBytes, verify, type KeyObject } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { AcceptanceGate, GateResult, SwarmRecord } from "../types.js";
 import { redactData } from "../security.js";
@@ -62,6 +62,13 @@ export function requestApproval(sw: SwarmRecord, gate: AcceptanceGate): string {
   const dir = sw.checkpoint_path ? path.dirname(sw.checkpoint_path) :
     path.resolve(process.env.BUILDING_BLOCKS_CHECKPOINT_DIR || ".building-blocks-checkpoints");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const active = sw.approval_challenges?.[gate.gate_id];
+  if (active && /^[a-f0-9]{48}$/.test(active.nonce) && active.expires > Date.now() && active.digest === digest(body)) {
+    const file = path.join(dir, "approval-" + active.nonce + ".json");
+    try {
+      if (readFileSync(file, "utf8") === canonical({ ...body, nonce: active.nonce, expires: active.expires, work })) return file;
+    } catch { /* Replace a missing request with a fresh challenge. */ }
+  }
   const nonce = randomBytes(24).toString("hex");
   const expires = Date.now() + 86400000;
   const file = path.join(dir, "approval-" + nonce + ".json");

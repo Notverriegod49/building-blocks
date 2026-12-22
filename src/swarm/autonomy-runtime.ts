@@ -641,7 +641,7 @@ export interface AutonomyState {
   lead_dispatched: Record<string, number[]>;
   lead_task_ids: Record<string, Array<string | null>>;
   mailbox_cursors: Record<string, number>;
-  human_gates: Record<string, { passed: boolean; notes?: string; rework_round?: number }>;
+  human_gates: Record<string, { signed_decision?: string; passed: boolean; notes?: string; rework_round?: number }>;
   escalations: Array<{ team_id: string; task_id?: string; reason: string }>;
   rubric_results?: { fingerprint: string; results: GateResult[] };
   last_gate_results?: GateResult[];

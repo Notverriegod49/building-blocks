@@ -1,5 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { testSigner } from "./approver.js";
+import { verified, approvers } from "../src/swarm/approvals.js";
+import { terminalText } from "../src/approval-cli.js";
+import { deliveryState } from "../src/swarm/partial.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -151,6 +155,83 @@ function deliverAllGates(context: Record<string, unknown>): Record<string, unkno
 }
 
 describe("Autonomous gates, human pauses, and bounded limits", () => {
+  it("verifies a signed human decision across a pause, resume, delivery and checkpoint edits", async t => {
+    assert.throws(() => approvers("bad"), /BUILDING_BLOCKS_APPROVERS/);
+    assert.doesNotMatch(terminalText("a\x1b[1m\r\n\u202e\u2067"), /[^ -~]/);
+    const signer = await testSigner();
+    await assert.rejects(signer.init(), /EEXIST/);
+    const before = process.env.BUILDING_BLOCKS_APPROVERS;
+    process.env.BUILDING_BLOCKS_APPROVERS = signer.config;
+    t.after(() => {
+      if (before === undefined) delete process.env.BUILDING_BLOCKS_APPROVERS;
+      else process.env.BUILDING_BLOCKS_APPROVERS = before;
+    });
+    const start = () => setup({ integration: deliverAllGates }, [HUMAN_GATE]);
+    const a = await start();
+    const name = "swarm_run_autonomous";
+    const checkpoint_path = "verified-test.json";
+    const first = toolJson(await a.client.callTool({ name, arguments: { ...NEW_RUN, checkpoint_path, partial_delivery: true } }));
+    assert.equal(first.status, "awaiting_human");
+    const swarm_id = String(first.swarm_id);
+    const file = (first.gate_results as any[])[0].approval_request;
+    const unsigned = await a.client.callTool({ name, arguments: { swarm_id, human_gate_results: [{ gate_id: HUMAN_GATE.gate_id, passed: true }] } });
+    assert.match(JSON.stringify(unsigned.content), /building-blocks approve/);
+    await assert.rejects(signer.sign(file, "approve", "wrong"));
+    const signed = await signer.sign(file);
+    const sw = a.coordinator.getSwarm(swarm_id);
+    const gate = sw.blackboard.plan!.gates[0];
+    assert.ok(verified(sw, gate, signed));
+    assert.ok(!verified(sw, gate, { ...await signer.sign(file, "reject"), passed: true }));
+    assert.ok(!verified(sw, { ...gate, criteria: ["changed"] }, signed));
+    assert.ok(!verified(sw, { ...gate, gate_id: "another" }, signed));
+    sw.swarm_id += "x";
+    assert.ok(!verified(sw, gate, signed));
+    sw.swarm_id = swarm_id;
+    const challenge = sw.approval_challenges![gate.gate_id];
+    const original = { ...challenge };
+    challenge.expires = 1;
+    assert.ok(!verified(sw, gate, signed));
+    Object.assign(challenge, original, { nonce: "changed" });
+    assert.ok(!verified(sw, gate, signed));
+    Object.assign(challenge, original);
+    await a.client.close();
+    await a.server.close();
+    const b = await start();
+    await b.coordinator.resumeSwarm(checkpoint_path);
+    const second = toolJson(await b.client.callTool({ name, arguments: { swarm_id, human_gate_results: [signed] } }));
+    assert.equal(second.status, "delivered");
+    const result = (second.gate_results as any[])[0];
+    assert.equal(result.trust, "human_verified");
+    assert.equal(result.approver.name, "operator");
+    const delivered = b.coordinator.getSwarm(swarm_id);
+    const full = delivered.final!;
+    delivered.final = undefined;
+    (delivered.blackboard.kv.autonomy as any).status = "awaiting_human";
+    assert.ok(deliveryState(delivered).partial);
+    const artifact = Object.values(delivered.artifacts!)[0];
+    const old = artifact.deliverable;
+    artifact.deliverable = "edited";
+    assert.ok(!deliveryState(delivered).partial);
+    artifact.deliverable = old;
+    delivered.final = full;
+    await b.client.close();
+    await b.server.close();
+    process.env.BUILDING_BLOCKS_APPROVERS = (await testSigner()).config;
+    const c = await start();
+    await assert.rejects(c.coordinator.resumeSwarm(checkpoint_path), /signed approval/);
+    await c.client.close();
+    await c.server.close();
+    process.env.BUILDING_BLOCKS_APPROVERS = signer.config;
+    const saved = delivered.checkpoint_path!;
+    const edited = JSON.parse(fs.readFileSync(saved, "utf8"));
+    edited.final.gate_results[0].signed_decision = "forged";
+    fs.writeFileSync(saved, JSON.stringify(edited));
+    const d = await start();
+    await assert.rejects(d.coordinator.resumeSwarm(checkpoint_path), /signed approval/);
+    await d.client.close();
+    await d.server.close();
+  });
+
   it("pauses at requires_human gates despite model claims, then delivers after a human decision", async () => {
     const { client, server, coordinator } = await setup({ integration: deliverAllGates }, [AUTO_GATE, HUMAN_GATE]);
     try {

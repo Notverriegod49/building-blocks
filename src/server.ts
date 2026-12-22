@@ -502,7 +502,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
         swarm_id: z.string(),
         summary: z.string().optional(),
         gate_results: z
-          .array(z.object({ gate_id: z.string(), passed: z.boolean(), notes: z.string().optional(),
+          .array(z.object({ gate_id: z.string(), passed: z.boolean(), signed_decision: z.string().max(256).optional(), notes: z.string().optional(),
             scores: z.array(z.strictObject({ name: z.string(), value: z.union([z.boolean(), z.int()]), reason: z.string() })).optional(),
           }))
           .optional(),
@@ -749,7 +749,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
         change_review_passes: z.array(z.enum(["correctness", "security", "tests", "consistency"])).min(1).max(4).optional(),
         max_rework_rounds: z.number().int().nonnegative().optional().describe("Orchestrator-initiated rework rounds (default 2)."),
         human_gate_results: z
-          .array(z.object({ gate_id: z.string(), passed: z.boolean(), notes: z.string().optional() }))
+          .array(z.object({ gate_id: z.string(), passed: z.boolean(), signed_decision: z.string().max(256).optional(), notes: z.string().optional() }))
           .optional()
           .describe("Human decisions for requires_human gates; applied before continuing a paused run."),
         retry_interrupted: z

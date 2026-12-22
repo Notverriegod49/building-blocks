@@ -45,7 +45,7 @@ export function trustProblems(policy: GatePolicy | undefined, gates: AcceptanceG
     const result = results?.find(r => r.gate_id === gate.gate_id);
     const executable = !gate.rubric && gate.check && (!results || result?.evidence?.passed);
     const human = !gate.rubric && policy === "executable_or_human" && gate.requires_human && !gate.check &&
-      (!results || result?.trust === "human_asserted");
+      (!results || result?.trust === "human_asserted" || result?.trust === "human_verified");
     if (!executable && !human) problems.push(`Gate "${gate.gate_id}" does not satisfy minimum_gate_trust=${policy}.`);
   }
   return problems;

@@ -2,6 +2,7 @@ import type { ArtifactRecord, SwarmRecord } from "../types.js";
 import { artifactRef } from "../tools/specialist-tools.js";
 import { getAutonomyState } from "./autonomy-runtime.js";
 import { freshEvidence, workFingerprint } from "./gate-checks.js";
+import { secured, verified as verifyApproval } from "./approvals.js";
 import { trustProblems } from "./gates.js";
 
 export interface PartialDelivery {
@@ -27,6 +28,7 @@ export function deliveryState(sw: SwarmRecord) {
     const result = results.find(r => r.gate_id === gate.gate_id);
     if (!result?.passed || sw.failed_gate_results?.some(r => r.gate_id === gate.gate_id) ||
         (gate.check && !freshEvidence(sw, gate)?.passed) ||
+        (gate.requires_human && secured(sw) && !verifyApproval(sw, gate, result)) ||
         (state && gate.requires_human && !state.human_gates[gate.gate_id]?.passed) ||
         (state && state.gate_fingerprint !== fingerprint)) {
       problems.push(`Gate ${gate.gate_id} failed, pending or unverified.`);

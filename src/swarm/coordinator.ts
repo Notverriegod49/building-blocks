@@ -1,6 +1,7 @@
 import { announce, instructions, lateChanges, publish, receive, updateTool, validateUpdates } from "./communication.js";
 import { canReview, reviewPolicy, recordAuthor, reviewEvidence, verifyAcceptedReview } from "./review.js";
 import type { ProducedBy } from "../types.js";
+import { approvers, bindApprovers, requestApproval, secured, verified, canonical } from "./approvals.js";
 import { deliveryState } from "./partial.js";
 import { ForbiddenDecision, InvalidDecision } from "../decision-errors.js";
 import { planIssues, planSchema } from "./plan-schema.js";
@@ -112,6 +113,7 @@ export function isInterruptedTask(task: TaskRecord): boolean {
 }
 
 export class SwarmCoordinator {
+  private readonly approvalKeys = approvers();
   /** Set by an autonomous run, which can pay for an answer. Host-driven runs have none. */
   readonly questionHandlers = new WeakMap<SwarmRecord, (asker: TaskRecord) => void>();
   private readonly mailIndex = new WeakMap<SwarmRecord, { cursor: number; inboxes: Map<string, SwarmMessage[]> }>();
@@ -570,6 +572,7 @@ export class SwarmCoordinator {
       ...(execution ? { execution, workspace_revision: 0, tool_log: [], gate_evidence: {} } : {}),
     };
 
+    bindApprovers(record, this.approvalKeys);
     this.swarms.set(swarmId, record);
     if (execution) this.executionGrants.add(swarmId);
     this.budgets.set(swarmId, new BudgetTracker(trackerOptions));
@@ -868,7 +871,7 @@ export class SwarmCoordinator {
       if (plan.complexity !== complexity) errors.push(`PLAN cannot change mission complexity. Use "${complexity}".`);
     }
     errors.push(...trustProblems(sw.config.minimum_gate_trust, plan.gates));
-    errors.push(...missingRequiredGates(plan, requirements.gates, autonomous));
+    errors.push(...missingRequiredGates(plan, requirements.gates, autonomous, secured(sw)));
     for (const gate of plan.gates) {
       if (autonomous && gate.check?.type === "command" && gate.check.report &&
           !requirements.gates.some(g => g.gate_id === gate.gate_id && isDeepStrictEqual(g.check, gate.check))) {
@@ -2603,6 +2606,18 @@ export class SwarmCoordinator {
 
     for (const g of plan.gates) {
       const explicit = provided.get(g.gate_id);
+      if (g.requires_human && secured(sw)) {
+        const approver = verified(sw, g, explicit);
+        const evidence = g.check ? freshEvidence(sw, g) : undefined;
+        const passed = !!approver && !!explicit?.passed && (!g.check || !!evidence?.passed);
+        const approval_request = !approver && autoPassAbsent ? requestApproval(sw, g) : undefined;
+        const notes = !approver ? `Signed decision required. Run building-blocks approve "${approval_request ?? "<request file>"}".`
+          : !explicit?.passed ? "Rejected by approver." : g.check ? describeEvidence(evidence) : "Signed approval.";
+        results.push({ gate_id: g.gate_id, passed, notes, evidence, approval_request,
+          trust: approver ? "human_verified" : "none", approver, signed_decision: approver && explicit?.signed_decision });
+        if (!passed) failures.push(`Gate "${g.gate_id}" not passed: ${notes}`);
+        continue;
+      }
       if (g.rubric) {
         const result: GateResult = explicit?.scores ? scoreRubric(g, explicit.scores, asserted)
           : { gate_id: g.gate_id, passed: false, trust: asserted, notes: explicit?.notes ?? "Missing rubric scores." };
@@ -2821,6 +2836,31 @@ export class SwarmCoordinator {
     let sw: SwarmRecord;
     try {
       sw = this.validateCheckpoint(readCheckpoint(safePath), safePath);
+      if (secured(sw)) {
+        const state = getAutonomyState(sw);
+        for (const gate of sw.blackboard.plan?.gates ?? []) {
+          if (!gate.requires_human) continue;
+          const id = gate.gate_id;
+          if (state && !verified(sw, gate, state.human_gates[id])) delete state.human_gates[id];
+          const result = sw.final?.gate_results.find(r => r.gate_id === id);
+          if (sw.final?.status === "delivered" && !result?.passed) throw Error("Missing signed approval.");
+          for (const r of [result, state?.last_gate_results?.find(r => r.gate_id === id)]) {
+            if (!r?.passed) continue;
+            const approver = verified(sw, gate, r);
+            if (!approver) throw Error("Invalid or expired signed approval in checkpoint.");
+            Object.assign(r, { approver, trust: "human_verified" });
+          }
+          for (const team of sw.final?.team_deliverables ?? []) {
+            for (const a of team.artifacts) {
+              const task = sw.tasks[a.task_id];
+              if (task?.status !== "accepted" || task.team_id !== team.team_id ||
+                  canonical(a.deliverable) !== canonical(sw.artifacts?.[a.task_id]?.deliverable ?? task.envelope?.deliverable)) {
+                throw Error("Final artifact differs from approved work.");
+              }
+            }
+          }
+        }
+      }
       // A caller that relies on the policy names it on every resume, so an
       // edited or missing policy in the file can't weaken it unnoticed.
       const saved = reviewPolicy(sw.config.review_policy), given = reviewPolicy(opts?.review_policy);
@@ -2972,6 +3012,7 @@ export class SwarmCoordinator {
       }
     }
     const sw = rec as SwarmRecord;
+    bindApprovers(sw, this.approvalKeys);
     if (sw.failed_gate_results !== undefined) {
       const failures = indexGateResults(sw.blackboard.plan?.gates ?? [], sw.failed_gate_results);
       if (Array.from(failures.values()).some(result => result.passed)) {
@@ -2981,7 +3022,7 @@ export class SwarmCoordinator {
     if (sw.blackboard.plan) {
       const errors = rosterErrors(sw.blackboard.plan);
       if (sw.blackboard.plan.gates.some(g => g.rubric)) errors.push(...planIssues(sw.blackboard.plan));
-      errors.push(...missingRequiredGates(sw.blackboard.plan, sw.plan_requirements?.gates ?? [], this.isAutonomousSwarm(sw)));
+      errors.push(...missingRequiredGates(sw.blackboard.plan, sw.plan_requirements?.gates ?? [], this.isAutonomousSwarm(sw), secured(sw)));
       if (errors.length) throw new Error(`Invalid checkpoint roster: ${errors.join(" ")}`);
     }
     const agents = new Set<string>();
@@ -3290,11 +3331,11 @@ function assignedSpecialist(team: SwarmRecord["teams"][string] | undefined, task
  * them. Manual plans may adapt a profile's ordinary gates, but never one with a
  * check, since that would turn a verified gate back into a claim.
  */
-function missingRequiredGates(plan: SwarmPlan, required: AcceptanceGate[], autonomous: boolean): string[] {
+function missingRequiredGates(plan: SwarmPlan, required: AcceptanceGate[], autonomous: boolean, signed = false): string[] {
   return required.filter((gate) => {
     const proposed = plan.gates.find((g) => g.gate_id === gate.gate_id);
     if (proposed?.teams && (!gate.teams || gate.teams.some(id => !proposed.teams!.includes(id)))) return true;
-    if (!autonomous && !gate.check && !gate.rubric && !gate.teams) return false;
+    if (!autonomous && !(signed && gate.requires_human) && !gate.check && !gate.rubric && !gate.teams) return false;
     return !proposed || proposed.owner !== gate.owner || proposed.phase !== gate.phase ||
       (gate.requires_human && !proposed.requires_human) ||
       (gate.check && !isDeepStrictEqual(proposed.check, gate.check)) ||
