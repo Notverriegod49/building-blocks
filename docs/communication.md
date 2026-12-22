@@ -60,7 +60,7 @@ Run `npm run bench:efficiency -- --change` for a different workload. Each of eig
 
 ## Live runs
 
-`scripts/live-swarm.ts` runs two small teams on a real model. The store team changes prices to whole cents, picks a new field name and makes unknown items throw. The client team updates two files that use the store. The runtime runs the tests before delivery, and the script runs the original test again afterwards. It stops before a call that could pass your dollar cap.
+`scripts/live-swarm.ts` runs two small teams on a real model. The store team changes prices to whole cents, picks a new field name and makes unknown items throw. The client team updates two files that use the store. The runtime runs the tests before delivery, and the script runs the original test again afterwards. It refuses a call that could pass your dollar cap, counting each byte sent as a token and the longest allowed reply. The cap relies on the prices you enter.
 
 ```bash
 npx --no-install tsx scripts/live-swarm.ts google --input 3 --output 15 --cap 1 --out result.json
@@ -68,13 +68,14 @@ npx --no-install tsx scripts/live-swarm.ts google --input 3 --output 15 --cap 1 
 
 `--input` and `--output` are the model's prices per million tokens. The provider needs the same settings as the [smoke test](../scripts/provider-smoke.ts).
 
-On December 22, 2026, `gemini-4-neon` with medium thinking delivered both of the last two runs, with tests passing.
+On December 22, 2026, `gemini-4-neon` with medium thinking delivered the last three runs, with tests passing.
 
 | Run | Time | Calls | Input tokens | Output tokens | Cost |
 |---:|---:|---:|---:|---:|---:|
 | 1 | 127 s | 21 | 75,600 | 16,010 | $0.47 |
 | 2 | 169 s | 21 | 78,734 | 17,335 | $0.50 |
+| 3 | 123 s | 21 | 75,610 | 15,841 | $0.46 |
 
-In both, the store specialist announced the new field and the new error without being asked for a message, and both client specialists received it. The client lead chose to wait for the store team, so its specialists also got the accepted result. These runs therefore show that a real model speaks up, not that the message was what made the change succeed. Nobody asked a direct question.
+In all three, the store specialist announced the new field and the new error without being asked for a message, and both client specialists received it. The client lead chose to wait for the store team, so its specialists also got the accepted result. These runs therefore show that a real model speaks up, not that the message was what made the change succeed. Nobody asked a direct question.
 
 Five earlier runs failed. They exposed problems that are now fixed: Gemini rejected the plan schema, plans lost required gates, a lead that asked for input never got it, and Gemini left out fields that only one action needs. Three specialists are far from hundreds.

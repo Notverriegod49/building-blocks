@@ -466,9 +466,22 @@ describe("Adapter conformance: JSON mode and native schema wire formats", () => 
   });
 
   it("google schemas keep open objects open, move limits to the description, and keep property names that look like keywords", () => {
+    const S = { type: "string" };
     const tasks = { type: "array" };
+    const conditional = { type: "object", properties: { action: { type: "string", enum: ["go", "stop"] }, s: { $ref: "#/definitions/S" } },
+      if: { properties: { action: { const: "go" } } }, then: { required: ["s"] }, definitions: { S } };
+    const converted = geminiSchema(conditional) as { $defs: unknown; anyOf: { properties: Record<string, unknown> }[] };
+    assert.deepEqual(converted.$defs, { S });
+    assert.deepEqual(converted.anyOf.map((b) => b.properties.s), [{ $ref: "#/$defs/S" }, { $ref: "#/$defs/S" }]);
+    // Conditions it can't express exactly are left out, not guessed.
+    for (const change of [{ if: { properties: { action: { const: "go" }, s: { const: "x" } } } }, { if: { not: {}, properties: { action: { const: "go" } } } },
+      { else: { required: ["s"] } }, { properties: { ...conditional.properties, t: { $ref: "#/properties/s" } } }]) {
+      assert.equal(geminiSchema({ ...conditional, ...change }).anyOf, undefined);
+    }
+    assert.deepEqual(geminiSchema({ allOf: [{ type: "object", properties: { a: S }, required: ["a"] }, { properties: { b: S } }] }),
+      { type: "object", properties: { a: S, b: S }, required: ["a"] });
     assert.deepEqual(geminiSchema({ type: "object", required: ["action"], properties: { action: { type: "string", enum: ["go", "stop"] }, tasks },
-      if: { properties: { action: { const: "go" } } }, then: { required: ["tasks"] } }), { anyOf: [
+      if: { properties: { action: { const: "go" } } }, then: { required: ["tasks"] }, else: { properties: { tasks: { maxItems: 0 } } } }), { anyOf: [
       { type: "object", required: ["action", "tasks"], properties: { action: { type: "string", enum: ["go"] }, tasks } },
       { type: "object", required: ["action"], properties: { action: { type: "string", enum: ["stop"] } } },
     ] });

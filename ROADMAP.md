@@ -115,12 +115,12 @@ Baseline from the mock benchmark with 8 teams, one task per specialist and singl
 | 200 | 649,534 | 3,248 | 8.0 s | 8 |
 | 400 | 1,628,584 | 4,071 | 23.4 s | 8 |
 
-[Mock results and limits](docs/communication.md) for C1–C5. With single reviews, input per task fell to 2,842 at 46 and 2,447 at 400. In a separate scripted interface-change run, enabling updates reduced stale imports from 38 to zero and 392 to zero. This verifies delivery to later tasks. In [two small live runs](docs/communication.md#live-runs), a real model announced an interface change unprompted and the affected agents received it. Larger live swarms remain unmeasured. A running specialist can receive updates only between tool turns. Checkpoint overhead remains open.
+[Mock results and limits](docs/communication.md) for C1–C5. With single reviews, input per task fell to 2,842 at 46 and 2,447 at 400. In a separate scripted interface-change run, enabling updates reduced stale imports from 38 to zero and 392 to zero. This verifies delivery to later tasks. In [three small live runs](docs/communication.md#live-runs), a real model announced an interface change unprompted and the affected agents received it. Larger live swarms remain unmeasured. A running specialist can receive updates only between tool turns. Checkpoint overhead remains open.
 
 | Item | Status |
 |---|---|
 | C1 Send each role only the context its current decision needs | Mock tested |
-| C2 Agents announce what they are working on, and share decisions, interface changes and warnings as they happen | Mock tested. Interface changes seen in two small live runs. |
+| C2 Agents announce what they are working on, and share decisions, interface changes and warnings as they happen | Mock tested. Interface changes seen in three small live runs. |
 | C3 The server delivers each update to the agents it affects, including agents in the middle of a task | Mock tested |
 | C4 Specialists ask each other questions directly, across teams that share a contract | Mock tested |
 | C5 Send one short digest with references instead of many full messages, and let agents read more when they need it | Mock tested |

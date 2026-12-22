@@ -1,7 +1,7 @@
 import { it } from "node:test";
 import assert from "node:assert/strict";
 import { MockAdapter } from "../src/adapters/index.js";
-import { liveSwarm } from "../scripts/live-swarm.js";
+import { dollarCap, liveSwarm } from "../scripts/live-swarm.js";
 import type { ToolCall } from "../src/types.js";
 
 const SUBMIT = "__submit_structured_output";
@@ -51,6 +51,24 @@ it("runs both teams in one workspace, reports their messages and checks the resu
   assert.equal(r.contracts.length, 1);
   assert(r.messages.some(m => m.kind === "interface_change" && m.from.startsWith("store")));
   assert(r.dollars > 0 && r.dollars < 3);
+});
+
+it("reserves more than any tokenizer could count and keeps the reservation when usage is a guess", async () => {
+  const usage = { input_tokens: 10, output_tokens: 1, estimated: true };
+  const { wrapped, usage: spent } = dollarCap(new MockAdapter("mock", () => ({ text: "ok", usage })), price, 0.1);
+  const ctx = { tier: "specialist", abort: new AbortController().signal } as never;
+  const req = (text: string) => ({ system: "", messages: [{ role: "user" as const, content: [{ type: "text" as const, text }] }], params: { max_tokens: 100 } });
+  await wrapped.complete(req("hi"), entry, ctx);
+  assert(spent.spent > 0.006, String(spent.spent));
+  await assert.rejects(wrapped.complete(req("界".repeat(11_000)), entry, ctx), /cap/);
+});
+
+it("runs the independent check without this process's environment", async () => {
+  process.env.LIVE_SWARM_CANARY = "secret-canary";
+  const store = NEW["store.mjs"];
+  NEW["store.mjs"] += '\nif (process.env.LIVE_SWARM_CANARY) throw new Error("leaked");';
+  try { assert.equal((await liveSwarm(entry, price, 3, mock())).independent_test, "passed"); }
+  finally { NEW["store.mjs"] = store; delete process.env.LIVE_SWARM_CANARY; }
 });
 
 it("stops before a call that could pass the dollar cap", async () => {

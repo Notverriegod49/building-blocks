@@ -7,17 +7,16 @@
  * --input and --output are the model's prices per million tokens. The store team
  * picks new names that the client team needs, so somebody has to speak up.
  */
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { capped, configuredProviders } from "./provider-smoke.js";
-import { estimateRequestTokens } from "../src/adapters/base.js";
 import { createDefaultAdapterRegistry } from "../src/adapters/index.js";
 import { createBuildingBlocksServer } from "../src/server.js";
 import { runAutonomousSwarm } from "../src/swarm/autonomy.js";
+import { runCommand } from "../src/tools/command.js";
 import { SwarmAdapterError, type ModelEntry, type ProviderAdapter, type RoleProfile } from "../src/types.js";
 
 const FILES = {
@@ -83,7 +82,8 @@ export function dollarCap(adapter: ProviderAdapter, price: { input: number; outp
     id: adapter.id, policy: adapter.policy, capabilities: adapter.capabilities.bind(adapter),
     validate: adapter.validate.bind(adapter), mapError: adapter.mapError.bind(adapter),
     async complete(req, model, ctx) {
-      const worst = cost(2 * estimateRequestTokens(req), req.params?.max_tokens ?? model.params?.max_tokens ?? 8192);
+      // A token covers at least one byte. The extra covers what the provider adds.
+      const worst = cost(Buffer.byteLength(JSON.stringify(req)) + 2000, req.params?.max_tokens ?? model.params?.max_tokens ?? 8192);
       if (usage.spent + usage.held + worst > cap) {
         throw new SwarmAdapterError({ code: "budget_exceeded", message: `The next call could pass the $${cap} cap.`, retryable: false });
       }
@@ -91,14 +91,14 @@ export function dollarCap(adapter: ProviderAdapter, price: { input: number; outp
       let actual = worst; // A failed call may still be billed.
       try {
         const res = await adapter.complete(req, model, ctx);
-        actual = cost(res.usage.input_tokens, res.usage.output_tokens);
+        if (!res.usage.estimated) actual = cost(res.usage.input_tokens, res.usage.output_tokens);
         usage.input += res.usage.input_tokens;
         usage.output += res.usage.output_tokens;
         usage.replies.push(`${ctx.tier}: ${res.text.slice(0, 4000)}`);
         return res;
       } catch (e) {
         // A refused request generates nothing.
-        if ([400, 401, 403, 404, 429].includes((e as SwarmAdapterError).error?.provider_status ?? 0)) actual = 0;
+        if ([400, 401, 403, 404, 429].includes((e as SwarmAdapterError).provider_status ?? 0)) actual = 0;
         throw e;
       } finally {
         usage.calls++;
@@ -136,9 +136,9 @@ export async function liveSwarm(entry: ModelEntry, price: { input: number; outpu
     const sw = coordinator.getSwarm(run.swarm_id);
     const testUnchanged = fs.readFileSync(path.join(app, "test.mjs"), "utf8") === FILES["test.mjs"];
     fs.writeFileSync(path.join(app, "test.mjs"), FILES["test.mjs"]);
-    let independent = "passed";
-    try { execFileSync(process.execPath, ["test.mjs"], { cwd: app, stdio: "pipe", timeout: 20_000 }); }
-    catch (e) { independent = String((e as { stderr?: Buffer }).stderr ?? e).slice(0, 600); }
+    // Agents wrote this code, so run it without this process's environment and keys.
+    const check = await runCommand({ argv: [process.execPath, "test.mjs"], timeout_ms: 20_000 }, app);
+    const independent = check.ok ? "passed" : `${check.error ?? ""} ${check.output}`.slice(0, 600);
     const tasks = Object.values(sw.tasks);
     return {
       status: run.status, failure_reason: run.failure_reason, seconds: Math.round((Date.now() - started) / 1000),
@@ -164,7 +164,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     input: { type: "string" }, output: { type: "string" }, cap: { type: "string" }, out: { type: "string" } } });
   const configured = configuredProviders(process.env);
   const [input, output, cap] = [values.input, values.output, values.cap].map(Number);
-  if (!Object.hasOwn(configured, positionals[0]) || ![input, output, cap].every(n => n > 0)) {
+  if (!Object.hasOwn(configured, positionals[0]) || ![input, output, cap].every(n => Number.isFinite(n) && n > 0)) {
     throw new Error("Name one configured provider and give --input, --output and --cap in dollars.");
   }
   const result = JSON.stringify(await liveSwarm(configured[positionals[0]], { input, output }, cap), null, 2);

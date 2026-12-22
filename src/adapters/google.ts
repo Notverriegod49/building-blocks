@@ -218,42 +218,66 @@ const KEPT = new Set(["type", "format", "title", "description", "enum", "items",
  *   content, unless additional properties are explicitly allowed.
  */
 export function geminiSchema(schema: Record<string, unknown>): Record<string, unknown> {
+  // Moving properties under anyOf would break references that point into them.
+  return convertSchema(schema, !/"\$ref":"#(?!\/(\$defs|definitions)\/)/.test(JSON.stringify(schema)));
+}
+
+function convertSchema(schema: Record<string, unknown>, rewrite: boolean): Record<string, unknown> {
   const convert = (v: unknown): unknown => Array.isArray(v) ? v.map(convert)
-    : v && typeof v === "object" ? geminiSchema(v as Record<string, unknown>) : v;
+    : v && typeof v === "object" ? convertSchema(v as Record<string, unknown>, rewrite) : v;
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(schema)) {
     if (k === "const") { if (typeof v === "string" || typeof v === "number") out.enum = [v]; }
     else if (k === "enum" || k === "required") out[k] = v;
-    else if (k === "properties" || k === "$defs") {
+    else if (k === "$ref") out[k] = String(v).replace("#/definitions/", "#/$defs/");
+    else if (k === "properties" || k === "$defs" || k === "definitions") {
       // Keys here are names, which can look like keywords.
-      out[k] = Object.fromEntries(Object.entries(v as object).map(([name, child]) => [name, convert(child)]));
+      const named = Object.fromEntries(Object.entries(v as object).map(([name, child]) => [name, convert(child)]));
+      if (k === "properties") out[k] = named;
+      else out.$defs = { ...(out.$defs as object | undefined), ...named };
     } else if (KEPT.has(k)) out[k] = convert(v);
   }
+  // Gemini has no allOf. Fold in the object shapes, which is what people use it for.
+  for (const part of (Array.isArray(schema.allOf) ? schema.allOf.map(convert) : []) as Record<string, unknown>[]) {
+    if (part?.$ref && !out.anyOf) out.anyOf = [part];
+    if (part?.properties) {
+      out.properties = { ...(part.properties as object), ...(out.properties as object | undefined) };
+      out.type ??= "object";
+    }
+    if (Array.isArray(part?.required)) out.required = [...new Set([...((out.required as string[] | undefined) ?? []), ...part.required])];
+  }
   const extra = out.additionalProperties;
-  if (out.type === "object" && !out.properties && (extra === undefined || (extra && typeof extra === "object" && !Object.keys(extra).length))) {
+  if ([out.type].flat().includes("object") && !out.properties && (extra === undefined || (extra && typeof extra === "object" && !Object.keys(extra).length))) {
     out.additionalProperties = true;
   }
   const limits = LIMITS.filter((k) => schema[k] !== undefined && Math.abs(Number(schema[k])) !== Number.MAX_SAFE_INTEGER)
     .map((k) => `${k} ${schema[k]}`);
   if (limits.length) out.description = [out.description, `(${limits.join(", ")})`].filter(Boolean).join(" ");
-  return alternatives(schema, out);
+  return rewrite ? alternatives(schema, out) : out;
 }
 
 /**
  * Gemini has no if/then, and it often leaves out a field that only one action
- * needs. Offer two exact shapes instead: that action with its fields, or any
- * other action without them.
+ * needs. For "if action is X, then require Y", offer two exact shapes instead.
+ * Any other condition is left to the full check after the reply.
  */
 function alternatives(schema: Record<string, unknown>, out: Record<string, unknown>): Record<string, unknown> {
-  const [name, when] = Object.entries((schema.if as { properties?: Record<string, { const?: unknown }> } | undefined)?.properties ?? {})[0] ?? [];
+  const test = schema.if as { properties?: Record<string, Record<string, unknown>> } | undefined;
+  const [[name, when] = [], ...others] = Object.entries(test?.properties ?? {});
   const needs = (schema.then as { required?: string[] } | undefined)?.required;
   const props = out.properties as Record<string, Record<string, unknown>> | undefined;
   const choices = name && props?.[name]?.enum;
-  if (!name || !props || !needs || !Array.isArray(choices) || !choices.includes(when?.const)) return out;
-  const rest = Object.fromEntries(Object.entries(props).filter(([key]) => !needs.includes(key)));
+  if (!name || !when || !props || !needs || out.anyOf || others.length || Object.keys(when).join() !== "const" ||
+      Object.keys(test!).some((k) => k !== "properties" && k !== "required") ||
+      !Array.isArray(choices) || !choices.includes(when.const) || choices.length < 2) return out;
+  // The only supported else is one that keeps lists empty. Those are left out.
+  const { properties: empty = {}, ...unsupported } = (schema.else ?? {}) as { properties?: Record<string, { maxItems?: number }> };
+  if (Object.keys(unsupported).length || Object.values(empty).some((v) => v.maxItems !== 0)) return out;
+  const rest = Object.fromEntries(Object.entries(props).filter(([key]) => !Object.hasOwn(empty, key)));
+  const { $defs, ...shape } = out;
   const required = (out.required as string[] | undefined) ?? [];
-  return { anyOf: [
-    { ...out, properties: { ...props, [name]: { ...props[name], enum: [when!.const] } }, required: [...new Set([...required, ...needs])] },
-    { ...out, properties: { ...rest, [name]: { ...props[name], enum: choices.filter((choice) => choice !== when!.const) } } },
+  return { ...($defs ? { $defs } : {}), anyOf: [
+    { ...shape, properties: { ...props, [name]: { ...props[name], enum: [when.const] } }, required: [...new Set([...required, ...needs])] },
+    { ...shape, properties: { ...rest, [name]: { ...props[name], enum: choices.filter((choice) => choice !== when.const) } } },
   ] };
 }

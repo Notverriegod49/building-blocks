@@ -64,6 +64,7 @@ function setup(change: (plan: SwarmPlan) => void = () => {}, mutate?: (text: str
 
 const changes: Record<string, (plan: SwarmPlan) => void> = {
   "removed human approval": p => { p.gates[1].requires_human = false; },
+  "a duplicate gate without human approval": p => { p.gates.push({ ...p.gates[1], requires_human: false }); },
   "wrong profile": p => { p.profile_id = "missing"; },
   "changed complexity": p => { p.complexity = "S"; },
   "invalid complexity": p => { Object.assign(p, { complexity: "FAKE" }); },

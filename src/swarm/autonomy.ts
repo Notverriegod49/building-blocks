@@ -578,8 +578,7 @@ async function reasoningCall<T>(
       const plan = (raw as OrchestratorPlanDecision | null)?.plan as Partial<SwarmPlan> | undefined;
       for (const required of sw.plan_requirements?.gates ?? []) {
         if (!Array.isArray(plan?.gates)) break;
-        const proposed = plan.gates.find(g => g?.gate_id === required.gate_id);
-        if (required.requires_human && proposed?.requires_human === false) {
+        if (required.requires_human && plan.gates.some(g => g?.gate_id === required.gate_id && g.requires_human === false)) {
           throw new ForbiddenDecision(`PLAN must preserve required gate "${required.gate_id}" and its human approval.`);
         }
       }
@@ -1230,7 +1229,8 @@ async function leadLoop(ctx: RunContext, teamId: string, forceFollowUp: boolean)
     applyDecisionMessages(ctx, lead.agent_id, decision.messages);
     internals.emit(sw, "autonomy_lead_round", { team_id: teamId, round, action: decision.action });
 
-    if (decision.action === "request_input" && await waitForUpstream(ctx, teamId, seen)) {
+    // Wait only while a round remains to use the result. Otherwise escalate.
+    if (decision.action === "request_input" && round <= ctx.opts.max_lead_rounds && await waitForUpstream(ctx, teamId, seen)) {
       forceFollowUp = true;
       continue;
     }
