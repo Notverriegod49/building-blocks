@@ -1030,7 +1030,7 @@ export class SwarmCoordinator {
         assigned_model: leadAssigned,
       });
 
-      const leadPrompt = assembleTeamLeadPrompt({
+      const leadOptions = {
         domain: plan.domain,
         missionSummary: sw.request,
         team: state,
@@ -1038,7 +1038,8 @@ export class SwarmCoordinator {
         maxReviewRounds: sw.limits.max_review_rounds,
         styleGuide: sw.blackboard.style_guide,
         leadPersona: tmpl?.lead_persona,
-      });
+      };
+      const leadPrompt = assembleTeamLeadPrompt(leadOptions);
 
       state.lead = {
         agent_id: `${pt.team_id}_lead`,
@@ -1052,6 +1053,7 @@ export class SwarmCoordinator {
         resolved_alias: leadAlias,
         tool_allowlist: ["swarm_dispatch", "swarm_review", "swarm_message", "swarm_contract_update", "swarm_status"],
         system_prompt: leadPrompt,
+        review_prompt: assembleTeamLeadPrompt({ ...leadOptions, reviewOnly: true }),
         status: "idle",
       };
 

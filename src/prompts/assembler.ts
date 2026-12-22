@@ -158,6 +158,7 @@ export function assembleTeamLeadPrompt(opts: {
   maxReviewRounds: number;
   styleGuide: Record<string, unknown>;
   leadPersona?: string;
+  reviewOnly?: boolean;
 }): string {
   const roster = opts.team.specialists
     .map((s) => `- ${s.agent_id} (${s.role_id}): ${s.title} — skills: [${s.skills.join(", ")}], model: ${s.resolved_alias ?? "pending"}`)
@@ -184,9 +185,7 @@ export function assembleTeamLeadPrompt(opts: {
     `You own: ${opts.team.owns.join(", ") || opts.team.mandate}`,
     `You must not modify: ${opts.team.does_not_own.join(", ") || "other teams' deliverables"}`,
     "",
-    "# YOUR SPECIALISTS",
-    roster || "(No specialists spawned yet)",
-    "",
+    ...(opts.reviewOnly ? [] : ["# YOUR SPECIALISTS", roster || "(No specialists spawned yet)", ""]),
     "# [L4] CONTRACTS",
     `You RECEIVE: ${opts.team.consumes.join(", ") || "none"}`,
     `You PRODUCE: ${opts.team.produces.join(", ") || "none"}`,

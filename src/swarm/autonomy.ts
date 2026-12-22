@@ -628,7 +628,8 @@ async function reasoningCall<T>(
 
 function decisionRequest(agent: AgentInstance, userText: string, schema: JSONSchema): NormalizedRequest {
   return {
-    system: agent.system_prompt + AUTONOMY_ADDENDUM,
+    system: (schema === LEAD_REVIEW_SCHEMA || schema === BATCH_REVIEW_SCHEMA
+      ? agent.review_prompt ?? agent.system_prompt : agent.system_prompt) + AUTONOMY_ADDENDUM,
     messages: [{ role: "user", content: [{ type: "text", text: userText }] }],
     response_format: { type: "json", schema },
   };

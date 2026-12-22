@@ -46,6 +46,8 @@ export async function measure(count: number, observe?: (coordinator: SwarmCoordi
     assert(message.type === "text");
     const kind = ctx.tier === "specialist" ? "SPECIALIST" : message.text.match(/# DECISION REQUEST: (\w+)/)![1];
     const context = kind === "SPECIALIST" ? {} : JSON.parse(message.text.split("# CONTEXT (JSON)\n")[1]);
+    if (kind.startsWith("REVIEW")) assert(!req.system.includes("# YOUR SPECIALISTS"));
+    if (kind === "DECOMPOSE") assert(req.system.includes("# YOUR SPECIALISTS"));
     let json;
     if (kind === "PLAN") json = { action: "approve_suggested", rationale: "Covers all modules" };
     else if (kind === "DECOMPOSE") {
@@ -109,7 +111,8 @@ export async function measure(count: number, observe?: (coordinator: SwarmCoordi
     assert.equal(JSON.parse(summary).has_final, true);
     assert.ok(checkpoint.bytes < count * 140_000, `Excessive checkpoint writes: ${checkpoint.bytes} bytes`);
     assert.deepEqual(fs.readdirSync(root).sort(), ["run.json", "run.json.lock"]);
-    return { tasks: count, review_batch_size, calls, input: Object.values(calls).reduce((n, c) => n + c.input, 0), total: data.total_model_calls, full: full.length / 4,
+    const input = Object.values(calls).reduce((n, c) => n + c.input, 0);
+    return { tasks: count, review_batch_size, calls, input, input_per_task: input / count, total: data.total_model_calls, full: full.length / 4,
       summary: summary.length / 4,
       discovery: JSON.stringify(discovery).length / 4, checkpoint, ms };
   } finally {
@@ -126,7 +129,13 @@ export async function measure(count: number, observe?: (coordinator: SwarmCoordi
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   console.log("Approximate tokens (serialized chars / 4), including normalized request schemas. Time covers the full run.");
-  for (const count of process.argv.includes("--large") ? [46, 100, 400] : [46]) {
-    for (const size of [1, 4]) console.log(JSON.stringify(await measure(count, undefined, size)));
+  for (const size of [1, 4]) {
+    const small = await measure(46, undefined, size);
+    console.log(JSON.stringify(small));
+    if (process.argv.includes("--large")) {
+      const large = await measure(400, undefined, size);
+      console.log(JSON.stringify(large));
+      assert(large.input_per_task <= small.input_per_task * 1.1, "Input per task grew over 10%");
+    }
   }
 }

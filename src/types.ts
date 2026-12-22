@@ -544,6 +544,7 @@ export interface AgentInstance {
   resolved_alias?: string;
   tool_allowlist: string[];
   system_prompt: string;
+  review_prompt?: string;
   status: "idle" | "working" | "blocked" | "done" | "failed";
 }
 
