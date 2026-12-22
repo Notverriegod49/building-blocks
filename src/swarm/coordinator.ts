@@ -513,17 +513,6 @@ export class SwarmCoordinator {
             `Use resumeSwarm to recover it or choose a different checkpoint_path.`
         );
       }
-      // Pin protected paths independently of the editable checkpoint JSON.
-      try {
-        if (config.minimum_gate_trust) {
-          fs.writeFileSync(safeCheckpointPath + ".trust", config.minimum_gate_trust, { flag: "wx", mode: 0o600 });
-        } else if (fs.existsSync(safeCheckpointPath + ".trust")) {
-          throw new Error("Checkpoint path already has a minimum_gate_trust pin.");
-        }
-      } catch (error) {
-        releaseCheckpointLock(safeCheckpointPath, token);
-        throw error;
-      }
       cleanupOrphanCheckpointTemps(safeCheckpointPath);
       this.checkpointTokens.set(safeCheckpointPath, token);
     }
@@ -748,7 +737,7 @@ export class SwarmCoordinator {
     const errors: string[] = [];
     const warnings: string[] = [];
     const forbidden: string[] = [];
-    if (plan.swarm_id !== sw.swarm_id) forbidden.push(`Plan belongs to a different swarm. Set swarm_id to "${sw.swarm_id}".`);
+    if (plan.swarm_id !== sw.swarm_id) errors.push(`Plan belongs to a different swarm. Set swarm_id to "${sw.swarm_id}".`);
     try {
       checkEmbeddedSchemas(plan);
       indexGateResults(plan.gates);
@@ -808,10 +797,10 @@ export class SwarmCoordinator {
 
     // Check must_include / must_exclude constraints
     for (const reqTeam of sw.constraints?.must_include_teams ?? []) {
-      if (!teamIds.has(reqTeam)) forbidden.push(`Required team "${reqTeam}" (must_include_teams) is missing from plan.`);
+      if (!teamIds.has(reqTeam)) errors.push(`Required team "${reqTeam}" (must_include_teams) is missing from plan.`);
     }
     for (const excTeam of sw.constraints?.must_exclude_teams ?? []) {
-      if (teamIds.has(excTeam)) forbidden.push(`Excluded team "${excTeam}" (must_exclude_teams) must not be in plan.`);
+      if (teamIds.has(excTeam)) errors.push(`Excluded team "${excTeam}" (must_exclude_teams) must not be in plan.`);
     }
 
     // Check contracts reference valid teams
@@ -827,7 +816,7 @@ export class SwarmCoordinator {
 
     // Validate assisted mode choices against pool & budget
     const assistedCheck = this.router.validateAssistedPlan(sw.config, plan);
-    forbidden.push(...assistedCheck.errors);
+    errors.push(...assistedCheck.errors);
 
     // Check staffing adequacy against profile minimum staffing floors.
     // Strict staffing enforces the PUBLISHED floor, never a clamp: a caller
@@ -846,11 +835,11 @@ export class SwarmCoordinator {
       forbidden.push(`Cannot verify requirements for missing profile "${profile_id}".`);
     }
     if (autonomous) {
-      if (plan.profile_id !== undefined && plan.profile_id !== profile_id) forbidden.push("PLAN cannot change profile_id.");
-      if (plan.complexity !== complexity) forbidden.push("PLAN cannot change mission complexity.");
+      if (plan.profile_id !== undefined && plan.profile_id !== profile_id) errors.push("PLAN cannot change profile_id.");
+      if (plan.complexity !== complexity) errors.push(`PLAN cannot change mission complexity. Use "${complexity}".`);
     }
-    forbidden.push(...trustProblems(sw.config.minimum_gate_trust, plan.gates));
-    forbidden.push(...missingRequiredGates(plan, requirements.gates, autonomous));
+    errors.push(...trustProblems(sw.config.minimum_gate_trust, plan.gates));
+    errors.push(...missingRequiredGates(plan, requirements.gates, autonomous));
     for (const gate of plan.gates) {
       const problem = gate.check && checkProblem(gate.check, sw, this.executionFor(sw));
       if (problem) forbidden.push(`Gate "${gate.gate_id}": ${problem}.`);
@@ -2020,7 +2009,7 @@ export class SwarmCoordinator {
     body: string;
     subject?: string;
     contract_id?: string;
-  }, opts?: { origin?: "runtime" | "mcp"; validateOnly?: boolean }): SwarmMessage {
+  }, opts?: { origin?: "runtime" | "mcp" }): SwarmMessage {
     const sw = this.getSwarm(params.swarm_id);
     this.assertOpen(sw);
     const sender = this.identifyParticipant(sw, params.from);
@@ -2118,7 +2107,6 @@ export class SwarmCoordinator {
       sender_provenance: senderProvenance,
     };
 
-    if (opts?.validateOnly) return msg;
     sw.blackboard.messages.push(msg);
     sw.updated_at = nowIso();
     this.emit(sw, "message_sent", { message_id: msg.message_id, from: msg.from, to: msg.to, channel, sender_provenance: senderProvenance });
@@ -2700,16 +2688,14 @@ export class SwarmCoordinator {
         throw new Error(`Checkpoint "${safePath}" is not valid JSON.`);
       }
       sw = this.validateCheckpoint(parsed, safePath);
-      const pinFile = safePath + ".trust";
-      const stat = fs.lstatSync(pinFile, { throwIfNoEntry: false });
-      if (stat && (!stat.isFile() || stat.size > 64)) throw new Error("Invalid minimum_gate_trust pin.");
-      const pin = stat ? fs.readFileSync(pinFile, "utf8") : undefined;
-      if (pin !== sw.config.minimum_gate_trust || pin !== opts?.minimum_gate_trust ||
-          (pin !== undefined && !["executable", "executable_or_human"].includes(pin))) {
-        throw new Error("Resume requires the original minimum_gate_trust, matching checkpoint and .trust pin.");
+      // A caller that relies on the policy names it on every resume, so an
+      // edited or missing policy in the file can't weaken it unnoticed.
+      const policy = sw.config.minimum_gate_trust;
+      if (policy !== opts?.minimum_gate_trust) {
+        throw new Error(`minimum_gate_trust does not match the checkpoint. It has ${policy ?? "none"}, resume was given ${opts?.minimum_gate_trust ?? "none"}. Pass the policy the run started with.`);
       }
-      if (pin && sw.blackboard.plan) {
-        const problems = trustProblems(pin, sw.blackboard.plan.gates, sw.final?.status === "delivered" ? sw.final.gate_results : undefined);
+      if (policy && sw.blackboard.plan) {
+        const problems = trustProblems(policy, sw.blackboard.plan.gates, sw.final?.status === "delivered" ? sw.final.gate_results : undefined);
         if (problems.length) throw new Error(problems.join(" "));
       }
       for (const entry of Object.values(sw.config.models)) {

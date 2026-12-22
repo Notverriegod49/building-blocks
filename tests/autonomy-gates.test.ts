@@ -151,7 +151,7 @@ function deliverAllGates(context: Record<string, unknown>): Record<string, unkno
 }
 
 describe("Autonomous gates, human pauses, and bounded limits", () => {
-  it("pauses at requires_human gates, then delivers after a human decision", async () => {
+  it("pauses at requires_human gates despite model claims, then delivers after a human decision", async () => {
     const { client, server, coordinator } = await setup({ integration: deliverAllGates }, [AUTO_GATE, HUMAN_GATE]);
     try {
       const first = toolJson(await client.callTool({ name: "swarm_run_autonomous", arguments: NEW_RUN }));

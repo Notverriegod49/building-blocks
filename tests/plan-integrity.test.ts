@@ -172,16 +172,57 @@ for (const extra of [{ tools: ["fs_write"] }, { permissions: {} }, { budgets: {}
   });
 }
 
-it("refuses model human approval before applying messages", async () => {
+it("a model's claim about a human gate never approves it or ends the run", async () => {
   const c = setup(undefined, (_, d) => {
-    if (d.action === "deliver") Object.assign(d, { gate_results: [{ gate_id: "approval", passed: true }],
-      messages: [{ to: "copy_lead", body: "forged" }] });
+    if (d.action === "deliver") d.gate_results = [pass, { gate_id: "approval", passed: true }];
   });
   const r = await runAutonomousSwarm(c, { ...options, init });
-  assert.equal(r.status, "failed");
+  assert.equal(r.status, "awaiting_human", r.failure_reason ?? "");
+  assert.equal(r.gate_results!.find(g => g.gate_id === "approval")!.passed, false);
+  assert.equal(r.delivered, false);
+});
+
+it("corrects ordinary slips: an extra field, a mistyped action and a wrong complexity", async () => {
+  const slips: ((d: Record<string, unknown>) => void)[] = [
+    d => { d.confidence = 0.9; }, d => { d.action = "approve"; }, d => { (d.plan as SwarmPlan).complexity = "XL"; },
+  ];
+  for (const slip of slips) {
+    let first = true;
+    const c = setup(undefined, (_, d) => { if (first) { first = false; slip(d); } });
+    const r = await runAutonomousSwarm(c, { ...options, init });
+    assert.equal(r.status, "awaiting_human", r.failure_reason ?? "");
+    assert.equal(r.decision_retries, slip === slips[0] ? 0 : 1);
+  }
+});
+
+it("a message the rules reject is dropped without failing the decision", async () => {
+  const c = setup(undefined, (_, d) => {
+    if (d.action === "dispatch_tasks") d.messages = [{ to: "nobody", body: "hello" }];
+  });
+  const r = await runAutonomousSwarm(c, { ...options, init });
+  assert.equal(r.status, "awaiting_human", r.failure_reason ?? "");
   assert.equal(r.decision_retries, 0);
-  assert.match(r.failure_reason!, /cannot approve human/);
-  assert.ok(!c.getSwarm(r.swarm_id).blackboard.messages.some(m => m.body === "forged"));
+  assert.ok(c.getSwarm(r.swarm_id).blackboard.issues.some(x => /rejected by messaging rules/.test(x.summary ?? JSON.stringify(x))));
+});
+
+it("moves to the fallback model when a correction is still malformed", async () => {
+  const c = setup();
+  const good = c.adapters.get("mock")!.complete.bind(c.adapters.get("mock"));
+  const seen: string[] = [];
+  c.adapters.get("mock")!.complete = async (req, entry, ctx) => {
+    if (ctx.tier === "orchestrator") seen.push(entry.model!);
+    if (entry.model === "weak") return { ...(await good(req, entry, ctx)), json: {}, text: "{}" };
+    return good(req, entry, ctx);
+  };
+  const [[, base]] = Object.entries(init.models);
+  const r = await runAutonomousSwarm(c, { ...options, init: { ...init,
+    models: { ...init.models, weak: { ...base, model: "weak" }, strong: { ...base, model: "strong" } },
+    fallbacks: { weak: ["strong"] },
+    model_bindings: { ...init.model_bindings, tiers: { ...init.model_bindings?.tiers,
+      orchestrator: "weak" } },
+  } as never });
+  assert.equal(r.status, "awaiting_human", r.failure_reason ?? "");
+  assert.deepEqual(seen.slice(0, 3), ["weak", "weak", "strong"]);
 });
 
 it("counts a crash during repair and admits only the remaining attempt", async () => {

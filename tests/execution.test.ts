@@ -122,8 +122,7 @@ describe("autonomous work with executable gates", () => {
   it("refuses delivery when the model claims a pass and the command fails, then shows it the evidence", async (t) => {
     const env = setup(t, () => submit({ claim: "all tests pass" }), { claim: true });
     const run = await env.auto();
-    assert.equal(run.status, "failed");
-    assert.equal(run.decision_retries, 0);
+    assert.equal(run.status, "terminated");
     assert.match(run.failure_reason!, /gate tests_pass failed \(Command "test" exited with code 1/);
     assert.deepEqual([run.gate_results![0].passed, run.gate_results![0].trust], [false, "executable"]);
     const second = env.contexts.filter((c) => c.text.includes("REQUEST: INTEGRATE"))[1].context;

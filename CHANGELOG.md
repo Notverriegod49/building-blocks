@@ -6,9 +6,9 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ### Added
 
-- Optional `minimum_gate_trust` for planning, delivery and resume. Protected checkpoints require the original policy and adjacent `.trust` file.
+- Optional `minimum_gate_trust` for planning, delivery and resume. Resuming needs the same policy again.
 - Optional `partial_delivery` with verified artifacts, per-team exclusions and a resumable pause at the integration round limit.
-- Up to two guarded corrections per autonomous decision, with checkpointed attempts and retry events. Permission violations, model approvals of human gates and overrides of failed checks stop immediately.
+- Up to two guarded corrections per autonomous decision, with checkpointed attempts and retry events. Requests for tools, permissions, budgets or another team's specialists stop the run immediately.
 
 ### Changed
 

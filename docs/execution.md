@@ -98,7 +98,7 @@ A gate with both requirements still needs both. `swarm_validate_plan` reports in
 
 ## Resume after a restart
 
-For a protected checkpoint, repeat the exact `minimum_gate_trust` value on `swarm_resume`. The server compares the caller, the checkpoint config and a small file created alongside it, such as `run.json.trust`. Any mismatch refuses recovery, including a policy deleted from the JSON. Keep both files together and protect the checkpoint directory. The pin detects edits to the JSON alone. It cannot authenticate files against someone who can replace or remove both. Unprotected checkpoints need no extra option or file.
+Repeat the exact value on `swarm_resume`. The server refuses if it differs from the checkpoint, so removing or weakening the policy in the file is caught as long as you always pass it. Someone who can edit the checkpoint can change other state too, so protect the checkpoint directory.
 
 
 Pass the same `execution` settings to `swarm_resume` again. The server doesn't trust the copy in the checkpoint file, because anyone who can edit that file could widen it. Until you do, the swarm can't dispatch work or pass its checks. If the plan in the checkpoint no longer contains your required gates, the resume is refused.

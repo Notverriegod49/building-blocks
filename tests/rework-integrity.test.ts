@@ -50,7 +50,7 @@ function setup(response: string, targets = [target], restarted = false, human = 
     if (ctx.tier === "orchestrator") {
       if (text.includes("REQUEST: PLAN")) return out({ action: "approve_suggested", rationale: "OK" });
       if (++integrations === reworkAt || !targets.length) return out({ action: "rework", rework: targets, rationale: "Missing glossary" });
-      return out({ action: "deliver", gate_results: human ? [] : evidence, rationale: "OK" });
+      return out({ action: "deliver", gate_results: evidence, rationale: "OK" });
     }
     if (ctx.tier === "team_lead") {
       if (text.includes("REQUEST: REVIEW")) return out({ verdict: "accept", feedback: [], rationale: "OK" });

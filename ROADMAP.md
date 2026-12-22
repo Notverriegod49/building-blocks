@@ -86,7 +86,8 @@ Configured commands currently run with your user's permissions and are not sandb
 | 2.3 Human approvals tied to an authenticated approver | ⏭️ |
 | 2.3 Signed identity for each agent | ⏭️ |
 | 2.4 Bounded repair and retry for malformed output. Disallowed actions still fail closed | ✅ |
-| 2.4 Partial delivery: ship verified teams' work and mark what is missing | ✅ |
+| 2.4 Partial delivery: ship verified teams' work and mark what is missing | ✅ Any failed or unchecked gate still withholds every team |
+| 2.4 Gates scoped to a team, so one failed gate withholds only the work it covers | ⏭️ |
 
 **Done when** no gate passes on a model's word alone if the swarm could check it, and every pass can be audited.
 

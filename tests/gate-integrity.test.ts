@@ -237,7 +237,7 @@ it("checks minimum trust in preview, submission and actual merge evidence", asyn
   assert.equal(c.mergeSwarm({ swarm_id, gate_results: [pass] }).gate_results[0].trust, "human_asserted");
 });
 
-it("requires the caller and original trust pin even if the JSON policy is deleted", async () => {
+it("resume needs the original trust policy, so deleting it from the file is caught", async () => {
   const c = setup();
   const checkpoint_path = `trust-${crypto.randomUUID()}.json`;
   const minimum_gate_trust = "executable";
@@ -251,7 +251,7 @@ it("requires the caller and original trust pin even if the JSON policy is delete
   const json = JSON.parse(readFileSync(path, "utf8"));
   delete json.config.minimum_gate_trust;
   writeFileSync(path, JSON.stringify(json));
-  await assert.rejects(c.resumeSwarm(checkpoint_path), /minimum_gate_trust/);
+  await assert.rejects(c.resumeSwarm(checkpoint_path, { minimum_gate_trust }), /does not match/);
 });
 
 it("opt-in partial delivery excludes failed teams and transitive task and contract dependencies", async () => {

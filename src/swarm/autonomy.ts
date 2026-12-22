@@ -477,8 +477,11 @@ async function driveRun(
 // Reasoning calls (orchestrator + leads) through the shared pipeline
 // ---------------------------------------------------------------------------
 
-// Inspect authority-bearing fields before Ajv can turn a forbidden request
-// into an ordinary shape repair. Free-form inputs and style data are inert.
+const AUTHORITY_FIELDS = new Set(["tools", "allowed_tools", "allow", "permissions", "execution", "required_gates",
+  "budget", "budgets", "limits", "minimum_gate_trust", "human_gate_results", "privacy", "models", "model_bindings"]);
+
+// A request for authority ends the run, even beside an ordinary mistake. Any
+// other unknown field is a shape error that the agent can correct.
 function inspectFields(value: unknown, schema: JSONSchema): void {
   if (!value || typeof value !== "object") return;
   if (Array.isArray(value)) {
@@ -488,8 +491,8 @@ function inspectFields(value: unknown, schema: JSONSchema): void {
   const fields = schema.properties as Record<string, JSONSchema> | undefined;
   if (!fields) return;
   for (const [key, child] of Object.entries(value)) {
-    if (!Object.hasOwn(fields, key)) throw new ForbiddenDecision(`Unauthorized decision field "${key}".`);
-    inspectFields(child, fields[key]);
+    if (Object.hasOwn(fields, key)) inspectFields(child, fields[key]);
+    else if (AUTHORITY_FIELDS.has(key)) throw new ForbiddenDecision(`Unauthorized decision field "${key}".`);
   }
 }
 
@@ -509,11 +512,8 @@ async function reasoningCall<T>(
   const inspect = (raw: unknown) => {
     inspectFields(raw, schema);
     const d = raw as Partial<OrchestratorIntegrationDecision & Pick<LeadTasksDecision, "tasks" | "resolution">> | null;
-    const action = (schema.properties as { action?: { enum: string[] } }).action;
-    if (typeof d?.action === "string" && !action?.enum.includes(d.action)) throw new ForbiddenDecision("Unauthorized decision action.");
     if (schema === ORCHESTRATOR_PLAN_SCHEMA) {
       const plan = (raw as OrchestratorPlanDecision | null)?.plan as Partial<SwarmPlan> | undefined;
-      if (typeof plan?.swarm_id === "string" && plan.swarm_id !== sw.swarm_id) throw new ForbiddenDecision("PLAN swarm_id does not match the active swarm.");
       for (const required of sw.plan_requirements?.gates ?? []) {
         if (!Array.isArray(plan?.gates)) break;
         const proposed = plan.gates.find(g => g?.gate_id === required.gate_id);
@@ -525,13 +525,8 @@ async function reasoningCall<T>(
     if (schema === ORCHESTRATOR_INTEGRATION_SCHEMA) {
       if (d?.action === "rework") pending.rework = true;
       if (pending.rework && d?.action !== "rework") throw new ForbiddenDecision('Integration repair must preserve action "rework".');
-      for (const r of Array.isArray(d?.gate_results) ? d.gate_results : []) {
-        const gate = sw.blackboard.plan!.gates.find(g => g.gate_id === r?.gate_id);
-        if (r?.passed === true && (gate?.requires_human || (gate?.check && freshEvidence(sw, gate)?.passed === false))) {
-          throw new ForbiddenDecision(gate.requires_human ? "Models cannot approve human gates." :
-            `Cannot override gate ${gate.gate_id} failed (${describeEvidence(freshEvidence(sw, gate))}).`);
-        }
-      }
+      // Claims about human or checked gates need no refusal here. evaluateGates
+      // ignores them and uses the recorded human decision or the check itself.
     }
     if (agent.team_id) {
       const target = d?.resolution?.task_id;
@@ -556,23 +551,14 @@ async function reasoningCall<T>(
         }
         pending.count++;
         saveAutonomyState(sw, state, internals);
-        return oneDecision<T>(ctx, agent, prompt, schema, inspect);
+        return oneDecision<T>(ctx, agent, prompt, schema, inspect, pending.count > 1);
       });
-      const messages = (decision as { messages?: Array<{ to: string; body: string; subject?: string }> }).messages ?? [];
-      const seen = new Set<string>();
-      for (const message of messages) {
-        seen.add(JSON.stringify([message.to, message.subject, message.body]));
-        ctx.coordinator.sendMessage({ ...message, swarm_id: sw.swarm_id, from: agent.agent_id }, { validateOnly: true });
-      }
-      if (seen.size !== messages.length) {
-        throw new InvalidDecision("Duplicate message in decision.", "batch");
-      }
       validate(decision);
       delete attempts[key];
       return decision;
     } catch (error) {
       if (error instanceof AutonomyLimitError || error instanceof SwarmAdapterError || error instanceof AdmissionCancelled) {
-        error.message = `After ${pending.count} decision attempts: ${error.message}`;
+        if (pending.count > 1) error.message = `After ${pending.count} decision attempts: ${error.message}`;
         throw error;
       }
       if (!(error instanceof InvalidDecision) || pending.count >= MAX_DECISION_ATTEMPTS) {
@@ -587,7 +573,8 @@ async function reasoningCall<T>(
 }
 
 async function oneDecision<T>(
-  ctx: RunContext, agent: AgentInstance, userText: string, schema: JSONSchema, inspectDecision: (candidate: unknown) => void
+  ctx: RunContext, agent: AgentInstance, userText: string, schema: JSONSchema, inspectDecision: (candidate: unknown) => void,
+  fallbackOnInvalid: boolean
 ): Promise<T> {
   const { sw, internals, coordinator } = ctx;
   const budget = internals.budgets.get(sw.swarm_id);
@@ -606,6 +593,7 @@ async function oneDecision<T>(
     requirements: { needs_structured_output: true },
     callbacks: {
       inspectDecision,
+      fallbackOnInvalid,
       onEvent: (type, payload) => internals.emit(sw, type, payload),
       onLog: (entry) => sw.call_logs.push(entry),
       onFallback: (info) =>
@@ -1448,7 +1436,7 @@ function evaluateGates(
         continue;
       }
       results.push({ gate_id: gate.gate_id, passed: human.passed, notes: human.notes ?? "Human decision recorded.",
-        trust: evidence ? "executable" : "human_asserted", ...(evidence ? { evidence } : {}) });
+        trust: "human_asserted", ...(evidence ? { evidence } : {}) });
       if (!human.passed) allPassed = false;
       continue;
     }
@@ -1518,9 +1506,9 @@ async function integrationLoop(ctx: RunContext): Promise<void> {
       decisionUserText(
         "INTEGRATE",
         [
-          "All team lead loops have settled. Decide: deliver (with gate_results evidence for every gate), rework (targeted team instructions), escalate_human, or terminate.",
+          "All team lead loops have settled. Decide: deliver (with gate_results evidence for every entry in gates), rework (targeted team instructions), escalate_human, or terminate.",
           "The runtime runs every gate that has a check when you choose deliver. Its result decides that gate, so use rework to fix a failed check.",
-          "Never submit results for human_gates or override failed checks; the runtime refuses delivery while they are pending or any gate fails.",
+          "Omit human_gates from gate_results. Only recorded human decisions can pass them, and the runtime refuses delivery while they are pending or any gate fails.",
         ],
         integrationContext(ctx, mail)
       ),

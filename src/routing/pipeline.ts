@@ -769,6 +769,8 @@ export type ToolExecutor = (call: ToolCall) => Promise<unknown>;
 export interface PipelineCallbacks {
   /** Autonomous decisions own repair so every correction is admitted and checkpointed. */
   inspectDecision?: (candidate: unknown) => void;
+  /** Try the next model instead of returning a malformed decision for repair. */
+  fallbackOnInvalid?: boolean;
   onEvent?: (type: string, payload: Record<string, unknown>) => void;
   onLog?: (entry: CallLogEntry) => void;
   onFallback?: (info: { from: string; to: string; reason: string; agent_id: string; task_id?: string }) => void;
@@ -929,6 +931,7 @@ export class CallPipeline {
         let firstAlias: string | null = null;
         let firstCostTier: number | null = null;
         let lastError: NormalizedError | null = null;
+        let invalidDecision: InvalidDecision | null = null;
 
         while (true) {
           if (abortSignal.aborted) throw abortedError();
@@ -936,6 +939,7 @@ export class CallPipeline {
           try {
             resolution = this.router.resolve(config, agent, opts.task_model_override, reqs, excluded);
           } catch (e) {
+            if (e instanceof NoCapableModelError && invalidDecision) throw invalidDecision;
             if (e instanceof NoCapableModelError && lastError) {
               throw new SwarmAdapterError({
                 code: lastError.code,
@@ -1137,7 +1141,13 @@ export class CallPipeline {
                 timestamp: new Date().toISOString(),
               });
 
+              if (err instanceof InvalidDecision && callbacks?.fallbackOnInvalid) {
+                invalidDecision = err;
+                switchToNext = true;
+                break;
+              }
               if (decisionFailure) throw err;
+              invalidDecision = null;
               if (norm.code === "rate_limit") {
                 callbacks?.onEvent?.("rate_limit_hit", { alias, provider: entry.provider, attempt });
               }
@@ -1374,7 +1384,8 @@ export class CallPipeline {
     const extractAndCheck = (resp: NormalizedResponse): { ok: true; data: unknown } | { ok: false; err: string } => {
       let candidate: unknown = undefined;
       if (callbacks?.inspectDecision && resp.tool_calls.some(tc => tc.name !== SUBMIT_TOOL)) {
-        throw new ForbiddenDecision("Reasoning agents cannot invoke tools.");
+        // None were offered, so nothing ran.
+        throw new InvalidDecision("No tools are available. Return the decision only.", "schema");
       }
       if (callbacks?.inspectDecision && resp.tool_calls.length > 1) {
         for (const call of resp.tool_calls) callbacks.inspectDecision(call.input);
