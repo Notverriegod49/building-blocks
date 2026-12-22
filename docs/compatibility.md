@@ -19,6 +19,8 @@ Clients should ignore result fields they don't recognize. Error text and the wor
 
 **Provider destinations.** Registration, initialization and checkpoint recovery enforce the running server's credential approvals, even when validation pings are disabled. Before resuming an older run with a custom provider, [approve its origin and key name](../README.md#approve-a-custom-provider). The checkpoint format is unchanged.
 
+**Limits and schema patterns.** Recovery applies the [current ceilings and RE2 syntax](../README.md#limits-and-retention) to older checkpoints too. Back up a rejected checkpoint before adjusting incompatible settings. Use a custom profile ID for tool registration. Save a checkpoint for access beyond the 128 finished swarms retained in memory.
+
 **Library imports.** Files under `dist/` other than the CLI are internal and can change in any release.
 
 ## Release steps

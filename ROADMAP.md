@@ -18,7 +18,7 @@ The goal is a swarm engine whose agents can do real work, prove that it works, a
 | [0. Hygiene](#phase-0-hygiene) | Runs explain their failures and save their progress | ✅ Built, not yet tested on real providers |
 | [1. Execution](#phase-1-execution) | Specialists can read, write, build and test | 🔨 Core done, isolation and merging later |
 | [2. Verification and trust](#phase-2-verification-and-trust) | Gates rest on evidence, not a model's claim | 🔨 Current phase |
-| [Security hardening](#security-hardening) | Safe defaults when content is untrusted | 🔨 Current, ahead of new features |
+| [Security hardening](#security-hardening) | Safe defaults when content is untrusted | ✅ First round done, threat model later |
 | [Efficiency](#efficiency) | Less context, fewer tokens, fewer disk writes | ⏭️ Current phase |
 | [3. Adaptive orchestration](#phase-3-adaptive-orchestration) | Swarms replan and recover | 🗓️ Later |
 | [4. Durable, remote platform](#phase-4-durable-remote-platform) | A team can run it as a service | 🗓️ Later |
@@ -99,11 +99,11 @@ Findings from a review in December 2026, which used mock models and local endpoi
 | Item | Status |
 |---|---|
 | API keys go only to provider endpoints the operator approved | ✅ [How to approve one](README.md#approve-a-custom-provider) |
-| Recognise more secret formats before text reaches a provider or a checkpoint | 🔨 |
-| Redaction can't corrupt a saved checkpoint | 🔨 |
-| Limits on schema patterns, response bodies, numeric settings and swarms kept in memory | 🔨 |
-| Tools can't replace built-in profiles | 🔨 |
-| Deliverables are marked as untrusted data in prompts | 🔨 |
+| Recognise more secret formats before text reaches a provider or a checkpoint | ✅ |
+| Redaction can't corrupt a saved checkpoint | ✅ |
+| Limits on schema patterns, response bodies, numeric settings and swarms kept in memory | ✅ |
+| Tools can't replace built-in profiles | ✅ |
+| Deliverables are marked as untrusted data in prompts | ✅ |
 | Authenticated approvals | ⏭️ Phase 2.3 |
 | Threat model document | 🗓️ Phase 4.4, required before remote deployment |
 

@@ -180,10 +180,10 @@ export class Workspace {
       try { data = this.readRegular(file, this.display(file)); }
       catch { continue; }
       if (data.includes(0)) continue;
-      for (const [i, line] of data.toString("utf8").split("\n").entries()) {
+      for (const [i, line] of redactSecrets(data.toString("utf8")).split("\n").entries()) {
         if (!line.includes(query)) continue;
         if (matches.length >= MAX_MATCHES) { truncated = true; break scan; }
-        matches.push({ path: this.display(file), line: i + 1, text: redactSecrets(line.trim()).slice(0, 240) });
+        matches.push({ path: this.display(file), line: i + 1, text: line.trim().slice(0, 240) });
       }
     }
     return { matches, truncated };

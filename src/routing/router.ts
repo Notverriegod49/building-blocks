@@ -57,6 +57,30 @@ export class NoCapableModelError extends Error {
   }
 }
 
+export const SWARM_CEILINGS = {
+  max_teams: 128, max_specialists_per_team: 128, max_concurrent_specialists: 256,
+  max_review_rounds: 100, token_budget_total: 100_000_000,
+  timeout_seconds_per_task: 86_400, max_tool_iterations: 256,
+};
+
+export const MODEL_CEILINGS = {
+  max_concurrent: 1024, requests_per_minute: 1_000_000, tokens_per_minute: 500_000_000,
+};
+
+export function limitErrors(limits: unknown, ceilings: Record<string, number> = SWARM_CEILINGS): string[] {
+  if (limits === undefined) return [];
+  if (!limits || typeof limits !== "object" || Array.isArray(limits)) return ["limits must be an object."];
+  const errors: string[] = [];
+  for (const [key, cap] of Object.entries(ceilings)) {
+    if (!Object.hasOwn(limits, key)) continue;
+    const value = (limits as Record<string, number>)[key];
+    if (!Number.isSafeInteger(value) || value < 1 || value > cap) {
+      errors.push("limits." + key + " must be an integer from 1 to " + cap + ".");
+    }
+  }
+  return errors;
+}
+
 export const DEFAULT_LIMITS: SwarmLimits = {
   max_teams: 12,
   max_specialists_per_team: 8,
@@ -165,8 +189,10 @@ export class ModelRouter {
     const warnings: string[] = [];
     const limits: SwarmLimits = { ...DEFAULT_LIMITS, ...(config.limits ?? {}) };
 
+    errors.push(...limitErrors(limits));
     // Validate model entry api_key_env hygiene, safe alias, base_url, & adapter existence
     for (const [alias, entry] of Object.entries(config.models)) {
+      errors.push(...limitErrors(entry.limits, MODEL_CEILINGS).map(message => alias + ": " + message));
       const idErr = validateSafeIdentifier(alias, "Model alias");
       if (idErr) errors.push(idErr);
       const envErr = validateApiKeyEnvName(entry.api_key_env);

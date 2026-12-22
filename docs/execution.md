@@ -102,3 +102,7 @@ Pass the same `execution` settings to `swarm_resume` again. The server doesn't t
 - A command that leaves a process running fails, and its workspace stays locked until you stop that process and restart the server. On Windows, the server can't detect a leftover process that has also closed its output.
 - A task retried after a provider error starts again with the files its earlier attempt changed.
 - Tool use is tested with mock models and stubbed provider responses, not live providers.
+
+### Output limits
+
+Command results include the last 32 KiB after redaction. The server keeps about the last 1 MiB in memory while a command runs, and `output_bytes` reports the full size. File search redacts before splitting lines, and artifact reads paginate the redacted JSON.

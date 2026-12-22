@@ -21,6 +21,8 @@ interface Job {
   swarmId?: string;
   eventStart: number;
   eventEnd?: number;
+  savedEvents?: { event_id: string; type: string; timestamp: string }[];
+  checkpoint?: string;
   finishedPhase?: AutonomyResult["phase"];
   options?: AutonomyOptions;
   result?: Pick<AutonomyResult, "status" | "phase" | "total_model_calls" | "calls_by_tier" | "tasks" | "topology">;
@@ -163,6 +165,8 @@ export class AutonomousJobs {
     if (job.swarmId) {
       const sw = this.coordinator.getSwarm(job.swarmId);
       job.eventEnd = sw.events.length;
+      job.savedEvents = sw.events.slice(job.eventStart).map(({ event_id, type, timestamp }) => ({ event_id, type, timestamp }));
+      if (sw.checkpoint_path) job.checkpoint = checkpointName(sw.checkpoint_path);
       job.finishedPhase = sw.phase;
       this.owners.delete(job.swarmId);
     }
@@ -181,20 +185,20 @@ export class AutonomousJobs {
 
   status(id: string, cursor = 0, limit = 50) {
     const job = this.get(id);
-    const sw = job.swarmId ? this.coordinator.getSwarm(job.swarmId) : undefined;
-    const events = sw?.events ?? [];
+    const sw = !job.finished && job.swarmId ? this.coordinator.getSwarm(job.swarmId) : undefined;
+    const events = job.savedEvents ?? sw?.events ?? [];
     const available = Math.max(0, (job.eventEnd ?? events.length) - job.eventStart);
     if (!Number.isSafeInteger(cursor) || cursor < 0 || cursor > available || !Number.isInteger(limit) || limit < 1 || limit > 100) {
       throw new Error("Invalid background event cursor or page size");
     }
-    const start = job.eventStart + cursor;
-    const page = events.slice(start, Math.min(start + limit, job.eventStart + available)).map(({ type, timestamp, event_id }) => ({ event_id, type, timestamp }));
+    const start = (job.savedEvents ? 0 : job.eventStart) + cursor;
+    const page = events.slice(start, start + Math.min(limit, available - cursor)).map(({ type, timestamp, event_id }) => ({ event_id, type, timestamp }));
     return {
       job_id: job.id, swarm_id: job.swarmId, status: job.status,
       created_at: job.created, finished_at: job.finished, phase: job.result?.phase ?? job.finishedPhase ?? sw?.phase,
       events: page, next_cursor: cursor + page.length, has_more: cursor + page.length < available,
       failure_reason: job.failureReason ?? null,
-      checkpoint_path: sw?.checkpoint_path ? checkpointName(sw.checkpoint_path) : null,
+      checkpoint_path: sw?.checkpoint_path ? checkpointName(sw.checkpoint_path) : job.checkpoint ?? null,
       result: job.result,
     };
   }

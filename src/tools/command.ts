@@ -61,7 +61,11 @@ export function runCommand(spec: CommandSpec, cwd: string, signal?: AbortSignal)
   const started = Date.now();
   const timeout = spec.timeout_ms ?? DEFAULT_COMMAND_TIMEOUT_MS;
   return new Promise((resolve) => {
-    let tail = Buffer.alloc(0);
+    const chunks: Buffer[] = [];
+    // Keep far more than is returned, so a secret cut at the start of the
+    // capture window falls outside the redacted tail.
+    const captureLimit = 1024 * 1024;
+    let kept = 0;
     let bytes = 0;
     let stopped: string | undefined;
     let settled = false;
@@ -80,7 +84,7 @@ export function runCommand(spec: CommandSpec, cwd: string, signal?: AbortSignal)
       resolve({
         ok: exit_code === 0 && !reason,
         exit_code, duration_ms: Date.now() - started, output_bytes: bytes,
-        output: redactSecrets(tail.toString("utf8")),
+        output: Buffer.from(redactSecrets(Buffer.concat(chunks).toString("utf8"))).subarray(-MAX_OUTPUT).toString("utf8"),
         ...(reason ? { error: reason } : {}),
         ...(opts.still_running ? { still_running: true } : {}),
       });
@@ -110,7 +114,9 @@ export function runCommand(spec: CommandSpec, cwd: string, signal?: AbortSignal)
     signal?.addEventListener("abort", onAbort, { once: true });
     const collect = (chunk: Buffer) => {
       bytes += chunk.length;
-      tail = Buffer.concat([tail, chunk]).subarray(-MAX_OUTPUT);
+      kept += chunk.length;
+      chunks.push(chunk);
+      while (kept - chunks[0].length >= captureLimit) kept -= chunks.shift()!.length;
     };
     child.stdout!.on("data", collect);
     child.stderr!.on("data", collect);

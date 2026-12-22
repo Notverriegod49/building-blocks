@@ -1,3 +1,4 @@
+import { redactData, redactSecrets } from "../security.js";
 import type { JSONSchema, SwarmRecord, TaskRecord, ToolDef } from "../types.js";
 import { page, sha256, type ExecutionRuntime, type Workspace } from "./workspace.js";
 
@@ -111,7 +112,7 @@ export async function callTool(
     const ref = str(input.artifact_ref, "artifact_ref");
     const artifact = tools.refs.has(ref) ? findArtifact(sw, ref) : undefined;
     if (!artifact) throw new Error("That artifact_ref is not part of this task's inputs.");
-    const result = page(JSON.stringify(artifact.deliverable ?? null), optional(input.offset, "number", "offset"), optional(input.limit, "number", "limit"));
+    const result = page(JSON.stringify(redactData(artifact.deliverable ?? null)), optional(input.offset, "number", "offset"), optional(input.limit, "number", "limit"));
     return { result: { artifact_ref: ref, ...result }, summary: { artifact_ref: ref, offset: result.offset }, mutated: false };
   }
   if (!tools.granted.has(name) || !workspace) throw new Error(`Tool "${name}" is not allowed for this specialist.`);
@@ -131,7 +132,7 @@ export async function callTool(
     case "fs_search": {
       const query = str(input.query, "query");
       const result = await ws.exclusive(() => ws.search(query, at));
-      return { result, summary: { query: String(input.query).slice(0, 200), matches: result.matches.length }, mutated: false };
+      return { result, summary: { query: redactSecrets(String(input.query)).slice(0, 200), matches: result.matches.length }, mutated: false };
     }
     case "fs_write": {
       const file = str(at, "path");
