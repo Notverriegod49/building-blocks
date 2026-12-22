@@ -7,6 +7,8 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 ### Added
 
 - `params.thinking_level` for Google models.
+- `scripts/live-swarm.ts`, an opt-in [live coding swarm](docs/communication.md#live-runs) with a dollar cap.
+- A lead that asks for input waits for upstream teams that are still working, then plans with their accepted results.
 - Optional [combined review](docs/execution.md#combined-code-review) for autonomous runs, with quote checks, a second opinion on blocking findings, bounded owner corrections and coverage in the result. Added a scripted cross-team benchmark and a separately enabled live comparison.
 
 - [Specialist communication](docs/communication.md) with runtime intents, bounded peer digests, mid-task updates, direct questions, guarded answers and viewer counts. Host sender restrictions and the 22 MCP tools are unchanged.
@@ -68,6 +70,8 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ### Fixed
 
+- Autonomous runs led by Gemini. It rejected the plan schema, returned open objects such as deliverables empty, and left out fields that only one action needs.
+- A submitted plan that leaves out or weakens a required gate gets the original back instead of failing the run. Explicitly refusing required human approval still ends it.
 - Tool use with Gemini 3 and later. The adapter now returns thought signatures, without which Google refused the second turn.
 - Combined review keeps different findings on the same line.
 - Models can now call a task's own tools when the task also needs structured output. The submit tool used to be forced, so other tools were never reachable.

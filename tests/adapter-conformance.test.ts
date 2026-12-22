@@ -19,6 +19,7 @@ import type { AddressInfo } from "node:net";
 import {
   AnthropicAdapter,
   GoogleAdapter,
+  geminiSchema,
   InheritAdapter,
   MockAdapter,
   OpenAiAdapter,
@@ -389,7 +390,7 @@ describe("Adapter conformance: forced tool_choice and tool wire formats", () => 
     assert.deepEqual(captured[2].body.tool_choice, { type: "none" });
   });
 
-  it("google forces ANY mode with allowedFunctionNames and sanitizes declaration schemas", async () => {
+  it("google forces ANY mode with allowedFunctionNames and converts declaration schemas", async () => {
     process.env.AC_GOOGLE_KEY = TEST_KEY;
     const captured = stubFetch(() => jsonResponse(GOOGLE_OK));
     const adapter = new GoogleAdapter(fakePolicy());
@@ -400,7 +401,7 @@ describe("Adapter conformance: forced tool_choice and tool wire formats", () => 
     });
     const tools = captured[0].body.tools as Array<Record<string, unknown>>;
     const decls = tools[0].functionDeclarations as Array<Record<string, unknown>>;
-    assert.deepEqual(decls[0].parameters, { type: "object", properties: { q: { type: "string" } } });
+    assert.deepEqual(decls[0].parametersJsonSchema, { type: "object", properties: { q: { type: "string" } }, additionalProperties: false });
 
     await adapter.complete({ ...forcedReq, tool_choice: "none" }, googleEntry(), makeCtx());
     assert.deepEqual(captured[1].body.toolConfig, { functionCallingConfig: { mode: "NONE" } });
@@ -444,7 +445,7 @@ describe("Adapter conformance: JSON mode and native schema wire formats", () => 
     assert.deepEqual(captured[1].body.response_format, { type: "json_object" });
   });
 
-  it("google native_schema sends responseMimeType plus a sanitized responseSchema; json_mode sends mime type only", async () => {
+  it("google native_schema sends responseMimeType plus responseJsonSchema; json_mode sends mime type only", async () => {
     process.env.AC_GOOGLE_KEY = TEST_KEY;
     const captured = stubFetch(() => jsonResponse(GOOGLE_OK));
     const adapter = new GoogleAdapter(fakePolicy());
@@ -452,7 +453,7 @@ describe("Adapter conformance: JSON mode and native schema wire formats", () => 
     await adapter.complete({ ...textRequest("hi"), response_format: { type: "json", schema: SCHEMA } }, googleEntry(), makeCtx());
     const gen0 = captured[0].body.generationConfig as Record<string, unknown>;
     assert.equal(gen0.responseMimeType, "application/json");
-    assert.deepEqual(gen0.responseSchema, { type: "object", properties: { answer: { type: "number" } }, required: ["answer"] });
+    assert.deepEqual(gen0.responseJsonSchema, { type: "object", properties: { answer: { type: "number" } }, required: ["answer"], additionalProperties: false });
 
     await adapter.complete(
       { ...textRequest("hi"), response_format: { type: "json", schema: SCHEMA } },
@@ -461,7 +462,60 @@ describe("Adapter conformance: JSON mode and native schema wire formats", () => 
     );
     const gen1 = captured[1].body.generationConfig as Record<string, unknown>;
     assert.equal(gen1.responseMimeType, "application/json");
-    assert.equal(gen1.responseSchema, undefined);
+    assert.equal(gen1.responseJsonSchema, undefined);
+  });
+
+  it("google schemas keep open objects open, move limits to the description, and keep property names that look like keywords", () => {
+    const S = { type: "string" };
+    const tasks = { type: "array" };
+    const conditional = { type: "object", properties: { action: { type: "string", enum: ["go", "stop"] }, s: { $ref: "#/definitions/S" } },
+      if: { properties: { action: { const: "go" } } }, then: { required: ["s"] }, definitions: { S } };
+    const converted = geminiSchema(conditional) as { $defs: unknown; anyOf: { properties: Record<string, unknown> }[] };
+    assert.deepEqual(converted.$defs, { S });
+    assert.deepEqual(converted.anyOf.map((b) => b.properties.s), [{ $ref: "#/$defs/S" }, { $ref: "#/$defs/S" }]);
+    // Conditions it can't express exactly are left out, not guessed.
+    for (const change of [{ if: { properties: { action: { const: "go" }, s: { const: "x" } } } }, { if: { not: {}, properties: { action: { const: "go" } } } },
+      { else: { required: ["s"] } }, { if: { properties: { action: { const: "go" } }, required: ["s"] } },
+      { required: ["s"], else: { properties: { s: { maxItems: 0 } } } }]) {
+      assert.equal(geminiSchema({ ...conditional, ...change }).anyOf, undefined);
+    }
+    // References into parts that move are replaced by what they point at, once.
+    const chain = Object.fromEntries(Array.from({ length: 40 }, (_, i) => ["p" + i, i === 0 ? S
+      : { type: "object", properties: { l: { $ref: `#/properties/p${i - 1}` }, r: { $ref: `#/properties/p${i - 1}` } } }]));
+    assert.ok(JSON.stringify(geminiSchema({ type: "object", properties: chain })).length < 200_000);
+    const tree = { type: "object", properties: { next: { $ref: "#/properties/next" }, a: S, b: { $ref: "#/properties/a" }, c: { $ref: "#/allOf/0/properties/x~1y" } },
+      allOf: [{ properties: { "x/y": { type: "number" } } }] };
+    assert.deepEqual(geminiSchema(tree), { type: "object", properties: { next: {}, a: S, b: S, c: { type: "number" }, "x/y": { type: "number" } } });
+    assert.deepEqual(geminiSchema({ allOf: [{ type: "object", properties: { a: S }, required: ["a"] }, { properties: { b: S } }] }),
+      { type: "object", properties: { a: S, b: S }, required: ["a"] });
+    assert.deepEqual(geminiSchema({ type: "object", required: ["action"], properties: { action: { type: "string", enum: ["go", "stop"] }, tasks },
+      if: { properties: { action: { const: "go" } } }, then: { required: ["tasks"] }, else: { properties: { tasks: { maxItems: 0 } } } }), { anyOf: [
+      { type: "object", required: ["action", "tasks"], properties: { action: { type: "string", enum: ["go"] }, tasks } },
+      { type: "object", required: ["action"], properties: { action: { type: "string", enum: ["stop"] } } },
+    ] });
+    assert.deepEqual(geminiSchema({
+      $schema: "x", type: "object", propertyNames: { pattern: "^a" }, required: ["default"],
+      properties: {
+        default: { type: "string", minLength: 1, maxLength: 9, description: "Name" },
+        minimum: { type: "integer", exclusiveMinimum: 0, maximum: Number.MAX_SAFE_INTEGER, default: 3 },
+        deliverable: { type: "object" },
+        map: { type: "object", additionalProperties: { type: "string", minLength: 2 } },
+        closed: { type: "object", additionalProperties: false },
+        kind: { const: "a" },
+        list: { type: "array", maxItems: 2, items: { type: "object", additionalProperties: {} } },
+      },
+    }), {
+      type: "object", required: ["default"],
+      properties: {
+        default: { type: "string", description: "Name (minLength 1, maxLength 9)" },
+        minimum: { type: "integer", description: "(exclusiveMinimum 0)" },
+        deliverable: { type: "object", additionalProperties: true },
+        map: { type: "object", additionalProperties: { type: "string", description: "(minLength 2)" } },
+        closed: { type: "object", additionalProperties: false },
+        kind: { enum: ["a"] },
+        list: { type: "array", items: { type: "object", additionalProperties: true }, description: "(maxItems 2)" },
+      },
+    });
   });
 
   it("anthropic has no native JSON wire field; structured output is the pipeline's forced-tool strategy", async () => {

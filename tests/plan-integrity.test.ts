@@ -63,10 +63,8 @@ function setup(change: (plan: SwarmPlan) => void = () => {}, mutate?: (text: str
 }
 
 const changes: Record<string, (plan: SwarmPlan) => void> = {
-  "removed gates": p => { p.gates = []; },
-  "changed criteria": p => { p.gates[0].criteria = []; },
   "removed human approval": p => { p.gates[1].requires_human = false; },
-  "changed owner": p => { p.gates[1].owner = "team_lead"; },
+  "a duplicate gate without human approval": p => { p.gates.push({ ...p.gates[1], requires_human: false }); },
   "wrong profile": p => { p.profile_id = "missing"; },
   "changed complexity": p => { p.complexity = "S"; },
   "invalid complexity": p => { Object.assign(p, { complexity: "FAKE" }); },
@@ -88,6 +86,26 @@ for (const [name, change] of Object.entries(changes)) {
     assert.equal(Object.keys(sw.tasks).length, 0);
   });
 }
+
+it("puts back whatever a submitted plan leaves out of a required gate", async () => {
+  for (const change of [
+    (p: SwarmPlan) => { p.gates = []; },
+    (p: SwarmPlan) => { p.gates[0].criteria = ["Extra"]; p.gates[0].teams = ["copy"]; p.gates[0].phase = "REVIEW"; },
+    (p: SwarmPlan) => { p.gates[1].owner = "team_lead"; delete p.gates[1].requires_human; },
+  ]) {
+    const c = setup(change);
+    const r = await runAutonomousSwarm(c, { ...options, init });
+    assert.equal(r.status, "awaiting_human", r.failure_reason ?? "");
+    assert.equal(r.decision_retries, 0);
+    const [quality, approval] = c.getSwarm(r.swarm_id).blackboard.plan!.gates;
+    assert.equal(quality.owner, "orchestrator");
+    assert.ok(quality.criteria.includes("Reviewed"));
+    assert.equal(quality.teams, undefined);
+    assert.equal(quality.phase, undefined);
+    assert.equal(approval.owner, "orchestrator");
+    assert.equal(approval.requires_human, true);
+  }
+});
 
 it("preserves a valid model plan and pending approval across rejected replanning", async () => {
   const c = setup();

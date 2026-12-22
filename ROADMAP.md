@@ -65,7 +65,7 @@ Done: security hardening, the first efficiency changes, safer failure handling, 
 | 0.3 README corrections | ✅ |
 | 0.4 `swarm_validate_plan` reports every problem at once | ✅ |
 | 0.5 Checkpoints on by default for autonomous runs | ✅ |
-| 0.6 Opt-in smoke test for real providers | ✅ Built. It hasn't been run against a live provider yet |
+| 0.6 Opt-in smoke test for real providers | ✅ Built. Google has been tried live through the review and swarm scripts |
 | 0.7 Changelog and [compatibility policy](docs/compatibility.md) | ✅ No release tagged yet |
 
 **Done when** an autonomous run completes on a real provider, and any failure explains itself in one field. The first half is still open.
@@ -115,12 +115,12 @@ Baseline from the mock benchmark with 8 teams, one task per specialist and singl
 | 200 | 649,534 | 3,248 | 8.0 s | 8 |
 | 400 | 1,628,584 | 4,071 | 23.4 s | 8 |
 
-[Mock results and limits](docs/communication.md) for C1–C5. With single reviews, input per task fell to 2,842 at 46 and 2,447 at 400. In a separate scripted interface-change run, enabling updates reduced stale imports from 38 to zero and 392 to zero. This verifies delivery to later tasks. Real-model behavior and latency remain unmeasured. A running specialist can receive updates only between tool turns. Checkpoint overhead remains open.
+[Mock results and limits](docs/communication.md) for C1–C5. With single reviews, input per task fell to 2,842 at 46 and 2,447 at 400. In a separate scripted interface-change run, enabling updates reduced stale imports from 38 to zero and 392 to zero. This verifies delivery to later tasks. In [three small live runs](docs/communication.md#live-runs), a real model announced an interface change unprompted and the affected agents received it. Larger live swarms remain unmeasured. A running specialist can receive updates only between tool turns. Checkpoint overhead remains open.
 
 | Item | Status |
 |---|---|
 | C1 Send each role only the context its current decision needs | Mock tested |
-| C2 Agents announce what they are working on, and share decisions, interface changes and warnings as they happen | Mock tested |
+| C2 Agents announce what they are working on, and share decisions, interface changes and warnings as they happen | Mock tested. Interface changes seen in three small live runs. |
 | C3 The server delivers each update to the agents it affects, including agents in the middle of a task | Mock tested |
 | C4 Specialists ask each other questions directly, across teams that share a contract | Mock tested |
 | C5 Send one short digest with references instead of many full messages, and let agents read more when they need it | Mock tested |
@@ -148,7 +148,7 @@ Autonomous runs can [review accepted work together](docs/execution.md#combined-c
 | R3 Review the whole change with separate passes for correctness, security, tests and consistency | Mock tested |
 | R4 Record each finding with its file, line, severity and evidence, confirm it, send it to the author and check the fix | Mock tested |
 | R5 Produce a branch with clean commits, a PR description and the evidence behind it | ⏭️ Needs Git tools (1.1) and merging (1.4) |
-| R6 A benchmark of planted defects, including ones that only show up across teams | Cross-team harness mock tested. One small live run, larger changes unmeasured. |
+| R6 A benchmark of planted defects, including ones that only show up across teams | Cross-team harness mock tested. Two small live runs, larger changes unmeasured. |
 
 Reviewers get the repository's own conventions and the relevant contracts. A clean review never replaces a passing build and test run.
 

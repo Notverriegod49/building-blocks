@@ -102,7 +102,7 @@ export class GoogleAdapter implements ProviderAdapter {
     if (req.response_format?.type === "json" && caps.structured_output !== "none") {
       generationConfig.responseMimeType = "application/json";
       if (caps.structured_output === "native_schema" && req.response_format.schema) {
-        generationConfig.responseSchema = sanitizeGeminiSchema(req.response_format.schema);
+        generationConfig.responseJsonSchema = geminiSchema(req.response_format.schema);
       }
     }
 
@@ -116,7 +116,7 @@ export class GoogleAdapter implements ProviderAdapter {
           functionDeclarations: req.tools.map((t) => ({
             name: t.name,
             description: t.description,
-            parameters: sanitizeGeminiSchema(t.input_schema),
+            parametersJsonSchema: geminiSchema(t.input_schema),
           })),
         },
       ];
@@ -206,23 +206,97 @@ export class GoogleAdapter implements ProviderAdapter {
   }
 }
 
+const LIMITS = ["minLength", "maxLength", "minItems", "maxItems", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "pattern"];
+/** Copied references can multiply. Past this total they become open values. */
+const MAX_INLINED_CHARS = 50_000;
+const KEPT = new Set(["type", "format", "title", "description", "enum", "items", "prefixItems", "anyOf", "oneOf", "properties", "required", "additionalProperties", "$ref", "$defs"]);
+
 /**
- * Strips JSON Schema keywords not accepted by Gemini's schema subset.
+ * Reduce a JSON Schema to what Gemini accepts. The pipeline still checks every
+ * answer against the full schema, so this only guides the model.
+ * - Gemini refuses a large schema that has numeric, length or pattern limits.
+ *   Those move to the description.
+ * - It fills an object without declared properties with {}, silently losing the
+ *   content, unless additional properties are explicitly allowed.
  */
-function sanitizeGeminiSchema(schema: Record<string, unknown>): Record<string, unknown> {
-  const disallowed = new Set(["$schema", "additionalProperties", "$id", "default", "examples"]);
+export function geminiSchema(schema: Record<string, unknown>): Record<string, unknown> {
+  return convertSchema(schema, schema, [], { chars: MAX_INLINED_CHARS });
+}
+
+/** The schema that a local reference such as "#/properties/name" points at. */
+function resolvePointer(root: unknown, ref: string): unknown {
+  return ref.split("/").slice(1).reduce<unknown>((at, part) => {
+    const key = part.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16))).replace(/~1/g, "/").replace(/~0/g, "~");
+    return at && typeof at === "object" && Object.hasOwn(at, key) ? (at as Record<string, unknown>)[key] : undefined;
+  }, root);
+}
+
+function convertSchema(schema: Record<string, unknown>, root: Record<string, unknown>, inlined: string[], budget: { chars: number }): Record<string, unknown> {
+  const ref = schema.$ref;
+  if (typeof ref === "string" && ref.startsWith("#/") && !/^#\/(\$defs|definitions)\/[^/]+$/.test(ref)) {
+    // The conversion moves properties, so a reference into them is replaced by its target.
+    const { $ref: _, ...siblings } = schema;
+    let target = inlined.includes(ref) || budget.chars <= 0 ? undefined : resolvePointer(root, ref);
+    budget.chars -= JSON.stringify(target ?? {}).length;
+    if (budget.chars < 0) target = undefined;
+    return convertSchema({ ...(target && typeof target === "object" ? target : {}), ...siblings }, root, [...inlined, ref], budget);
+  }
+  const convert = (v: unknown): unknown => Array.isArray(v) ? v.map(convert)
+    : v && typeof v === "object" ? convertSchema(v as Record<string, unknown>, root, inlined, budget) : v;
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(schema)) {
-    if (disallowed.has(k)) continue;
-    if (Array.isArray(v)) {
-      out[k] = v.map((item) =>
-        item && typeof item === "object" ? sanitizeGeminiSchema(item as Record<string, unknown>) : item
-      );
-    } else if (v && typeof v === "object") {
-      out[k] = sanitizeGeminiSchema(v as Record<string, unknown>);
-    } else {
-      out[k] = v;
-    }
+    if (k === "const") { if (typeof v === "string" || typeof v === "number") out.enum = [v]; }
+    else if (k === "enum" || k === "required") out[k] = v;
+    else if (k === "$ref") out[k] = String(v).replace("#/definitions/", "#/$defs/");
+    else if (k === "properties" || k === "$defs" || k === "definitions") {
+      // Keys here are names, which can look like keywords.
+      const named = Object.fromEntries(Object.entries(v as object).map(([name, child]) => [name, convert(child)]));
+      if (k === "properties") out[k] = named;
+      else out.$defs = { ...(out.$defs as object | undefined), ...named };
+    } else if (KEPT.has(k)) out[k] = convert(v);
   }
-  return out;
+  // Gemini has no allOf. Fold in the object shapes, which is what people use it for.
+  for (const part of (Array.isArray(schema.allOf) ? schema.allOf.map(convert) : []) as Record<string, unknown>[]) {
+    if (part?.$ref && !out.anyOf) out.anyOf = [part];
+    if (part?.properties) {
+      out.properties = { ...(part.properties as object), ...(out.properties as object | undefined) };
+      out.type ??= "object";
+    }
+    if (Array.isArray(part?.required)) out.required = [...new Set([...((out.required as string[] | undefined) ?? []), ...part.required])];
+  }
+  const extra = out.additionalProperties;
+  if ([out.type].flat().includes("object") && !out.properties && (extra === undefined || (extra && typeof extra === "object" && !Object.keys(extra).length))) {
+    out.additionalProperties = true;
+  }
+  const limits = LIMITS.filter((k) => schema[k] !== undefined && Math.abs(Number(schema[k])) !== Number.MAX_SAFE_INTEGER)
+    .map((k) => `${k} ${schema[k]}`);
+  if (limits.length) out.description = [out.description, `(${limits.join(", ")})`].filter(Boolean).join(" ");
+  return alternatives(schema, out);
+}
+
+/**
+ * Gemini has no if/then, and it often leaves out a field that only one action
+ * needs. For "if action is X, then require Y", offer two exact shapes instead.
+ * Any other condition is left to the full check after the reply.
+ */
+function alternatives(schema: Record<string, unknown>, out: Record<string, unknown>): Record<string, unknown> {
+  const test = schema.if as { properties?: Record<string, Record<string, unknown>>; required?: string[] } | undefined;
+  const [[name, when] = [], ...others] = Object.entries(test?.properties ?? {});
+  const needs = (schema.then as { required?: string[] } | undefined)?.required;
+  const props = out.properties as Record<string, Record<string, unknown>> | undefined;
+  const choices = name && props?.[name]?.enum;
+  if (!name || !when || !props || !needs || out.anyOf || others.length || Object.keys(when).join() !== "const" ||
+      Object.keys(test!).some((k) => k !== "properties" && k !== "required") || test!.required?.some((k) => k !== name) ||
+      !Array.isArray(choices) || !choices.includes(when.const) || choices.length < 2) return out;
+  // The only supported else is one that keeps lists empty. Those are left out.
+  const required = (out.required as string[] | undefined) ?? [];
+  const { properties: empty = {}, ...unsupported } = (schema.else ?? {}) as { properties?: Record<string, { maxItems?: number }> };
+  if (Object.keys(unsupported).length || Object.values(empty).some((v) => v.maxItems !== 0) ||
+      required.some((k) => Object.hasOwn(empty, k))) return out;
+  const rest = Object.fromEntries(Object.entries(props).filter(([key]) => !Object.hasOwn(empty, key)));
+  const { $defs, ...shape } = out;
+  return { ...($defs ? { $defs } : {}), anyOf: [
+    { ...shape, properties: { ...props, [name]: { ...props[name], enum: [when.const] } }, required: [...new Set([...required, ...needs])] },
+    { ...shape, properties: { ...rest, [name]: { ...props[name], enum: choices.filter((choice) => choice !== when.const) } } },
+  ] };
 }
