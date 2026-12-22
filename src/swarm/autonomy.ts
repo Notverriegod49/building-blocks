@@ -1334,7 +1334,7 @@ async function dispatchWave(
   }
 }
 
-function reviewContext(sw: SwarmRecord, task: TaskRecord, batch = false) {
+function reviewContext(sw: SwarmRecord, task: TaskRecord) {
   return {
     task_id: task.task_id,
     objective: task.spec.objective,
@@ -1348,7 +1348,7 @@ function reviewContext(sw: SwarmRecord, task: TaskRecord, batch = false) {
     // Recorded by the runtime, so the lead can compare claims with actions.
     ...(sw.execution ? { tool_activity: (sw.tool_log ?? [])
       .filter((t) => t.task_id === task.task_id && t.attempt === task.execution_attempts)
-      .slice(batch ? 0 : -30)
+      .slice(-30)
       .map(({ tool, ok, detail }) => ({ tool, ok, ...detail })) } : {}),
   };
 }
@@ -1399,7 +1399,7 @@ async function reviewBatches(ctx: RunContext, lead: AgentInstance, awaiting: Tas
       for (const task of batch) checkReviewer(task, lead.agent_id);
       const aliases = strict ? batch.map(t => reviewAliases(sw.config, coordinator.router, t))
         .reduce((common, next) => common.filter(alias => next.includes(alias))) : undefined;
-      const tasks = batch.map(t => ({ ...reviewContext(sw, t, true), attempt: t.execution_attempts! }));
+      const tasks = batch.map(t => ({ ...reviewContext(sw, t), attempt: t.execution_attempts! }));
       const prompt = decisionUserText("REVIEW_BATCH", [
         "Judge each task independently on its own evidence against every acceptance criterion.",
         "Return one review per task with its task_id and attempt. Accept, revise with concrete feedback, or reject.",
