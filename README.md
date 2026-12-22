@@ -367,6 +367,14 @@ The default session allows 4 concurrent background runs, 32 pending and 128 reta
 
 **When a run stops early.** Read `failure_reason` first. It explains any run that failed, terminated or hit a cap, and is `null` for a delivered or paused run. `top_issues` lists up to five open issues, most severe first. `swarm_status` reports the same reason. `swarm_job_status` gives a short summary without model or provider text.
 
+**Decision retries.** Planning, decomposition, review and integration get at most three attempts each. A correction goes to the same agent with the validation error. Each attempt uses the shared call guard and budget. The server checkpoints the count before the call and records an `autonomy_decision_retry` event with a reason code. See `decision_retries` for the cumulative count. The server refuses permission changes, cross-team assignments, model approvals of human gates and attempts to override failed checks immediately.
+
+**Verified partial delivery.** Set `partial_delivery: true` at initialization or on a new autonomous run. On a pause or early stop, `partial_delivery.teams` contains artifacts only for teams with every task accepted, including optional tasks, and `partial_delivery.missing` explains exclusions. Task dependencies, incoming contracts and artifact references must lead to verified work. Cycles and unknown sources stay out. Gates apply to the entire swarm, so any pending, stale or failed gate withholds all teams. The server cannot track undeclared dependencies such as shared files.
+
+A partial result has `partial: true` and `delivered: false`. Both flags are false when nothing qualifies. Only `delivered: true` means full delivery. With this option, integration round exhaustion pauses the run. Continue with a higher `max_integration_rounds` after addressing missing work. Explicit termination, failures and hard budget stops remain final. Without this option, termination retains the original diagnostic results.
+
+**Minimum gate trust.** Set `minimum_gate_trust` to `executable` or `executable_or_human` at initialization. Every gate must qualify and the plan must have at least one. Repeat the policy on `swarm_resume` and keep the adjacent `.trust` file. See [gate policy and recovery](docs/execution.md#minimum-gate-trust).
+
 **Automatic checkpoints.** New autonomous runs save their state to `auto-<time>-<id>.json` in the checkpoint directory. The result includes the name as `checkpoint_path`. These files contain project data and the server never deletes them, so remove old ones yourself. If the directory isn't writable, the run continues without a checkpoint and says so in `notes`.
 
 **Run statuses.** The result's `status` is one of `delivered`, `awaiting_human`, `terminated`, `failed`, `budget_exhausted`, or `call_cap_reached`. `awaiting_human` covers both pending `requires_human` gates (or an orchestrator `escalate_human`) and the safe pause after a restart when interrupted tasks await your retry decision. The summary includes topology, task counts by status, `calls_by_tier`, `total_model_calls`, `peak_concurrent_calls`, the budget snapshot, gate results, escalations, pending human gates, open issues, and the final deliverable when delivered — never raw prompts or registry secrets. `calls_by_tier` and `total_model_calls` count recorded provider *attempts* (`call_logs` entries), not raw provider round-trips.
@@ -377,7 +385,7 @@ The default session allows 4 concurrent background runs, 32 pending and 128 reta
 { "swarm_id": "sw_...", "human_gate_results": [{ "gate_id": "gate_release", "passed": true, "notes": "Approved by user" }] }
 ```
 
-**Delivery preconditions.** Even when the orchestrator model claims every gate passes, the runtime refuses delivery unless at least one specialist call executed successfully, every required (non-optional) team has *all* of its tasks accepted, and every gate has passing evidence. Refusals are logged and consume an integration round; exhausting rounds terminates the run with partial results.
+**Delivery preconditions.** Even when the orchestrator model claims every gate passes, the runtime refuses delivery unless at least one specialist call executed successfully, every required (non-optional) team has *all* of its tasks accepted, and every gate has passing evidence. Refusals consume an integration round. By default, exhausting rounds terminates the run.
 
 **Queue drain & recovery.**
 

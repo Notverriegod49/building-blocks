@@ -4,6 +4,12 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ## Unreleased
 
+### Added
+
+- Optional `minimum_gate_trust` for planning, delivery and resume. Protected checkpoints require the original policy and adjacent `.trust` file.
+- Optional `partial_delivery` with verified artifacts, per-team exclusions and a resumable pause at the integration round limit.
+- Up to two guarded corrections per autonomous decision, with checkpointed attempts and retry events. Permission violations, model approvals of human gates and overrides of failed checks stop immediately.
+
 ### Changed
 
 - Keep the latest 128 eligible finished swarms per coordinator. Evicted runs without checkpoints lose their detailed history. Save a checkpoint for later access.
