@@ -107,23 +107,50 @@ export function readApiKey(envVar?: string | null): string | undefined {
   return val && val.trim().length > 0 ? val.trim() : undefined;
 }
 
-export function redactSecrets(input: string, extraSecrets: string[] = []): string {
-  let out = input;
-
+/** Current secret values and what replaces them. Reading process.env is slow, so batches read it once. */
+function literalSecrets(): [string, string][] {
+  const found: [string, string][] = [];
   for (const envName of registeredEnvVars) {
     const val = process.env[envName];
-    if (val && val.length >= 6) {
-      out = out.split(val).join(`[REDACTED:${envName}]`);
-    }
+    if (val && val.length >= 6) found.push([val, `[REDACTED:${envName}]`]);
   }
+  return found;
+}
 
+export function redactSecrets(input: string, extraSecrets: string[] = []): string {
+  const literals = literalSecrets();
   for (const secret of extraSecrets) {
-    if (secret && secret.length >= 6) {
-      out = out.split(secret).join("[REDACTED]");
-    }
+    if (secret && secret.length >= 6) literals.push([secret, "[REDACTED]"]);
   }
+  return redactText(input, literals);
+}
 
-  out = redactPem(out)
+// Checkpoints rescan mostly unchanged text. Remember text that no pattern
+// matched, never text that held a secret. Literal values are always checked.
+const MAX_CLEAN_CHARS = 8 * 1024 * 1024;
+const clean = new Set<string>();
+let cleanChars = 0;
+
+function redactText(input: string, literals: [string, string][]): string {
+  let out = input;
+  for (const [value, replacement] of literals) {
+    if (out.includes(value)) out = out.split(value).join(replacement);
+  }
+  if (clean.has(out)) return out;
+  const redacted = redactPatterns(out);
+  if (redacted === out && out.length <= MAX_CLEAN_CHARS / 8) {
+    if (cleanChars + out.length > MAX_CLEAN_CHARS || clean.size >= 50_000) {
+      clean.clear();
+      cleanChars = 0;
+    }
+    clean.add(out);
+    cleanChars += out.length;
+  }
+  return redacted;
+}
+
+function redactPatterns(text: string): string {
+  let out = redactPem(text)
     .replace(/\bBearer\s+[\w.~+/-]+=*/gi, "Bearer [REDACTED]")
     .replace(/(authorization["']?\s*[:=]\s*["']?Basic\s+)[\w+/=-]+/gi, "$1[REDACTED]")
     .replace(/(PASSWORD["']?\s*[:=]\s*["']?)[^\s"',]{4,}/g, "$1[REDACTED]")
@@ -136,9 +163,13 @@ export function redactSecrets(input: string, extraSecrets: string[] = []): strin
 
 /** Redact before encoding or pagination. Keep distinct keys on collisions. */
 export function redactData(value: unknown): unknown {
-  if (typeof value === "string") return redactSecrets(value);
+  return redactValue(value, literalSecrets());
+}
+
+function redactValue(value: unknown, literals: [string, string][]): unknown {
+  if (typeof value === "string") return redactText(value, literals);
   if (Array.isArray(value)) {
-    const safe = value.map(redactData);
+    const safe = value.map(item => redactValue(item, literals));
     return safe.every((item, i) => item === value[i]) ? value : safe;
   }
   if (!value || typeof value !== "object") return value;
@@ -146,7 +177,7 @@ export function redactData(value: unknown): unknown {
   let changed = false;
   const counts = new Map<string, number>();
   for (const [key, item] of Object.entries(value)) {
-    const base = redactSecrets(key);
+    const base = redactText(key, literals);
     let name = base;
     while (Object.hasOwn(result, name)) {
       const n = (counts.get(base) ?? 0) + 1;
@@ -154,7 +185,7 @@ export function redactData(value: unknown): unknown {
       name = base + n;
     }
     result[name] = typeof item === "string" && /^(?:api[_-]?key|authorization|token|secret|(?:\w+_)?secret_access_key)$/i.test(key)
-      ? "[REDACTED]" : redactData(item);
+      ? "[REDACTED]" : redactValue(item, literals);
     if (name !== key || item !== result[name]) changed = true;
   }
   return changed ? result : value;

@@ -32,7 +32,7 @@ Two execution modes share the same routing, budget, and gate machinery:
 - [Usage](#usage)
   - [Workflow Lifecycle](#workflow-lifecycle)
   - [Autonomous Runs](#autonomous-runs)
-  - [Tools (21)](#tools-21)
+  - [Tools (22)](#tools-22)
   - [Resources (13)](#resources-13)
   - [Prompt Primitives (3)](#prompt-primitives-3)
   - [Static vs. Assisted Model Selection](#static-vs-assisted-model-selection)
@@ -170,6 +170,7 @@ Or hand the whole mission to the autonomous runtime in one call (see [Autonomous
 
 ```json
 {
+  "result_mode": "summary",
   "request": "Create an advanced 3D model of a medieval knight, battle-worn, game-ready",
   "specialist_model": {
     "provider": "anthropic",
@@ -340,6 +341,7 @@ Both modes traverse the same phases. In host-driven mode your agent drives each 
 | Option | Default | Meaning |
 |---|---|---|
 | `checkpoint` | `true` | Write an automatic `auto-*.json` checkpoint for a new run when `checkpoint_path` is omitted. |
+| `result_mode` | `"full"` | Use `"summary"` to omit the inline final on foreground runs. |
 | `background` | `false` | Return a job ID immediately and poll for progress. |
 | `job_timeout_ms` | Server deadline | Positive integer for background runs only. Includes queue time and cannot extend the server deadline. |
 | `strict_staffing` | `true` | Reject plans below the minimum staffing for the classified mission. Setting this to `false` makes the staffing floor advisory. |
@@ -355,7 +357,13 @@ Autonomous planning validates the full `submit_plan` response before spawning. T
 
 Each new swarm saves its staffing floor and required gates at initialization. Autonomous continuation rechecks the stored plan before applying approvals or dispatching work. Older checkpoints without this snapshot use the registered profile for the original classification. If that profile is unavailable, register it before continuing.
 
+For a local mock benchmark, run `npm run bench:efficiency` (46 tasks) or append `-- --large` to include 100 and 400 tasks. The benchmark estimates tokens as serialized characters divided by four, measures the default run and requests summary mode on the completed swarm. The large cases write several GB of temporary checkpoint data cumulatively.
+
 #### Tracking a long run
+
+Use `result_mode: "summary"` on foreground `swarm_run_autonomous`, `swarm_merge` or `swarm_terminate` when you only need the outcome. The default `"full"` includes the delivery inline. Summary keeps status, gate results and usage. Read `final_uri` (`swarm://{id}/final`) in the same session when `has_final` is true. A partial delivery can exist after failure. With no final, `has_final` is false and `final_uri` is null. Resume and job status already omit deliveries.
+
+Use `swarm_log { swarm_id, cursor: 0, limit: 50, event_type: "fallback_taken" }` for event payloads. Omit `event_type` for all events. Pass the absolute `next_cursor` with the same filter while `has_more` is true or to poll later. The limit defaults to 50 (1–100). Read `swarm://{id}/log` for the complete log including decisions, call logs and tool logs.
 
 Foreground calls wait for the run to settle. Clients can include an MCP `_meta.progressToken` to receive phase and event-count notifications. For longer runs, add `"background": true` to a normal `swarm_run_autonomous` request, then use the returned `job_id` in the same session.
 
@@ -377,12 +385,12 @@ A partial result has `partial: true` and `delivered: false`. Both flags are fals
 
 **Automatic checkpoints.** New autonomous runs save their state to `auto-<time>-<id>.json` in the checkpoint directory. The result includes the name as `checkpoint_path`. These files contain project data and the server never deletes them, so remove old ones yourself. If the directory isn't writable, the run continues without a checkpoint and says so in `notes`.
 
-**Run statuses.** The result's `status` is one of `delivered`, `awaiting_human`, `terminated`, `failed`, `budget_exhausted`, or `call_cap_reached`. `awaiting_human` covers both pending `requires_human` gates (or an orchestrator `escalate_human`) and the safe pause after a restart when interrupted tasks await your retry decision. The summary includes topology, task counts by status, `calls_by_tier`, `total_model_calls`, `peak_concurrent_calls`, the budget snapshot, gate results, escalations, pending human gates, open issues, and the final deliverable when delivered — never raw prompts or registry secrets. `calls_by_tier` and `total_model_calls` count recorded provider *attempts* (`call_logs` entries), not raw provider round-trips.
+**Run statuses.** The result's `status` is one of `delivered`, `awaiting_human`, `terminated`, `failed`, `budget_exhausted`, or `call_cap_reached`. `awaiting_human` covers both pending `requires_human` gates (or an orchestrator `escalate_human`) and the safe pause after a restart when interrupted tasks await your retry decision. The summary includes topology, task counts by status, `calls_by_tier`, `total_model_calls`, `peak_concurrent_calls`, the budget snapshot, gate results, escalations, pending human gates, open issues, and (in full mode) the final deliverable when delivered — never raw prompts or registry secrets. `calls_by_tier` and `total_model_calls` count recorded provider *attempts* (`call_logs` entries), not raw provider round-trips.
 
 **Human gates.** A gate with `requires_human: true` can only pass via a recorded human decision. While one is pending, the run pauses with `status: "awaiting_human"` and `pending_human_gates`; no delivery happens. Collect the user's decision, then continue:
 
 ```json
-{ "swarm_id": "sw_...", "human_gate_results": [{ "gate_id": "gate_release", "passed": true, "notes": "Approved by user" }] }
+{ "swarm_id": "sw_...", "result_mode": "summary", "human_gate_results": [{ "gate_id": "gate_release", "passed": true, "notes": "Approved by user" }] }
 ```
 
 **Delivery preconditions.** Even when the orchestrator model claims every gate passes, the runtime refuses delivery unless at least one specialist call executed successfully, every required (non-optional) team has *all* of its tasks accepted, and every gate has passing evidence. Refusals consume an integration round. By default, exhausting rounds terminates the run.
@@ -400,7 +408,7 @@ A partial result has `partial: true` and `delivered: false`. Both flags are fals
 
 Consented retries reuse the **same task ID, spec, review history, and artifact lineage** (never a replacement task) and are bounded at **3 provider executions per task** (the interrupted attempt counts). A task at the cap stays `failed` with an error issue and an escalation for manual resolution. Accepted work is never re-executed, with or without consent.
 
-### Tools (21)
+### Tools (22)
 
 | Tool | Primary Caller | Purpose |
 |---|---|---|
@@ -421,6 +429,7 @@ Consented retries reuse the **same task ID, spec, review history, and artifact l
 | `swarm_set_binding` | User / Client | Update a `tier`, `team`, or `role` binding mid-run (applies to tasks not yet dispatched). |
 | `swarm_terminate` | User / Orchestrator | Stop a swarm and return partial integrated results (`status: "partial_terminated"`). |
 | `swarm_run_autonomous` | User / Client | One-request autonomous run (`request`) or continuation (`swarm_id`, optionally with `human_gate_results` or `retry_interrupted`). Orchestrator and leads reason via real model calls; shared budget/call cap; strict gates; returns a redacted run summary. See [Autonomous Runs](#autonomous-runs). |
+| `swarm_log` | User / Client | Page through swarm events with payloads by cursor and optional event type. |
 | `swarm_job_status` | User / Client | Poll a background job and page through event metadata. |
 | `swarm_job_cancel` | User / Client | Request cancellation and return the current job state. |
 | `swarm_run_queued` | User / Orchestrator | Execute all queued specialist tasks whose dependencies are accepted (automatic downstream execution); returns the status summary. |
@@ -510,7 +519,7 @@ building-blocks/
 ├── src/
 │   ├── index.ts                      # Stdio CLI entrypoint & --config loader
 │   ├── gateway/                      # Optional authenticated loopback HTTP transport
-│   ├── server.ts                     # McpServer wiring: 21 tools, 13 resources, 3 prompts
+│   ├── server.ts                     # McpServer wiring: 22 tools, 13 resources, 3 prompts
 │   ├── version.ts                    # Package version reported over MCP
 │   ├── types.ts                      # Shared domain, routing, adapter, and state types
 │   ├── security.ts                   # Env-var validation, secret redaction, data disclosure
@@ -569,7 +578,7 @@ building-blocks/
 │   ├── healing.test.ts               # Blocked work, fair assignment and explicit evidence
 │   ├── jobs.test.ts                  # Session job lifecycle and progress
 │   ├── gateway.test.ts               # Loopback transport and session isolation
-│   ├── autonomy-stdio.test.ts        # Compiled stdio entrypoint: 21-tool list & runtime tool errors
+│   ├── autonomy-stdio.test.ts        # Compiled stdio entrypoint: 22-tool list & runtime tool errors
 │   ├── roundtrip-observability.test.ts # Generated all-tier checkpoint on disk fed through the viewer's derive/timeline
 │   ├── roundtrip-routing.test.ts     # Spawn preview aliases equal executed/logged aliases for the whole roster
 │   ├── execution.test.ts             # Workspace confinement, tool grants, commands, executable gates, artifact references

@@ -12,7 +12,20 @@ import { budgetTrackerOptionsFromConfig } from "./routing/pipeline.js";
 import { VERSION } from "./version.js";
 import type { ExecutionConfig } from "./tools/workspace.js";
 import { findArtifact } from "./tools/specialist-tools.js";
-import type { BudgetConfig, ModelEntry, RoleProfile, SwarmPlan } from "./types.js";
+import type { FinalDeliverable, BudgetConfig, ModelEntry, RoleProfile, SwarmPlan } from "./types.js";
+
+const resultMode = z.enum(["full", "summary"]).optional().describe("Default full. Summary omits inline delivery and reports has_final and final_uri.");
+
+function finalLink(id: string, final: FinalDeliverable | null) {
+  return { has_final: Boolean(final), final_uri: final ? `swarm://${id}/final` : null };
+}
+
+function deliveryResult(final: FinalDeliverable, mode: "full" | "summary" | undefined, coordinator: SwarmCoordinator) {
+  if (mode !== "summary") return jsonText(final);
+  const { team_deliverables, ...metadata } = final;
+  const { checkpoint_path } = coordinator.getStatus(final.swarm_id);
+  return jsonText({ ...metadata, checkpoint_path, ...finalLink(final.swarm_id, final) });
+}
 
 function jsonText(data: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] };
@@ -477,8 +490,9 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
   server.registerTool(
     "swarm_merge",
     {
-      description: "Integrate accepted team deliverables in integration_order, run any executable gate checks, evaluate final gates, assemble the FinalDeliverable, and publish it to swarm://{id}/final.",
+      description: "Integrate accepted team deliverables in integration_order, run any executable gate checks, evaluate final gates, assemble the FinalDeliverable, and publish it to swarm://{id}/final. Use result_mode=summary to fetch delivery separately.",
       inputSchema: {
+        result_mode: resultMode,
         swarm_id: z.string(),
         summary: z.string().optional(),
         gate_results: z
@@ -489,7 +503,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     },
     async (args) => {
       try {
-        return jsonText(await coordinator.checkAndMerge(args));
+        return deliveryResult(await coordinator.checkAndMerge(args), args.result_mode, coordinator);
       } catch (e) {
         return errorResult(e);
       }
@@ -623,15 +637,16 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
   server.registerTool(
     "swarm_terminate",
     {
-      description: "Stop a swarm and return partial integrated results.",
+      description: "Stop a swarm and return partial integrated results. Use result_mode=summary to fetch delivery separately.",
       inputSchema: {
+        result_mode: resultMode,
         swarm_id: z.string(),
         reason: z.string().optional(),
       },
     },
     async (args) => {
       try {
-        return jsonText(coordinator.terminateSwarm(args.swarm_id, args.reason));
+        return deliveryResult(coordinator.terminateSwarm(args.swarm_id, args.reason), args.result_mode, coordinator);
       } catch (e) {
         return errorResult(e);
       }
@@ -642,8 +657,9 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     "swarm_run_autonomous",
     {
       description:
-        "One-request autonomous swarm run. Set background=true for a job handle, then poll swarm_job_status or call swarm_job_cancel. The orchestrator plans via a real model call, team leads independently decompose/dispatch/review specialist work (with feedback/revision and mailbox consumption), and the orchestrator integrates with strict acceptance gates. Human-required gates pause the run (status awaiting_human); continue with swarm_id + human_gate_results. All tiers share one budget/call cap. Cancelling the request stops queued and future model-call admissions (bounded by timeout_seconds_per_task while queued); provider calls already running finish normally and are not aborted. Returns a redacted run summary, never raw prompts or model registry secrets.",
+        "One-request autonomous swarm run. Set background=true for a job handle, then poll swarm_job_status or call swarm_job_cancel. The orchestrator plans via a real model call, team leads independently decompose/dispatch/review specialist work (with feedback/revision and mailbox consumption), and the orchestrator integrates with strict acceptance gates. Human-required gates pause the run (status awaiting_human); continue with swarm_id + human_gate_results. All tiers share one budget/call cap. Cancelling the request stops queued and future model-call admissions (bounded by timeout_seconds_per_task while queued); provider calls already running finish normally and are not aborted. Returns a redacted run summary, never raw prompts or model registry secrets. Use result_mode=summary to fetch delivery separately.",
       inputSchema: {
+        result_mode: resultMode,
         background: z.boolean().optional(),
         job_timeout_ms: z.number().int().positive().max(2147483647).optional().describe("Background deadline including queue wait, capped by server policy."),
         request: z.string().min(1).optional().describe("Mission for a NEW run. Mutually exclusive with swarm_id."),
@@ -785,10 +801,33 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
         if (args.background) return jsonText(jobs.enqueue(options, args.job_timeout_ms));
         if (args.job_timeout_ms !== undefined) throw new Error("job_timeout_ms requires background=true");
         const token = extra._meta?.progressToken;
-        return jsonText(await jobs.foreground(options, token === undefined ? undefined :
+        const result = await jobs.foreground(options, token === undefined ? undefined :
           (progress, message) => extra.sendNotification({
             method: "notifications/progress", params: { progressToken: token, progress, message },
-          })));
+          }));
+        if (args.result_mode !== "summary") return jsonText(result);
+        const { final, ...summary } = result;
+        return jsonText({ ...summary, ...finalLink(result.swarm_id, final) });
+      } catch (e) {
+        return errorResult(e);
+      }
+    }
+  );
+
+  server.registerTool(
+    "swarm_log",
+    {
+      description: "Page through swarm events including payloads. Pass next_cursor with the same optional event_type filter. Full log including call logs remains at swarm://{id}/log.",
+      inputSchema: {
+        swarm_id: z.string(),
+        cursor: z.number().int().nonnegative().default(0),
+        limit: z.number().int().min(1).max(100).default(50),
+        event_type: z.string().min(1).optional(),
+      },
+    },
+    async ({ swarm_id, cursor, limit, event_type }) => {
+      try {
+        return jsonText(coordinator.eventPage(swarm_id, cursor, limit, event_type));
       } catch (e) {
         return errorResult(e);
       }
@@ -1042,6 +1081,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
             type: "text",
             text: [
               "Start a new `building-blocks` multi-agent swarm using guided intake.",
+              'For swarm_run_autonomous, swarm_merge or swarm_terminate, use result_mode: "summary" when you only need status and a final_uri.',
               args.goal ? `Initial goal: ${args.goal}` : "1. Ask the user for their goal / brief if not yet provided.",
               "2. Confirm which model(s) should run specialists (e.g. a single shorthand `specialist_model` or a multi-provider registry with `api_key_env` names only — never raw keys). Orchestrator and team leads default to `host`.",
               "3. Ask whether they want `static` routing (explicit bindings) or `assisted` mode (orchestrator picks from an approved `model_pool` within budget).",
@@ -1074,7 +1114,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
               "2. Verify every planned team has accepted deliverables and complies with every interface contract.",
               "3. Check `swarm_log` for any `fallback_taken` or `degraded_review` flags where a review ran on a weaker model; double-check those deliverables.",
               "4. Check every acceptance gate from the `SwarmPlan` point by point (PASS/FAIL + evidence).",
-              "5. If any gate fails, dispatch targeted rework to the owning team. Otherwise call `swarm_merge` with explicit `gate_results` and present the integrated deliverable.",
+              "5. If any gate fails, dispatch targeted rework to the owning team. Otherwise call `swarm_merge` with explicit `gate_results` and present the integrated deliverable. Use result_mode=summary for a link only.",
             ].join("\n"),
           },
         },

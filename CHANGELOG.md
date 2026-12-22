@@ -10,6 +10,11 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 - Optional `partial_delivery` with verified artifacts, per-team exclusions and a resumable pause at the integration round limit.
 - Up to two guarded corrections per autonomous decision, with checkpointed attempts and retry events. Requests for tools, permissions, budgets or another team's specialists stop the run immediately.
 
+### Efficiency
+
+- Added optional summary results for foreground autonomous runs, merges and termination, with links to available deliveries. Added `swarm_log` for filtered event pages.
+- Compacted model context JSON and checkpoint files. Existing checkpoints remain readable. Added a mock benchmark via `npm run bench:efficiency`.
+
 ### Changed
 
 - Keep the latest 128 eligible finished swarms per coordinator. Evicted runs without checkpoints lose their detailed history. Save a checkpoint for later access.
