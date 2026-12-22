@@ -22,6 +22,7 @@ it("checks quotes on the claimed line, deduplicates, and obtains ownership from 
   assert.deepEqual(verify("team", [source], [finding, finding, { ...finding, line: 1 },
     { ...finding, file: "elsewhere" }, { ...finding, evidence: "fabrication" }]),
     [{ ...finding, task_id: "owner", pass: "team" }]);
+  assert.equal(verify("team", [source], [finding, { ...finding, claim: "no test covers this" }]).length, 2);
 });
 
 it("resumes before refutation, retains minor issues and does not re-buy unchanged verdicts", async () => {
@@ -123,7 +124,7 @@ it("scripted benchmark blocks delivery and rechecks a fix in every pass after ma
   const blocked = await benchmark();
   assert.equal(blocked.status, "terminated");
   assert.equal(blocked.found.length, 5);
-  assert.equal(blocked.falseAlarms.length, 0);
+  assert.equal(blocked.unplanned.length, 0);
   const fixed = await benchmark(undefined, true);
   assert.equal(fixed.status, "delivered");
   assert.deepEqual(fixed.seen, [...blocked.seen, "team", "correctness", "security", "tests", "consistency"]);

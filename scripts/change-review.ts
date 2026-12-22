@@ -1,5 +1,5 @@
 import { pathToFileURL } from "node:url";
-import { configuredProviders, PROFILE } from "./provider-smoke.js";
+import { capped, configuredProviders, PROFILE } from "./provider-smoke.js";
 import { createDefaultAdapterRegistry, MockAdapter } from "../src/adapters/index.js";
 import { createBuildingBlocksServer } from "../src/server.js";
 import { runAutonomousSwarm } from "../src/swarm/autonomy.js";
@@ -26,15 +26,16 @@ const sources = {
   "clean.ts": ["export const double = (x: number) => x * 2;"],
 };
 const plants = [
-  ["inconsistent missing-name error", "client.ts", 4],
-  ["duplicated helper", "client.ts", 2],
-  ["stale field", "client.ts", 5],
-  ["missing validation", "client.ts", 8],
-  ["missing test", "client.ts", 7],
+  ["inconsistent missing-name error", "client.ts", 4, /inconsisten|differ|throw.*\bnull\b|\bnull\b.*throw/i],
+  ["duplicated helper", "client.ts", 2, /duplicat|already (export|defin)|re-?implement/i],
+  ["stale field", "client.ts", 5, /stale|itemId/],
+  ["missing validation", "client.ts", 8, /validat|NaN|integer/i],
+  ["missing test", "client.ts", 7, /\b(un)?test(s|ed)?\b/i],
 ] as const;
 
 export async function benchmark(entry?: ModelEntry, fix = false) {
   const { registry } = createDefaultAdapterRegistry();
+  const judge = capped(entry ?? { provider: "judge", model: "judge" }, 60_000);
   const adapter = entry ? registry.get(entry.provider) : new MockAdapter("judge", req => {
     const part = req.messages[0].content[0];
     if (part.type !== "text") throw Error("Expected text");
@@ -89,21 +90,18 @@ export async function benchmark(entry?: ModelEntry, fix = false) {
     max_model_calls: 28, max_integration_rounds: 1, max_rework_rounds: fix ? 1 : 0,
     init: { skip_validation_pings: true, models: {
       fixture: { provider: "fixture", model: "fixture" },
-      judge: { ...(entry ?? { provider: "judge", model: "judge" }), params: { max_tokens: 2048 } },
+      judge: judge.entry,
     }, model_bindings: { tiers: { specialist: "fixture", team_lead: "fixture", orchestrator: "judge" } },
-    budgets: { token_budget_total: 60000, conservative: true, worst_case_output_tokens: 2048 } },
+    budgets: { token_budget_total: judge.budget, conservative: true, worst_case_output_tokens: judge.max_tokens } },
   });
   if (!result.change_review?.complete) throw Error(JSON.stringify([result.status, result.failure_reason, result.top_issues, seen]));
   const state = coordinator.getSwarm(result.swarm_id).blackboard.kv.autonomy as import("../src/swarm/autonomy-runtime.js").AutonomyState;
   const findings = state.change_review!.findings;
-  const remaining = new Set(plants);
-  const falseAlarms = findings.filter(f => {
-    const hit = [...remaining].find(([, file, line]) => f.file === file && f.line === line);
-    if (hit) remaining.delete(hit);
-    return !hit;
-  });
-  return { status: result.status, seen, found: plants.filter(p => !remaining.has(p)).map(p => p[0]),
-    missed: [...remaining].map(p => p[0]), falseAlarms, findings };
+  // Match the line and the wording, since a line can have other defects. Still check claims by hand.
+  const hits = (p: typeof plants[number]) => findings.filter(f => f.file === p[1] && Math.abs(f.line - p[2]) <= 1 && p[3].test(f.claim));
+  const matched = new Set(plants.flatMap(hits));
+  return { status: result.status, tokens: result.budget.total_tokens, seen, found: plants.filter(p => hits(p).length).map(p => p[0]),
+    missed: plants.filter(p => !hits(p).length).map(p => p[0]), unplanned: findings.filter(f => !matched.has(f)), findings };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

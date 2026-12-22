@@ -83,7 +83,8 @@ export class GoogleAdapter implements ProviderAdapter {
       const parts = m.content.map((p) => {
         if (p.type === "text") return { text: p.text };
         if (p.type === "image") return { inlineData: { mimeType: p.media_type, data: p.data_base64 } };
-        return { functionCall: { name: p.name, args: p.input } };
+        // Gemini 3 and later refuse a call that comes back without its signature.
+        return { functionCall: { name: p.name, args: p.input }, ...(p.signature ? { thoughtSignature: p.signature } : {}) };
       });
       contents.push({ role, parts });
     });
@@ -94,6 +95,8 @@ export class GoogleAdapter implements ProviderAdapter {
     if (temp !== undefined) generationConfig.temperature = temp;
     const topP = req.params?.top_p ?? entry.params?.top_p;
     if (topP !== undefined) generationConfig.topP = topP;
+    const thinkingLevel = req.params?.thinking_level ?? entry.params?.thinking_level;
+    if (thinkingLevel) generationConfig.thinkingConfig = { thinkingLevel };
     if (req.params?.stop?.length) generationConfig.stopSequences = req.params.stop;
 
     if (req.response_format?.type === "json" && caps.structured_output !== "none") {
@@ -137,6 +140,7 @@ export class GoogleAdapter implements ProviderAdapter {
       const textParts: string[] = [];
       const toolCalls: ToolCall[] = [];
       for (const p of parts) {
+        if (p.thought === true) continue; // A thinking summary, not part of the answer.
         if (typeof p.text === "string") textParts.push(p.text);
         else if (p.functionCall && typeof p.functionCall === "object") {
           const fc = p.functionCall as Record<string, unknown>;
@@ -145,6 +149,7 @@ export class GoogleAdapter implements ProviderAdapter {
             id: `gfc_${toolNameById.size + toolCalls.length}`,
             name: String(fc.name ?? ""),
             input: (fc.args && typeof fc.args === "object" ? fc.args : {}) as Record<string, unknown>,
+            ...(typeof p.thoughtSignature === "string" ? { signature: p.thoughtSignature } : {}),
           });
         }
       }

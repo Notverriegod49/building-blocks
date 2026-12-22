@@ -50,6 +50,7 @@ const ModelEntrySchema = z.object({
       max_tokens: z.number().int().positive().optional(),
       top_p: z.number().optional(),
       stop: z.array(z.string()).optional(),
+      thinking_level: z.enum(["minimal", "low", "medium", "high", "xhigh"]).optional().describe("Google models only."),
     })
     .optional(),
   tags: z.array(z.string()).optional(),

@@ -6,6 +6,7 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ### Added
 
+- `params.thinking_level` for Google models.
 - Optional [combined review](docs/execution.md#combined-code-review) for autonomous runs, with quote checks, a second opinion on blocking findings, bounded owner corrections and coverage in the result. Added a scripted cross-team benchmark and a separately enabled live comparison.
 
 - [Specialist communication](docs/communication.md) with runtime intents, bounded peer digests, mid-task updates, direct questions, guarded answers and viewer counts. Host sender restrictions and the 22 MCP tools are unchanged.
@@ -67,6 +68,8 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ### Fixed
 
+- Tool use with Gemini 3 and later. The adapter now returns thought signatures, without which Google refused the second turn.
+- Combined review keeps different findings on the same line.
 - Models can now call a task's own tools when the task also needs structured output. The submit tool used to be forced, so other tools were never reachable.
 - A checkpoint that can no longer be saved fails the task instead of stopping the server process.
 - `swarm_resume` refuses to replace a swarm with an autonomous run in progress, and a rejected resume no longer stops an open swarm from saving.
