@@ -718,6 +718,16 @@ describe("Manual merge gate contract: mandatory gates protected, compatible work
       });
       const final = await c.checkAndMerge({ swarm_id, gate_results: [await signer.sign(file)] });
       assert.equal(final.gate_results[0].trust, "human_verified");
+      const partial = await manualSetup([HUMAN_GATE]);
+      partial.sw.config.partial_delivery = true;
+      assert.throws(() => partial.c.mergeSwarm({ swarm_id: partial.swarm_id }), e => {
+        file = /building-blocks approve "([^"]+)"/.exec(String(e))![1];
+        return true;
+      });
+      const stopped = partial.c.terminateSwarm(partial.swarm_id, "stop", { gate_results: [await signer.sign(file)] });
+      assert.equal(stopped.partial, true);
+      assert.equal(stopped.team_deliverables.length, 1);
+      assert.equal(stopped.gate_results[0].trust, "human_verified");
     } finally {
       if (old === undefined) delete process.env.BUILDING_BLOCKS_APPROVERS;
       else process.env.BUILDING_BLOCKS_APPROVERS = old;

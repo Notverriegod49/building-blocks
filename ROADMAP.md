@@ -44,7 +44,7 @@ Done: security hardening, the first efficiency changes, safer failure handling, 
 1. **Cheaper context and proactive communication** (C1 to C5), with the benchmark that measures both.
 2. **Isolated workspaces and merging** (1.2, 1.4). Reviewing a whole change needs one combined change to look at.
 3. **Measure review quality** (R6) with live models on planted defects.
-4. **PR-ready output** (R5) and **authenticated approvals** (2.3).
+4. **PR-ready output** (R5) and [verified approvals](docs/approvals.md) (2.3).
 5. **A code migration profile** (6.1) as the first flagship.
 6. **Durable state** (4.1), then the rest of phases 3 and 4, guided by benchmark results.
 
@@ -95,7 +95,7 @@ Configured commands currently run with your user's permissions and are not sandb
 | 2.1 Minimum trust policy, such as "every deliverable needs an executable gate" | ✅ |
 | 2.2 Enforce that a reviewer isn't the author, optionally from another model family | ✅ |
 | 2.2 Helpers that compare old and new behaviour on the same inputs | ✅ |
-| 2.3 Human approvals tied to an authenticated approver | ⏭️ |
+| 2.3 [Human approvals tied to an authenticated approver](docs/approvals.md) | ✅ |
 | 2.3 Signed identity for each agent | ⏭️ |
 | 2.4 Bounded repair and retry for malformed output. Disallowed actions still fail closed | ✅ |
 | 2.4 Partial delivery: ship verified teams' work and mark what is missing | ✅ |
@@ -103,7 +103,7 @@ Configured commands currently run with your user's permissions and are not sandb
 
 **Done when** no gate passes on a model's word alone if the swarm could check it, and every pass can be audited.
 
-Until 2.3 ships, human gate decisions are whatever the calling agent reports. Don't rely on them as proof that a person approved.
+Configure [trusted approver keys](docs/approvals.md) to require signatures. Without keys the caller supplies the decision.
 
 ## Communication at scale
 
@@ -166,7 +166,7 @@ Findings from a review in December 2026, which used mock models and local endpoi
 | Limits on schema patterns, response bodies, numeric settings and swarms kept in memory | ✅ |
 | Tools can't replace built-in profiles | ✅ |
 | Deliverables are marked as untrusted data in prompts | ✅ |
-| Authenticated approvals | ⏭️ Phase 2.3 |
+| Authenticated approvals | ✅ Phase 2.3 |
 | Threat model document | 🗓️ Phase 4.4, required before remote deployment |
 
 Redaction is a safety net and will miss some secrets. Keep them out of workspaces.
@@ -248,7 +248,7 @@ The package version is already past 1.0, so this milestone is called **Platform 
 | Decision | Needed before |
 |---|---|
 | Who comes first: individual developers, or teams sharing a service? | Phase 4 |
-| How are approvers authenticated on a local machine? | 2.3 |
+| How are approvers authenticated on a local machine? | [Signed decisions](docs/approvals.md) |
 | What isolates workspaces by default: git worktrees, containers or microVMs? | 1.2 |
 | Is GPL-3.0 intended for the library, or should it be more permissive? | 6.3 |
 | Is code migration the right first flagship? | 6.1 |

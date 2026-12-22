@@ -189,6 +189,10 @@ describe("Autonomous gates, human pauses, and bounded limits", () => {
     sw.swarm_id = swarm_id;
     const challenge = sw.approval_challenges![gate.gate_id];
     const original = { ...challenge };
+    const prior = sw.gate_evidence;
+    sw.gate_evidence = { fake: { passed: true, summary: "tampered" } as any };
+    assert.ok(!verified(sw, gate, signed));
+    sw.gate_evidence = prior;
     challenge.expires = 1;
     assert.ok(!verified(sw, gate, signed));
     Object.assign(challenge, original, { nonce: "changed" });

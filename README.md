@@ -186,7 +186,7 @@ Or hand the whole mission to the autonomous runtime in one call (see [Autonomous
 
 With the shorthand, orchestrator and team leads default to `host` (MCP sampling). To run autonomous reasoning on provider models instead, pass a full `models` registry plus `model_bindings.tiers` binding `orchestrator` and `team_lead` to registered aliases (the shorthand is ignored when `model_bindings` is present).
 
-`swarm_run_autonomous` returns a redacted run summary. If a `requires_human` gate pauses the run (`status: "awaiting_human"`), continue it with `{ "swarm_id": "...", "human_gate_results": [{ "gate_id": "...", "passed": true }] }`.
+`swarm_run_autonomous` returns a redacted run summary. With [verified approvals](docs/approvals.md), return the signed decision from the approver. Without configured keys, if a `requires_human` gate pauses the run (`status: "awaiting_human"`), continue it with `{ "swarm_id": "...", "human_gate_results": [{ "gate_id": "...", "passed": true }] }`.
 
 ---
 
@@ -352,7 +352,7 @@ Both modes traverse the same phases. In host-driven mode your agent drives each 
 | `max_integration_rounds` | `4` | Orchestrator integration/rework decision rounds. |
 | `max_lead_rounds` | `4` | Follow-up reasoning rounds per team lead (mailbox/blocked-task handling). |
 | `max_rework_rounds` | `2` | Orchestrator-initiated rework rounds. |
-| `human_gate_results` | — | `[{ gate_id, passed, notes? }]` decisions applied before continuing a paused run. Rework clears prior human approvals and retains rejections. Submit approvals only after the revised tasks pass review. The runtime rejects a batch containing an approval while rework remains outstanding. |
+| `human_gate_results` | — | `[{ gate_id, passed, notes?, signed_decision? }]` decisions applied before continuing a paused run. Rework clears prior human approvals and retains rejections. Submit approvals only after the revised tasks pass review. The runtime rejects a batch containing an approval while rework remains outstanding. |
 | `retry_interrupted` | `false` | Continue-run opt-in: re-execute tasks interrupted by a restart under their **original task IDs** (bounded at 3 provider executions per task). Without it, continuing a run that has interrupted tasks pauses safely with diagnostics. |
 
 Autonomous planning validates the full `submit_plan` response before spawning. The plan must use the current swarm ID and classified complexity. If supplied, the profile ID must match the classification. The plan must keep each profile gate, its owner, phase, criteria and any human approval requirement. Extra gates and criteria are allowed.

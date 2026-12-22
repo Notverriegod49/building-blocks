@@ -658,7 +658,7 @@ export class SwarmCoordinator {
     }
     sw.plan_requirements = { ...sw.plan_requirements, gates: structuredClone([...trusted, ...stored]) };
     if (sw.blackboard.plan) {
-      const errors = missingRequiredGates(sw.blackboard.plan, trusted, this.isAutonomousSwarm(sw));
+      const errors = missingRequiredGates(sw.blackboard.plan, trusted, this.isAutonomousSwarm(sw), secured(sw));
       if (errors.length) throw new Error(`The checkpoint's plan doesn't match the authorized settings: ${errors.join(" ")}`);
     }
     const planProfile = sw.blackboard.plan?.profile_id ? this.profiles.get(sw.blackboard.plan.profile_id) : profile;
@@ -2452,7 +2452,7 @@ export class SwarmCoordinator {
     sw: SwarmRecord,
     params: {
       summary?: string;
-      gate_results?: Array<{ gate_id: string; passed: boolean; notes?: string }>;
+      gate_results?: GateResult[];
       handoff_notes?: Record<string, string>;
     },
     enforce: boolean
@@ -2675,7 +2675,7 @@ export class SwarmCoordinator {
   terminateSwarm(
     swarmId: string,
     reason = "Terminated by caller",
-    opts?: { gate_results?: Array<{ gate_id: string; passed: boolean; notes?: string }> }
+    opts?: { gate_results?: GateResult[] }
   ): FinalDeliverable {
     this.assertManualMutation(swarmId);
     this.assertIdle(this.getSwarm(swarmId));
@@ -2838,22 +2838,34 @@ export class SwarmCoordinator {
       sw = this.validateCheckpoint(readCheckpoint(safePath), safePath);
       if (secured(sw)) {
         const state = getAutonomyState(sw);
-        for (const gate of sw.blackboard.plan?.gates ?? []) {
-          if (!gate.requires_human) continue;
+        const gates = sw.blackboard.plan?.gates ?? [];
+        const final = indexGateResults(gates, sw.final?.gate_results);
+        const prior = indexGateResults(gates, state?.last_gate_results);
+        for (const gate of gates.filter(g => g.requires_human)) {
           const id = gate.gate_id;
           if (state && !verified(sw, gate, state.human_gates[id])) delete state.human_gates[id];
-          const result = sw.final?.gate_results.find(r => r.gate_id === id);
-          if (sw.final?.status === "delivered" && !result?.passed) throw Error("Missing signed approval.");
-          for (const r of [result, state?.last_gate_results?.find(r => r.gate_id === id)]) {
-            if (!r?.passed) continue;
+          const required = sw.final?.status === "delivered" || (sw.config.partial_delivery &&
+            sw.final?.team_deliverables.some(team => !gate.teams || gate.teams.includes(team.team_id)));
+          if (required && !final.get(id)?.passed) throw Error("Missing signed approval.");
+          for (const r of [final.get(id), prior.get(id)]) {
+            if (!r) continue;
             const approver = verified(sw, gate, r);
-            if (!approver) throw Error("Invalid or expired signed approval in checkpoint.");
-            Object.assign(r, { approver, trust: "human_verified" });
+            if (!approver && r.passed && sw.final) throw Error("Invalid or expired signed approval in checkpoint.");
+            if (!approver) {
+              Object.assign(r, { passed: false, trust: "none", approver: undefined, signed_decision: undefined });
+              continue;
+            }
+            const evidence = gate.check ? freshEvidence(sw, gate) : undefined;
+            if (gate.check && r.passed && !evidence?.passed) throw Error("Missing approved check evidence.");
+            Object.assign(r, { approver, trust: "human_verified", evidence });
           }
+        }
+        if (gates.some(g => g.requires_human)) {
           for (const team of sw.final?.team_deliverables ?? []) {
             for (const a of team.artifacts) {
               const task = sw.tasks[a.task_id];
-              if (task?.status !== "accepted" || task.team_id !== team.team_id ||
+              if (task?.status !== "accepted" || task.team_id !== team.team_id || a.objective !== task.spec.objective ||
+                  a.role_id !== task.specialist_role ||
                   canonical(a.deliverable) !== canonical(sw.artifacts?.[a.task_id]?.deliverable ?? task.envelope?.deliverable)) {
                 throw Error("Final artifact differs from approved work.");
               }
@@ -3021,6 +3033,15 @@ export class SwarmCoordinator {
     }
     if (sw.blackboard.plan) {
       const errors = rosterErrors(sw.blackboard.plan);
+      if (secured(sw)) {
+        const required = this.profiles.get(sw.classification.profile_id)?.acceptance_gates.filter(g => g.requires_human) ?? [];
+        errors.push(...missingRequiredGates(sw.blackboard.plan, required, true));
+        for (const id of Object.keys(sw.approval_challenges ?? {})) {
+          if (!sw.blackboard.plan.gates.some(g => g.gate_id === id && g.requires_human)) {
+            errors.push("Checkpoint removed a human gate with an approval request.");
+          }
+        }
+      }
       if (sw.blackboard.plan.gates.some(g => g.rubric)) errors.push(...planIssues(sw.blackboard.plan));
       errors.push(...missingRequiredGates(sw.blackboard.plan, sw.plan_requirements?.gates ?? [], this.isAutonomousSwarm(sw), secured(sw)));
       if (errors.length) throw new Error(`Invalid checkpoint roster: ${errors.join(" ")}`);

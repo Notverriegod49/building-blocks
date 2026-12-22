@@ -1,0 +1,20 @@
+# Verified human approvals
+
+Run `building-blocks approver init` in a trusted terminal. Choose a long, unique passphrase. The command asks twice and hides your input. It saves an encrypted Ed25519 key in `~/.building-blocks-approver`. Use `--key <file>` on both commands to choose another path. Existing files are never overwritten.
+
+Copy the printed `BUILDING_BLOCKS_APPROVERS` line into the MCP server environment. Replace `operator` with a short name. For several keys, join the `name:publicKey` entries with commas and no spaces. Restart the server. Invalid settings stop startup. Leave the variable unset to keep the original caller-reported decisions.
+
+## Review a request
+
+1. Find `approval_request` in the paused run's gate results. A blocked manual merge gives the path in its error.
+2. Run `building-blocks approve "<request file>"` yourself. Check the work, check results, swarm ID, gate and expiry. The display escapes control characters and non-ASCII text.
+3. Type `approve` or `reject`, then enter your passphrase. Give the caller only the last JSON line.
+4. Put that object in `human_gate_results` when continuing the swarm or in `gate_results` when retrying `swarm_merge`. Include all required manual decisions together.
+
+The server verifies the signature against its current keys, including on resume. A verified decision records `human_verified`, the configured name, key fingerprint and signing time. A rejection still fails. A required check must also pass. The existing minimum trust rules apply.
+
+## Limits
+
+Requests expire after 24 hours. A change to accepted work, gate definition or recorded check results requires a new signature. Check times and durations may vary between runs. A signature covers the recorded artifacts and evidence. Inspect external files separately. Protect the checkpoint directory. Request files contain work and remain there until removed.
+
+A signature proves access to a key. It cannot prove who typed the passphrase. A program running as the same OS user could change the server configuration, replace the program or watch the keyboard. For strong protection, keep the key, signing terminal and server configuration out of the agents' reach. Protect the plan and checkpoint too. The signature does not authenticate the whole checkpoint or prevent rollback.
