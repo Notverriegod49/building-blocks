@@ -748,6 +748,8 @@ Normalized error codes: `rate_limit`, `timeout`, `server_error`, `auth_error`, `
 
 ## Limitations
 
+See the [roadmap](ROADMAP.md) for which of these are being worked on.
+
 - For unapproved keyless destinations outside loopback, the server rejects internal address literals and checks DNS answers before sending to a hostname. The HTTP client resolves the name separately, so DNS rebinding remains possible. Use network egress rules to isolate internal services. Public keyless endpoints and loopback services can still receive task data.
 
 - **In-memory state & explicit resume**: Swarms live in server memory. A checkpoint (automatic for new autonomous runs, or set with `checkpoint_path`) writes atomic, redacted JSON state after each phase and before provider calls, and `swarm_resume` restores a run from that file. Accepted work is preserved; a task caught mid-execution is marked failed-interrupted (its outcome is unknown) and is never re-run automatically — continuing pauses for diagnostics until you pass `retry_interrupted: true`, which retries under the same task ID, bounded at 3 provider executions per task. There is still no automatic reload on server restart — call `swarm_resume` yourself.
