@@ -610,6 +610,11 @@ export class SwarmCoordinator {
     };
   }
 
+  reviewWorkspace(sw: SwarmRecord) {
+    this.assertExecutionAuthorized(sw);
+    return sw.execution ? this.executionFor(sw)?.workspace(sw.execution.workspace) : undefined;
+  }
+
   private executionFor(sw: SwarmRecord): ExecutionRuntime | undefined {
     return this.executionGrants.has(sw.swarm_id) && this.swarms.get(sw.swarm_id) === sw ? this.execution : undefined;
   }

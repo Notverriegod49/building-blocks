@@ -744,6 +744,8 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
         max_model_calls: z.number().int().positive().optional().describe("Hard cap on total model calls across all tiers (default 400)."),
         max_integration_rounds: z.number().int().positive().optional().describe("Orchestrator integration/rework decision rounds (default 4)."),
         max_lead_rounds: z.number().int().positive().optional().describe("Follow-up reasoning rounds per team lead (default 4)."),
+        change_review: z.enum(["team", "full"]).optional(),
+        change_review_passes: z.array(z.enum(["correctness", "security", "tests", "consistency"])).min(1).max(4).optional(),
         max_rework_rounds: z.number().int().nonnegative().optional().describe("Orchestrator-initiated rework rounds (default 2)."),
         human_gate_results: z
           .array(z.object({ gate_id: z.string(), passed: z.boolean(), notes: z.string().optional() }))
@@ -798,6 +800,8 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
           max_model_calls: args.max_model_calls,
           max_integration_rounds: args.max_integration_rounds,
           max_lead_rounds: args.max_lead_rounds,
+          change_review: args.change_review,
+          change_review_passes: args.change_review_passes,
           max_rework_rounds: args.max_rework_rounds,
           human_gate_results: args.human_gate_results,
           notes: automatic.warning ? [automatic.warning] : undefined,
