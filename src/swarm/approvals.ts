@@ -42,18 +42,21 @@ export function bindApprovers(sw: SwarmRecord, keys: Keys) {
 export const secured = (sw: SwarmRecord) => trusted.has(sw);
 
 function snapshot(sw: SwarmRecord) {
-  // Checks rerun on continuation. Their clocks change even for identical results.
-  const evidence = Object.fromEntries(Object.entries(sw.gate_evidence ?? {}).map(([id, { checked_at, duration_ms, ...result }]) => [id, result]));
+  // Checks rerun on continuation. Their output and clocks change even when the
+  // result is the same, so only the result itself is signed.
+  const evidence = Object.fromEntries(Object.entries(sw.gate_evidence ?? {}).map(([id, { checked_at, duration_ms, output_excerpt, ...result }]) => [id, result]));
   const accepted = Object.entries(sw.tasks).filter(([, t]) => t.status === "accepted")
     .map(([id, t]) => ({ id, task_id: t.task_id, team: t.team_id, role: t.specialist_role, spec: t.spec,
       version: t.artifact_version, deliverable: t.envelope?.deliverable, produced_by: t.produced_by }));
   const state = sw.blackboard.kv.autonomy as { change_review?: { replacements?: unknown } } | undefined;
-  return { accepted, artifacts: sw.artifacts, evidence, workspace_revision: sw.workspace_revision,
-    replacements: state?.change_review?.replacements };
+  // Redacted like a checkpoint, so the approver signs what the file shows and
+  // the signature still matches after a restart.
+  return redactData({ accepted, artifacts: sw.artifacts, evidence, workspace_revision: sw.workspace_revision,
+    replacements: state?.change_review?.replacements });
 }
 
 function subject(sw: SwarmRecord, gate: AcceptanceGate, work: unknown) {
-  return { purpose, swarm_id: sw.swarm_id, gate_id: gate.gate_id, gate, work_hash: digest(work) };
+  return { purpose, swarm_id: sw.swarm_id, gate_id: gate.gate_id, gate: redactData(gate), work_hash: digest(work) };
 }
 
 export function requestApproval(sw: SwarmRecord, gate: AcceptanceGate): string {
@@ -72,9 +75,7 @@ export function requestApproval(sw: SwarmRecord, gate: AcceptanceGate): string {
   const nonce = randomBytes(24).toString("hex");
   const expires = Date.now() + 86400000;
   const file = path.join(dir, "approval-" + nonce + ".json");
-  const request = { ...body, nonce, expires, work };
-  if (canonical(redactData(request)) !== canonical(request)) throw Error("Cannot export approval request containing secrets.");
-  writeFileSync(file, canonical(request), { flag: "wx", mode: 0o600 });
+  writeFileSync(file, canonical({ ...body, nonce, expires, work }), { flag: "wx", mode: 0o600 });
   (sw.approval_challenges ??= {})[gate.gate_id] = { nonce, expires, digest: digest(body) };
   return file;
 }
@@ -82,10 +83,13 @@ export function requestApproval(sw: SwarmRecord, gate: AcceptanceGate): string {
 export function verified(sw: SwarmRecord, gate: AcceptanceGate, result?: Pick<GateResult, "passed" | "signed_decision">) {
   const challenge = sw.approval_challenges?.[gate.gate_id];
   const proof = result?.signed_decision;
-  if (!challenge || typeof proof !== "string" || typeof result?.passed !== "boolean" || challenge.expires <= Date.now()) return;
+  if (!challenge || typeof proof !== "string" || typeof result?.passed !== "boolean") return;
+  // A finished run keeps an approval that was signed in time.
+  if (!sw.final && challenge.expires <= Date.now()) return;
   const parts = /^([a-f0-9]{64})\.(\d{13})\.([a-f0-9]{128})$/.exec(proof);
   if (!parts) return;
   const [, fingerprint, time, signature] = parts;
+  if (Number(time) >= challenge.expires) return;
   const signer = trusted.get(sw)?.get(fingerprint);
   const body = subject(sw, gate, snapshot(sw));
   if (!signer || challenge.digest !== digest(body)) return;

@@ -1,3 +1,4 @@
+import { approvers } from "../swarm/approvals.js";
 import { fork } from "node:child_process";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -87,7 +88,7 @@ export async function startGateway(options: GatewayOptions) {
     const source = import.meta.url.endsWith(".ts");
     const child = fork(new URL(source ? "./worker.ts" : "./worker.js", import.meta.url), [], {
       execArgv: [...(source ? ["--import", "tsx"] : []), "--max-old-space-size=256"],
-      env: { SystemRoot: process.env.SystemRoot, BUILDING_BLOCKS_CHECKPOINT_DIR: root },
+      env: workerEnv(root),
       stdio: ["ignore", "ignore", "ignore", "ipc"],
       windowsHide: true,
     });
@@ -197,7 +198,15 @@ export async function startGateway(options: GatewayOptions) {
   };
 }
 
+/** Workers get nothing else from this process. Without the approver keys they would accept unsigned approvals. */
+export function workerEnv(root: string): NodeJS.ProcessEnv {
+  const keys = process.env.BUILDING_BLOCKS_APPROVERS;
+  return { SystemRoot: process.env.SystemRoot, BUILDING_BLOCKS_CHECKPOINT_DIR: root,
+    ...(keys === undefined ? {} : { BUILDING_BLOCKS_APPROVERS: keys }) };
+}
+
 export async function runGateway() {
+  approvers(); // Fail at startup, not in every session.
   let tokens: GatewayOptions["tokens"];
   try { tokens = JSON.parse(process.env.BUILDING_BLOCKS_HTTP_TOKENS ?? ""); }
   catch { throw new Error("Set BUILDING_BLOCKS_HTTP_TOKENS to a JSON tenant-to-token map"); }
