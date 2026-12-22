@@ -102,7 +102,7 @@ export class GoogleAdapter implements ProviderAdapter {
     if (req.response_format?.type === "json" && caps.structured_output !== "none") {
       generationConfig.responseMimeType = "application/json";
       if (caps.structured_output === "native_schema" && req.response_format.schema) {
-        generationConfig.responseSchema = sanitizeGeminiSchema(req.response_format.schema);
+        generationConfig.responseJsonSchema = geminiSchema(req.response_format.schema);
       }
     }
 
@@ -116,7 +116,7 @@ export class GoogleAdapter implements ProviderAdapter {
           functionDeclarations: req.tools.map((t) => ({
             name: t.name,
             description: t.description,
-            parameters: sanitizeGeminiSchema(t.input_schema),
+            parametersJsonSchema: geminiSchema(t.input_schema),
           })),
         },
       ];
@@ -206,23 +206,54 @@ export class GoogleAdapter implements ProviderAdapter {
   }
 }
 
+const LIMITS = ["minLength", "maxLength", "minItems", "maxItems", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "pattern"];
+const KEPT = new Set(["type", "format", "title", "description", "enum", "items", "prefixItems", "anyOf", "oneOf", "properties", "required", "additionalProperties", "$ref", "$defs"]);
+
 /**
- * Strips JSON Schema keywords not accepted by Gemini's schema subset.
+ * Reduce a JSON Schema to what Gemini accepts. The pipeline still checks every
+ * answer against the full schema, so this only guides the model.
+ * - Gemini refuses a large schema that has numeric, length or pattern limits.
+ *   Those move to the description.
+ * - It fills an object without declared properties with {}, silently losing the
+ *   content, unless additional properties are explicitly allowed.
  */
-function sanitizeGeminiSchema(schema: Record<string, unknown>): Record<string, unknown> {
-  const disallowed = new Set(["$schema", "additionalProperties", "$id", "default", "examples"]);
+export function geminiSchema(schema: Record<string, unknown>): Record<string, unknown> {
+  const convert = (v: unknown): unknown => Array.isArray(v) ? v.map(convert)
+    : v && typeof v === "object" ? geminiSchema(v as Record<string, unknown>) : v;
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(schema)) {
-    if (disallowed.has(k)) continue;
-    if (Array.isArray(v)) {
-      out[k] = v.map((item) =>
-        item && typeof item === "object" ? sanitizeGeminiSchema(item as Record<string, unknown>) : item
-      );
-    } else if (v && typeof v === "object") {
-      out[k] = sanitizeGeminiSchema(v as Record<string, unknown>);
-    } else {
-      out[k] = v;
-    }
+    if (k === "const") { if (typeof v === "string" || typeof v === "number") out.enum = [v]; }
+    else if (k === "enum" || k === "required") out[k] = v;
+    else if (k === "properties" || k === "$defs") {
+      // Keys here are names, which can look like keywords.
+      out[k] = Object.fromEntries(Object.entries(v as object).map(([name, child]) => [name, convert(child)]));
+    } else if (KEPT.has(k)) out[k] = convert(v);
   }
-  return out;
+  const extra = out.additionalProperties;
+  if (out.type === "object" && !out.properties && (extra === undefined || (extra && typeof extra === "object" && !Object.keys(extra).length))) {
+    out.additionalProperties = true;
+  }
+  const limits = LIMITS.filter((k) => schema[k] !== undefined && Math.abs(Number(schema[k])) !== Number.MAX_SAFE_INTEGER)
+    .map((k) => `${k} ${schema[k]}`);
+  if (limits.length) out.description = [out.description, `(${limits.join(", ")})`].filter(Boolean).join(" ");
+  return alternatives(schema, out);
+}
+
+/**
+ * Gemini has no if/then, and it often leaves out a field that only one action
+ * needs. Offer two exact shapes instead: that action with its fields, or any
+ * other action without them.
+ */
+function alternatives(schema: Record<string, unknown>, out: Record<string, unknown>): Record<string, unknown> {
+  const [name, when] = Object.entries((schema.if as { properties?: Record<string, { const?: unknown }> } | undefined)?.properties ?? {})[0] ?? [];
+  const needs = (schema.then as { required?: string[] } | undefined)?.required;
+  const props = out.properties as Record<string, Record<string, unknown>> | undefined;
+  const choices = name && props?.[name]?.enum;
+  if (!name || !props || !needs || !Array.isArray(choices) || !choices.includes(when?.const)) return out;
+  const rest = Object.fromEntries(Object.entries(props).filter(([key]) => !needs.includes(key)));
+  const required = (out.required as string[] | undefined) ?? [];
+  return { anyOf: [
+    { ...out, properties: { ...props, [name]: { ...props[name], enum: [when!.const] } }, required: [...new Set([...required, ...needs])] },
+    { ...out, properties: { ...rest, [name]: { ...props[name], enum: choices.filter((choice) => choice !== when!.const) } } },
+  ] };
 }

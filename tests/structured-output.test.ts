@@ -182,7 +182,7 @@ describe("Structured output: strategy ladder selection with wire evidence", () =
     assert.deepEqual(res.parsed_json, ENVELOPE);
   });
 
-  it("native_schema sends the schema on the wire (openai json_schema, google sanitized responseSchema)", async () => {
+  it("native_schema sends the schema on the wire (openai json_schema, google responseJsonSchema)", async () => {
     process.env.SO_OPENAI_KEY = TEST_KEY;
     process.env.SO_GOOGLE_KEY = TEST_KEY;
 
@@ -212,7 +212,7 @@ describe("Structured output: strategy ladder selection with wire evidence", () =
     assert.equal(gRes.strategy_used, "native_schema");
     const gen = gCaptured[0].body.generationConfig as Record<string, unknown>;
     assert.equal(gen.responseMimeType, "application/json");
-    assert.deepEqual(gen.responseSchema, { type: "object", properties: { answer: { type: "number" } }, required: ["answer"] });
+    assert.deepEqual(gen.responseJsonSchema, { type: "object", properties: { answer: { type: "number" } }, required: ["answer"], additionalProperties: false });
     assert.deepEqual(gRes.parsed_json, { answer: 42 });
   });
 

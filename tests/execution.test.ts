@@ -192,12 +192,13 @@ describe("autonomous planning", () => {
     "removes the check from": (g) => g.map(({ check: _, ...rest }) => rest),
     "removes human approval from": (g) => g.map(({ requires_human: _, ...rest }) => rest),
   })) {
-    it(`rejects a model plan that ${name} a required gate`, async (t) => {
+    it(`restores a required gate when a model plan ${name} it`, async (t) => {
       const env = setup(t, fix, { plan: (suggested) => ({ ...suggested, gates: change(suggested.gates) }) });
       const run = await env.auto({ init: { ...env.init, execution: { ...env.init.execution, required_gates: [{ ...testsPass, requires_human: true }] } } });
-      assert.equal(run.status, "failed");
-      assert.match(run.failure_reason!, /must preserve required gate "tests_pass"/);
-      assert.equal(env.coordinator.getSwarm(run.swarm_id).tool_log!.length, 0);
+      assert.equal(run.status, "awaiting_human", run.failure_reason);
+      const gate = env.coordinator.getSwarm(run.swarm_id).blackboard.plan!.gates.find((g) => g.gate_id === "tests_pass")!;
+      assert.deepEqual(gate.check, testsPass.check);
+      assert.equal(gate.requires_human, true);
     });
   }
 });
@@ -751,7 +752,8 @@ describe("suite reports", () => {
         return plan;
       } });
       const run = await env.auto({ init: { ...env.init, execution: { workspace: "app", required_gates: [gate] } } });
-      assert.match(run.failure_reason ?? "", /unapproved report/);
+      if (add) assert.match(run.failure_reason ?? "", /unapproved report/);
+      else assert.deepEqual(env.coordinator.getSwarm(run.swarm_id).blackboard.plan!.gates[0].check, gate.check);
     }
   });
   it("counts outcomes, rejects unsafe or malformed reports and applies thresholds", () => {

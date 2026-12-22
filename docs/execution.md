@@ -154,6 +154,8 @@ Run `npx --no-install tsx scripts/change-review.ts` to exercise scripted detecti
 
 One live run used `gemini-4-neon` with medium thinking on December 22, 2026 (11 calls, 28 seconds). Checked by hand, it reported the stale field, the missing validation and the duplicated helper. It didn't report the inconsistent errors or the missing test. At the time, different findings on the same line were merged, which may have hidden one. It also found an unplanned defect that is real: names made only of spaces pass the check. One small run says little about larger changes.
 
+After that merging was fixed, a second run took 11 calls. Checked by hand, it caught four of the five planted defects, now including the missing test. It only partly caught the inconsistent errors, although the script counts all five. Its two unplanned findings are real and minor, and it reported nothing on the clean file.
+
 ## Batched review
 
 Set `"limits": { "review_batch_size": 4 }` at initialization. The integer range is 1 through 4 and the default is 1. The limit persists with the swarm. Manual review is unchanged.
@@ -198,7 +200,7 @@ Pass the same `execution` settings to `swarm_resume` again. The server doesn't t
 - There are no CPU, memory or network limits.
 - A command that leaves a process running fails, and its workspace stays locked until you stop that process and restart the server. On Windows, the server can't detect a leftover process that has also closed its output.
 - A task retried after a provider error starts again with the files its earlier attempt changed.
-- Tool use is tested with mock models and stubbed provider responses, not live providers.
+- Automated tests use mock models and stubbed provider responses. Tool use has been tried live only with `gemini-4-neon`, in the [small swarm](communication.md#live-runs) and earlier checks.
 
 ### Output limits
 

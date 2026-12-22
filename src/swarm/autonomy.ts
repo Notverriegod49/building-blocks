@@ -165,6 +165,10 @@ interface RunContext {
   drainChain: Promise<unknown>;
   /** Paid answers in flight, by question ID. */
   answering: Map<string, Promise<void>>;
+  /** Lead loops still running, by team. */
+  leads: Map<string, Promise<void>>;
+  /** Upstream teams each lead is waiting for. */
+  waiting: Map<string, string[]>;
 }
 
 function drainQueue(ctx: RunContext): Promise<number> {
@@ -424,7 +428,7 @@ async function driveRun(
           : 120_000,
     }
   );
-  const ctx: RunContext = { abort: opts.abort, coordinator, internals, sw, state, guard, opts: resolved, drainChain: Promise.resolve(), answering: new Map() };
+  const ctx: RunContext = { abort: opts.abort, coordinator, internals, sw, state, guard, opts: resolved, drainChain: Promise.resolve(), answering: new Map(), leads: new Map(), waiting: new Map() };
   // The asker may still be working, so answer now rather than when it finishes.
   coordinator.questionHandlers.set(sw, asker => { void answerQuestions(ctx, asker).catch(() => undefined); });
 
@@ -739,6 +743,22 @@ function applyDecisionMessages(ctx: RunContext, from: string, messages?: Array<{
 // Orchestrator: planning
 // ---------------------------------------------------------------------------
 
+/** Put back what a submitted plan left out of a required gate. The plan may add to one but never weaken it. */
+function restoreRequiredGates(plan: SwarmPlan, required: AcceptanceGate[]): void {
+  if (!Array.isArray(plan.gates)) return;
+  for (const gate of structuredClone(required)) {
+    const at = plan.gates.findIndex((g) => g?.gate_id === gate.gate_id);
+    if (at < 0) {
+      plan.gates.push(gate);
+      continue;
+    }
+    const { teams: _teams, ...proposed } = plan.gates[at];
+    const extra = (Array.isArray(proposed.criteria) ? proposed.criteria : []).filter((c) => !gate.criteria.includes(c));
+    plan.gates[at] = { ...proposed, ...gate, criteria: [...gate.criteria, ...extra],
+      phase: gate.phase, requires_human: gate.requires_human || proposed.requires_human };
+  }
+}
+
 async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffing?: StaffingTargets): Promise<void> {
   const { sw, internals, coordinator, state } = ctx;
   const orchestrator = sw.orchestrator;
@@ -784,6 +804,7 @@ async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffin
         classification: sw.classification,
         limits: sw.limits,
         suggested_plan: plan ?? null,
+        required_gates: plan ? undefined : sw.plan_requirements?.gates,
         requires_meta_prompt: sw.classification.requires_meta_prompt,
         minimum_gate_trust: sw.config.minimum_gate_trust,
         model_selection: sw.config.model_selection,
@@ -795,6 +816,7 @@ async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffin
       if (d.action === "abort") return;
       const candidate = d.action === "approve_suggested" ? plan : d.plan as unknown as SwarmPlan;
       if (!candidate) throw new InvalidDecision("No suggested plan. Use submit_plan.", "plan");
+      restoreRequiredGates(candidate, sw.plan_requirements?.gates ?? []);
       internals.validatePlan(sw, candidate, ctx.opts, true);
     }
   );
@@ -840,7 +862,8 @@ function leadContext(ctx: RunContext, teamId: string, mail: MailWindow): Record<
     produces: team.produces,
     consumes: team.consumes,
     specialists: team.specialists.map((s) => ({ agent_id: s.agent_id, role_id: s.role_id, title: s.title, status: s.status, ...(sw.execution ? { tools: s.tool_allowlist } : {}) })),
-    contracts: contracts.map((c) => ({ contract_id: c.contract_id, from_team: c.from_team, to_team: c.to_team, artifact: c.artifact, format: c.format })),
+    contracts: contracts.map((c) => ({ contract_id: c.contract_id, from_team: c.from_team, to_team: c.to_team, artifact: c.artifact, format: c.format,
+      ...(ctx.leads.has(c.from_team) && c.from_team !== teamId ? { upstream_still_working: true } : {}) })),
     upstream_artifacts: collectUpstreamArtifacts(sw, teamId),
     existing_tasks: team.tasks.map((id) => ({ task_id: id, objective: redactSecrets(sw.tasks[id].spec.objective).slice(0, 160), status: sw.tasks[id].status })),
     mailbox: mailContext(mail.messages),
@@ -1063,7 +1086,40 @@ function missingRequiredWork(sw: SwarmRecord, state: AutonomyState, teamId: stri
   return missing;
 }
 
-async function runLeadLoop(ctx: RunContext, teamId: string, forceFollowUp = false): Promise<void> {
+function acceptedUpstream(sw: SwarmRecord, teamId: string): string {
+  return JSON.stringify(Object.values(collectUpstreamArtifacts(sw, teamId)).flatMap((list) => list.map((a) => a.task_id)));
+}
+
+/**
+ * A lead asked for input. If contracted upstream teams are still working, wait
+ * for them. Returns true when the lead has accepted work it had not seen.
+ */
+async function waitForUpstream(ctx: RunContext, teamId: string, seen: string): Promise<boolean> {
+  const { sw, waiting, leads, internals } = ctx;
+  // Two leads that wait for each other would never finish.
+  const waitsForUs = (id: string): boolean => (waiting.get(id) ?? []).some((next) => next === teamId || waitsForUs(next));
+  const upstream = [...new Set(Object.values(sw.blackboard.contracts).filter((c) => c.to_team === teamId).map((c) => c.from_team))]
+    .filter((id) => id !== teamId && leads.has(id) && !waitsForUs(id));
+  if (upstream.length) {
+    internals.emit(sw, "autonomy_lead_waiting", { team_id: teamId, upstream });
+    waiting.set(teamId, upstream);
+    await Promise.allSettled(upstream.map((id) => leads.get(id)));
+    waiting.delete(teamId);
+  }
+  return !sw.final && acceptedUpstream(sw, teamId) !== seen;
+}
+
+function runLeadLoop(ctx: RunContext, teamId: string, forceFollowUp = false): Promise<void> {
+  const run = leadLoop(ctx, teamId, forceFollowUp);
+  ctx.leads.set(teamId, run);
+  const done = () => { if (ctx.leads.get(teamId) === run) ctx.leads.delete(teamId); };
+  run.then(done, done);
+  return run;
+}
+
+async function leadLoop(ctx: RunContext, teamId: string, forceFollowUp: boolean): Promise<void> {
+  // Let sibling loops register, so this lead can see which teams are working.
+  await Promise.resolve();
   const { sw, internals, state } = ctx;
   const team = sw.teams[teamId];
   const lead = team?.lead;
@@ -1073,7 +1129,7 @@ async function runLeadLoop(ctx: RunContext, teamId: string, forceFollowUp = fals
     throw new Error(`No follow-up rounds remain for rework in "${teamId}".`);
   }
 
-  if (!state.lead_plans[teamId] || state.lead_plans[teamId].length === 0) {
+  while (!state.lead_plans[teamId]?.length) {
     // An empty plan handles the request in decomposition itself.
     forceFollowUp = false;
     // The initial decomposition is lead round 1. Record it before the call so
@@ -1081,6 +1137,7 @@ async function runLeadLoop(ctx: RunContext, teamId: string, forceFollowUp = fals
     // a resumed re-decompose (crash before the plan was persisted) on round 1
     // instead of consuming another round.
     state.lead_rounds[teamId] ??= 1;
+    const seen = acceptedUpstream(sw, teamId);
     const mail = collectMailWindow(sw, lead.agent_id, state.mailbox_cursors);
     const decision = await reasoningCall<LeadTasksDecision>(
       ctx,
@@ -1092,7 +1149,8 @@ async function runLeadLoop(ctx: RunContext, teamId: string, forceFollowUp = fals
           "Decompose your team mandate into narrow one-pass specialist tasks (one per specialist where possible).",
           "A truncated upstream artifact carries an artifact_ref. The runtime lets a tool-capable specialist read the full text when the ref is in its inputs.",
           "Use depends_on_local (indices into your tasks array) to order dependent work; the runtime injects accepted upstream artifacts automatically.",
-          "action: dispatch_tasks | request_input (ask orchestrator) | escalate (contract conflict/missing input) | complete (nothing to do).",
+          "upstream_still_working marks a contract whose producer has not finished. Dispatch what does not need it, or choose request_input to wait for the accepted result.",
+          "action: dispatch_tasks | request_input (wait for upstream work or ask the orchestrator) | escalate (contract conflict/missing input) | complete (nothing to do).",
         ],
         leadContext(ctx, teamId, mail)
       ),
@@ -1107,6 +1165,7 @@ async function runLeadLoop(ctx: RunContext, teamId: string, forceFollowUp = fals
     applyDecisionMessages(ctx, lead.agent_id, decision.messages);
     internals.emit(sw, "autonomy_lead_decomposed", { team_id: teamId, action: decision.action, tasks: decision.tasks?.length ?? 0 });
 
+    if (decision.action === "request_input" && await waitForUpstream(ctx, teamId, seen)) continue;
     if (decision.action === "escalate" || decision.action === "request_input") {
       const reason = `${decision.action}: ${decision.rationale}`;
       state.escalations.push({ team_id: teamId, reason });
@@ -1138,6 +1197,7 @@ async function runLeadLoop(ctx: RunContext, teamId: string, forceFollowUp = fals
     if (!forceFollowUp && mail.messages.length === 0 && !blocked.some((t) => canResolve(ctx, t))) break;
     forceFollowUp = false;
     round += 1;
+    const seen = acceptedUpstream(sw, teamId);
 
     const decision = await reasoningCall<LeadTasksDecision>(
       ctx,
@@ -1170,6 +1230,10 @@ async function runLeadLoop(ctx: RunContext, teamId: string, forceFollowUp = fals
     applyDecisionMessages(ctx, lead.agent_id, decision.messages);
     internals.emit(sw, "autonomy_lead_round", { team_id: teamId, round, action: decision.action });
 
+    if (decision.action === "request_input" && await waitForUpstream(ctx, teamId, seen)) {
+      forceFollowUp = true;
+      continue;
+    }
     if (decision.action === "escalate" || decision.action === "request_input") {
       const reason = `${decision.action}: ${decision.rationale}`;
       state.escalations.push({ team_id: teamId, reason });
