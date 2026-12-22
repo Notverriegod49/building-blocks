@@ -590,6 +590,26 @@ building-blocks/
 | `marketing_campaign` | CMO / Creative Director | 5 | 4/8 · 5/14 · 5/15 · 5/18 |
 | `game_design` | Game Director | 7 | 4/9 · 6/15 · 6/18 · 7/22 |
 
+### Limits and retention
+
+Swarm limits must be positive integers, except for the boolean `require_gate_evidence`. Initialization and recovery enforce these ceilings.
+
+| Limit | Maximum |
+|---|---:|
+| `max_teams` | 128 |
+| `max_specialists_per_team` | 128 |
+| `max_concurrent_specialists` | 256 |
+| `max_review_rounds` | 100 |
+| `token_budget_total` | 100,000,000 |
+| `timeout_seconds_per_task` | 86,400 |
+| `max_tool_iterations` | 256 |
+
+Model limits allow up to 1,024 concurrent requests, 1,000,000 requests per minute and 500,000,000 tokens per minute. These are configuration bounds. They do not add rate enforcement.
+
+Each coordinator retains the last 128 eligible finished swarms in completion order. Open swarms, active runs, queued jobs, running or queued tasks and pending merges stay in memory. A failed checkpoint write also keeps the record in memory. Cleanup runs on final saves and when listing swarms. It releases the checkpoint lock and leaves the file intact. Use `swarm_resume` with the saved path to reopen a finished swarm. Without a checkpoint, eviction permanently removes detailed results and history. Set `checkpoint_path` for manual runs you need to keep. Autonomous runs save automatically unless you opt out. Background job summaries and event metadata have their own retention window.
+
+**Migration.** Use a distinct custom ID with `swarm_register_profile`. Only operator configuration can override built-ins. For `output_schema`, use RE2 syntax for `pattern` and `patternProperties` (up to 1,024 UTF-16 code units per pattern). Replace lookarounds and backreferences with separate constraints. RE2JS matches in linear time for a fixed pattern without native dependencies. Its syntax and Unicode semantics can differ from JavaScript. Update incompatible limits and patterns before submitting work or recovering an older checkpoint.
+
 Default limits (`DEFAULT_LIMITS` in `src/routing/router.ts`): `max_teams: 12`, `max_specialists_per_team: 8`, `max_concurrent_specialists: 16`, `max_review_rounds: 3`, `token_budget_total: 500000`, `timeout_seconds_per_task: 120`, `max_tool_iterations: 12`.
 
 ---

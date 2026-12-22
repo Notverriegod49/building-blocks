@@ -4,7 +4,16 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ## Unreleased
 
+### Changed
+
+- Keep the latest 128 eligible finished swarms per coordinator. Evicted runs without checkpoints lose their detailed history. Save a checkpoint for later access.
+- **Migration.** Check the [numeric ceilings and schema pattern requirements](README.md#limits-and-retention) before initialization or recovery. Rewrite patterns unsupported by RE2JS and use custom profile IDs for tool registration. Commands with more than 1 MiB of output now return an omission notice.
+
 ### Security
+
+- Redact checkpoint strings and keys before JSON encoding, recognize additional credential formats and redact before clipping output.
+- Enforce the 10 MiB HTTP response cap while reading success and error bodies. Bound schema regex matching with RE2JS and prevent tool overrides of built-in profiles.
+- Mark review, integration and dependency content as untrusted data in prompts.
 
 - Bound provider credentials to approved origins, blocked unapproved internal keyless destinations and disabled provider redirects. Tool calls and edited checkpoints could previously direct server environment values to arbitrary endpoints.
 - **Migration.** If a tool supplies a custom `base_url` and `api_key_env`, [approve the pair](README.md#approve-a-custom-provider) in the operator config under `models` or `credentials` and restart before registering or resuming. Use HTTPS except on loopback.
