@@ -49,7 +49,7 @@ import {
   type UpstreamArtifactView,
 } from "../prompts/assembler.js";
 import { buildDataDisclosure, redactData, redactSecrets, trackSecretEnvVar, validateApiKeyEnvName, validateBaseUrl, validateSafeIdentifier } from "../security.js";
-import { BudgetTracker, CallPipeline, budgetTrackerOptionsFromConfig } from "../routing/pipeline.js";
+import { BudgetTracker, CallPipeline, checkEmbeddedSchemas, checkSchemaPatterns, budgetTrackerOptionsFromConfig } from "../routing/pipeline.js";
 import { DEFAULT_LIMITS, ModelRouter, normalizeSwarmConfig } from "../routing/router.js";
 import { ExecutionRuntime, publicError, type ExecutionConfig } from "../tools/workspace.js";
 import { artifactRef, callTool, grantedTools, toolsForTask, validateGrants, type TaskTools } from "../tools/specialist-tools.js";
@@ -688,6 +688,7 @@ export class SwarmCoordinator {
     const warnings: string[] = [];
     if (plan.swarm_id !== sw.swarm_id) errors.push(`Plan belongs to a different swarm. Set swarm_id to "${sw.swarm_id}".`);
     try {
+      checkEmbeddedSchemas(plan);
       indexGateResults(plan.gates);
     } catch (e) {
       errors.push((e as Error).message);
@@ -1019,6 +1020,7 @@ export class SwarmCoordinator {
      */
     task_id?: string;
   }): Promise<TaskRecord> {
+    checkSchemaPatterns(params.task.output_schema);
     const sw = this.getSwarm(params.swarm_id);
     this.assertOpen(sw);
     this.assertExecutionAuthorized(sw);
@@ -2703,6 +2705,8 @@ export class SwarmCoordinator {
         `Checkpoint "${sourcePath}" uses schema_version ${rec.schema_version}, newer than supported ${CHECKPOINT_SCHEMA_VERSION}.`
       );
     }
+    checkEmbeddedSchemas(rec.blackboard?.plan);
+    checkEmbeddedSchemas(rec.blackboard?.kv?.autonomy);
     const validStatuses = new Set(Object.keys(TASK_TRANSITIONS));
     const tasks = rec.tasks as Record<string, TaskRecord>;
     for (const [key, task] of Object.entries(tasks)) {
@@ -2715,6 +2719,7 @@ export class SwarmCoordinator {
       if (!task.spec || typeof task.spec !== "object") {
         throw new Error(`Checkpoint "${sourcePath}" task "${key}" is missing its spec.`);
       }
+      checkSchemaPatterns(task.spec.output_schema);
       const deps = task.spec.depends_on;
       if (deps === undefined) continue;
       if (!Array.isArray(deps) || deps.some((d) => typeof d !== "string")) {

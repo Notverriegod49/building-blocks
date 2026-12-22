@@ -262,3 +262,20 @@ it("redacts checkpoint leaves and keys without breaking resume", async () => {
   assert.deepEqual(values.slice(0, 3), [false, null, 3]);
   assert.match(values[3], /REDACTED/);
 });
+
+it("checks output patterns in plans, manual dispatch and resumed tasks", async () => {
+  const { c } = newCoord();
+  const swarm_id = await initWithCheckpoint(c, "patterns.json");
+  const output_schema = { pattern: "(?=unsafe)" };
+  const args = { swarm_id, team_id: "alpha", specialist_role: "worker", execute: false };
+  await assert.rejects(c.dispatchTask({ ...args, task: { ...spec("work"), output_schema } }), /RE2/);
+  const t = await c.dispatchTask({ ...args, task: spec("work") });
+  const cp = readCheckpoint("patterns.json");
+  cp.blackboard.plan.output_schema = output_schema;
+  writeCheckpoint("patterns.json", cp);
+  await assert.rejects(newCoord().c.resumeSwarm("patterns.json"), /RE2/);
+  delete cp.blackboard.plan.output_schema;
+  cp.tasks[t.task_id].spec.output_schema = output_schema;
+  writeCheckpoint("patterns.json", cp);
+  await assert.rejects(newCoord().c.resumeSwarm("patterns.json"), /RE2/);
+});

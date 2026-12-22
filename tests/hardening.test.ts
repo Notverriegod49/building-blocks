@@ -41,3 +41,28 @@ it("redacts before shortening provider errors", async (t) => {
   t.mock.method(globalThis, "fetch", async () => new Response(" ".repeat(492) + "ghp_" + fake, { status: 400 }));
   await assert.rejects(httpJsonPost("https://invalid.test", {}, {}, ctx), (e: Error) => !e.message.includes("FAKE"));
 });
+
+import { CallPipeline, checkSchemaPatterns } from "../src/routing/pipeline.js";
+import { ProfileRegistry } from "../src/profiles/registry.js";
+
+it("uses RE2 for values and property names and rejects unsupported syntax up front", () => {
+  const pipeline = new CallPipeline(null as never, null as never);
+  const matches = (schema: object, data: unknown) => pipeline["validateSchema"](schema, data).ok;
+  const input = "a".repeat(5000) + "!";
+  assert.equal(matches({ pattern: "^(a+)+$" }, input), false);
+  assert.equal(matches({ patternProperties: { "^(a+)+$": false } }, { [input]: 1 }), true);
+  assert.equal(matches({ patternProperties: { "^foo": false } }, { foobar: 1 }), false);
+  assert.equal(matches({ pattern: "[a-z]+[0-9]$" }, "123abc4"), true);
+  assert.throws(() => checkSchemaPatterns({ $defs: { item: { pattern: "(?=x)" } } }), /RE2/);
+  assert.throws(() => checkSchemaPatterns({ patternProperties: { "(a)\\1": true } }), /RE2/);
+});
+
+it("protects built-ins while allowing custom updates and operator overrides", () => {
+  const registry = new ProfileRegistry();
+  const profile = registry.list()[0];
+  assert.throws(() => registry.registerCustom(profile), /built-in/);
+  assert.equal(registry.register(profile).replaced, true);
+  const custom = { ...profile, profile_id: "my_custom" };
+  assert.equal(registry.registerCustom(custom).replaced, false);
+  assert.equal(registry.registerCustom(custom).replaced, true);
+});

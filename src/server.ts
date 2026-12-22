@@ -536,7 +536,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     },
     async (args) => {
       try {
-        return jsonText(coordinator.profiles.register(args.profile as unknown as RoleProfile));
+        return jsonText(coordinator.profiles.registerCustom(args.profile as unknown as RoleProfile));
       } catch (e) {
         return errorResult(e);
       }

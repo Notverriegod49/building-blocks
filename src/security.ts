@@ -117,7 +117,7 @@ export function redactSecrets(input: string, extraSecrets: string[] = []): strin
   out = redactPem(out)
     .replace(/\bBearer\s+[\w.~+/-]+=*/gi, "Bearer [REDACTED]")
     .replace(/(:\/\/[^:/@\s]*:)[^/@\s]+@/g, "$1[REDACTED]@")
-    .replace(/((?:api[_-]?key|authorization|token|secret|secret_access_key)["']?\s*[:=]\s*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[\w.~+/-]{8,}=*)/gi,
+    .replace(/((?:api[_-]?key|authorization|token|secret|secret_access_key)["']?\s*[:=]\s*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[\w.~+/-]{8,}=*(?![\w.~+/=(\-]))/gi,
       (_, prefix: string) => prefix + '"[REDACTED]"');
   for (const pattern of SECRET_PATTERNS) out = out.replace(pattern, "[REDACTED]");
   return out;
