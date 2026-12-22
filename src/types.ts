@@ -359,8 +359,8 @@ export interface GateEvidence {
   checked_at: string;
 }
 
-/** What a gate result rests on. Only "executable" was verified by the runtime. */
-export type GateTrust = "executable" | "human_asserted" | "host_asserted" | "model_asserted" | "issue_scan" | "none";
+/** What a gate result rests on. Verified human decisions and executable checks have distinct sources. */
+export type GateTrust = "human_verified" | "executable" | "human_asserted" | "host_asserted" | "model_asserted" | "issue_scan" | "none";
 
 export interface RubricScore {
   name: string;
@@ -369,6 +369,9 @@ export interface RubricScore {
 }
 
 export interface GateResult {
+  signed_decision?: string;
+  approval_request?: string;
+  approver?: { name: string; fingerprint: string; signed_at: string };
   scores?: RubricScore[];
   judge_alias?: string;
   gate_id: string;
@@ -872,6 +875,7 @@ export interface SwarmRecord {
   /** Counts file writes and commands, so older gate evidence can be recognized. */
   workspace_revision?: number;
   tool_log?: ToolLogEntry[];
+  approval_challenges?: Record<string, { nonce: string; expires: number; digest: string }>;
   gate_evidence?: Record<string, GateEvidence>;
   /** Last persisted budget snapshot, used to restore accounting on recovery. */
   budget_snapshot?: BudgetSnapshot;

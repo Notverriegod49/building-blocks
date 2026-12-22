@@ -38,6 +38,10 @@ function loadConfigFile(): {
 }
 
 async function main() {
+  if (["approve", "approver"].includes(process.argv[2])) {
+    const { approvalCommand } = await import("./approval-cli.js");
+    return approvalCommand(process.argv.slice(2));
+  }
   if (process.argv.includes("--http")) {
     const { runGateway } = await import("./gateway/http.js");
     return runGateway();
