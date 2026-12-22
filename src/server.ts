@@ -501,7 +501,9 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
         swarm_id: z.string(),
         summary: z.string().optional(),
         gate_results: z
-          .array(z.object({ gate_id: z.string(), passed: z.boolean(), notes: z.string().optional() }))
+          .array(z.object({ gate_id: z.string(), passed: z.boolean(), notes: z.string().optional(),
+            scores: z.array(z.strictObject({ name: z.string(), value: z.union([z.boolean(), z.int()]), reason: z.string() })).optional(),
+          }))
           .optional(),
         handoff_notes: z.record(z.string(), z.string()).optional(),
       },

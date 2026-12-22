@@ -1,3 +1,4 @@
+import { redactSecrets } from "../security.js";
 import { InvalidDecision } from "../decision-errors.js";
 import type { AcceptanceGate, FinalDeliverable, GatePolicy } from "../types.js";
 
@@ -42,10 +43,37 @@ export function trustProblems(policy: GatePolicy | undefined, gates: AcceptanceG
   const problems: string[] = [];
   for (const gate of gates) {
     const result = results?.find(r => r.gate_id === gate.gate_id);
-    const executable = gate.check && (!results || result?.evidence?.passed);
-    const human = policy === "executable_or_human" && gate.requires_human && !gate.check &&
+    const executable = !gate.rubric && gate.check && (!results || result?.evidence?.passed);
+    const human = !gate.rubric && policy === "executable_or_human" && gate.requires_human && !gate.check &&
       (!results || result?.trust === "human_asserted");
     if (!executable && !human) problems.push(`Gate "${gate.gate_id}" does not satisfy minimum_gate_trust=${policy}.`);
   }
   return problems;
+}
+
+/** Never accept a judge's overall verdict. Match by name, independent of order. */
+export function scoreRubric(gate: AcceptanceGate, entries: Evidence["scores"], trust: "model_asserted" | "host_asserted"): Evidence {
+  const criteria = gate.rubric!;
+  if (!Array.isArray(entries) || entries.length !== criteria.length) throw new InvalidDecision("Expected one score per criterion.");
+  const pending = new Map(criteria.map(c => [c.name, c]));
+  const failed: string[] = [];
+  const scores = entries.map(entry => {
+    const c = pending.get(entry?.name);
+    if (!c) throw new InvalidDecision("Unknown or duplicate rubric criterion.");
+    pending.delete(c.name);
+    const { value, reason } = entry;
+    if (typeof reason !== "string" || !reason.trim()) throw new InvalidDecision("Each criterion needs a reason.");
+    if (c.max === undefined) {
+      if (typeof value !== "boolean") throw new InvalidDecision("Expected a boolean for " + c.name);
+      if (!value) failed.push(c.name);
+    } else {
+      if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > c.max) {
+        throw new InvalidDecision("Score out of range for " + c.name);
+      }
+      if (value < c.threshold!) failed.push(c.name);
+    }
+    return { name: c.name, value, reason: redactSecrets(reason).slice(0, 500) };
+  });
+  return { gate_id: gate.gate_id, passed: !failed.length, trust, scores,
+    notes: failed.length ? "Failed criteria: " + failed.join(", ") : "All rubric criteria passed." };
 }

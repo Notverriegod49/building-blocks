@@ -787,6 +787,7 @@ export interface AutonomyState {
   mailbox_cursors: Record<string, number>;
   human_gates: Record<string, { passed: boolean; notes?: string; rework_round?: number }>;
   escalations: Array<{ team_id: string; task_id?: string; reason: string }>;
+  rubric_results?: { fingerprint: string; results: GateResult[] };
   last_gate_results?: GateResult[];
   gate_fingerprint?: string;
   notes: string[];

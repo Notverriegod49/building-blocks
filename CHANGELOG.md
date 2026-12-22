@@ -6,6 +6,8 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ### Added
 
+- Rubric gates with per-criterion judgments, model or host attribution and runtime scoring.
+
 - Command gates can require fresh JUnit XML or JSON test counts and enforce thresholds.
 
 - Optional autonomous `limits.review_batch_size` (1 to 4, default 1), with per-task review evidence, context checks and single-review fallback. The efficiency benchmark compares both modes.

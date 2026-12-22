@@ -46,6 +46,9 @@ export const planSchema = z.strictObject({
     phase: z.enum(["INIT", "CLASSIFY", "PLAN", "CONTRACT", "SPAWN", "EXECUTE", "REVIEW",
       "INTEGRATE", "FINAL_GATE", "DELIVER", "TERMINATED"]).optional(),
     check: gateCheckSchema.optional(),
+    rubric: z.array(z.strictObject({
+      name: id, max: z.int().positive().optional(), threshold: count.optional(),
+    })).min(1).max(32).optional(),
   })),
   style_guide: dictionary,
   adaptation_notes: strings.optional(),
@@ -54,7 +57,16 @@ export const planSchema = z.strictObject({
 /** Every structural problem, addressed by field path. Empty when the shape is valid. */
 export function planIssues(plan: unknown): string[] {
   const result = planSchema.safeParse(plan);
-  return result.success ? [] : issuePaths(result.error);
+  if (!result.success) return issuePaths(result.error);
+  return result.data.gates.flatMap(g => {
+    if (!g.rubric) return [];
+    if (g.check || g.requires_human) return [`Gate ${g.gate_id} must separate rubric, check and human approval.`];
+    if (new Set(g.rubric.map(c => c.name)).size !== g.rubric.length ||
+        g.rubric.some(c => c.max === undefined ? c.threshold !== undefined : c.threshold === undefined || c.threshold > c.max)) {
+      return [`Gate ${g.gate_id} requires unique rubric names and a threshold within each score range.`];
+    }
+    return [];
+  });
 }
 
 export function issuePaths(error: z.ZodError): string[] {

@@ -683,3 +683,16 @@ describe("suite reports", () => {
     assert.throws(() => evaluateSuite('{"passed":1}', report));
   });
 });
+
+it("requires complete host rubric scores even without strict evidence", async t => {
+  const gate: AcceptanceGate = { gate_id: "quality", owner: "orchestrator", criteria: [], rubric: [{ name: "clear" }] };
+  const env = setup(t, () => submit(), { profile: profile({ acceptance_gates: [gate] }) });
+  const { swarm_id, dispatch } = await env.manual({ workspace: "app" });
+  const task = await dispatch();
+  await env.coordinator.reviewTask({ swarm_id, task_id: task.task_id, verdict: "accept" });
+  const merge = (value?: boolean) => env.coordinator.mergeSwarm({ swarm_id, gate_results: [{ gate_id: "quality", passed: true,
+    scores: value === undefined ? undefined : [{ name: "clear", value, reason: "Reviewed" }] }] });
+  assert.throws(() => merge(), /Missing rubric/);
+  assert.throws(() => merge(false), /Failed criteria/);
+  assert.equal(merge(true).gate_results[0].trust, "host_asserted");
+});

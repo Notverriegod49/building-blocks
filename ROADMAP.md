@@ -79,7 +79,7 @@ Configured commands currently run with your user's permissions and are not sandb
 |---|---|
 | 2.1 Command and file gates, run by the server, with stored evidence and a `trust` label | ✅ |
 | 2.1 Test-suite gates with parsed results and thresholds | ✅ |
-| 2.1 Rubric gates judged by a model, always labelled as lower trust | ⏭️ |
+| 2.1 Rubric gates judged by a model, always labelled as lower trust | ✅ |
 | 2.1 Minimum trust policy, such as "every deliverable needs an executable gate" | ✅ |
 | 2.2 Enforce that a reviewer isn't the author, optionally from another model family | ✅ |
 | 2.2 Helpers that compare old and new behaviour on the same inputs | ⏭️ |

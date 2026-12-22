@@ -352,7 +352,15 @@ export interface GateEvidence {
 /** What a gate result rests on. Only "executable" was verified by the runtime. */
 export type GateTrust = "executable" | "human_asserted" | "host_asserted" | "model_asserted" | "issue_scan" | "none";
 
+export interface RubricScore {
+  name: string;
+  value: boolean | number;
+  reason: string;
+}
+
 export interface GateResult {
+  scores?: RubricScore[];
+  judge_alias?: string;
   gate_id: string;
   passed: boolean;
   notes?: string;
@@ -386,6 +394,7 @@ export interface ToolLogEntry {
 }
 
 export interface AcceptanceGate {
+  rubric?: Array<{ name: string; max?: number; threshold?: number }>;
   teams?: string[];
   check?: GateCheck;
   gate_id: string;
