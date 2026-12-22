@@ -1,4 +1,4 @@
-import { canReview, recordAuthor, reviewEvidence, verifyAcceptedReview } from "./review.js";
+import { canReview, reviewPolicy, recordAuthor, reviewEvidence, verifyAcceptedReview } from "./review.js";
 import type { ProducedBy } from "../types.js";
 import { deliveryState } from "./partial.js";
 import { ForbiddenDecision, InvalidDecision } from "../decision-errors.js";
@@ -1693,6 +1693,7 @@ export class SwarmCoordinator {
       feedback: params.feedback ?? [],
       timestamp: nowIso(),
     });
+    this.emit(sw, "review_recorded", { task_id: task.task_id, round: task.review_rounds, verdict: params.verdict, ...evidence });
     sw.phase = "REVIEW";
 
     let escalated = false;
@@ -2653,11 +2654,12 @@ export class SwarmCoordinator {
         task_count: t.tasks.length,
       })),
       tasks_summary: { total: tasks.length, by_status: byStatus },
-      reviews: tasks.flatMap(task => task.reviews.map(({ reviewer, round, identity, model_alias, family, independent, different_family }) => ({
-        task_id: task.task_id, round, reviewer, identity: identity ?? "unknown",
-        model_alias: model_alias ?? null, family: family ?? null, independent: independent ?? false,
-        different_family: different_family ?? false,
-      }))),
+      // Counts only. The review_recorded events hold the details.
+      reviews: {
+        total: tasks.reduce((n, t) => n + t.reviews.length, 0),
+        independent: tasks.reduce((n, t) => n + t.reviews.filter(r => r.independent).length, 0),
+        different_family: tasks.reduce((n, t) => n + t.reviews.filter(r => r.different_family).length, 0),
+      },
       open_issues: sw.blackboard.issues.filter((i) => i.status === "open"),
       delivered: delivery.delivered,
       partial: delivery.partial,
@@ -2666,7 +2668,7 @@ export class SwarmCoordinator {
         missing: delivery.partial_delivery.missing,
       },
       decision_retries: getAutonomyState(sw)?.decision_retries ?? 0,
-      review_policy: sw.config.review_policy ?? "different_agent",
+      review_policy: reviewPolicy(sw.config.review_policy),
       minimum_gate_trust: sw.config.minimum_gate_trust,
       failure_reason: getAutonomyState(sw)?.failure_reason ?? null,
       checkpoint_path: sw.checkpoint_path ? checkpointName(sw.checkpoint_path) : null,
@@ -2717,7 +2719,8 @@ export class SwarmCoordinator {
       sw = this.validateCheckpoint(readCheckpoint(safePath), safePath);
       // A caller that relies on the policy names it on every resume, so an
       // edited or missing policy in the file can't weaken it unnoticed.
-      if (sw.config.review_policy !== opts?.review_policy) throw new Error("review_policy does not match the checkpoint.");
+      const saved = reviewPolicy(sw.config.review_policy), given = reviewPolicy(opts?.review_policy);
+      if (saved !== given) throw new Error(`review_policy does not match the checkpoint. It has ${saved}, resume was given ${given}. Pass the policy the run started with.`);
       for (const task of Object.values(sw.tasks)) verifyAcceptedReview(sw.config, task);
       const policy = sw.config.minimum_gate_trust;
       if (policy !== opts?.minimum_gate_trust) {

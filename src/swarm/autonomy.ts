@@ -1,5 +1,5 @@
 import { NoCapableModelError } from "../routing/router.js";
-import { checkReviewer, reviewAliases, ReviewUnavailable } from "./review.js";
+import { checkReviewer, reviewPolicy, reviewAliases, ReviewUnavailable } from "./review.js";
 import type { ProducedBy } from "../types.js";
 import { deliveryState, type PartialDelivery } from "./partial.js";
 import { ForbiddenDecision, InvalidDecision } from "../decision-errors.js";
@@ -337,7 +337,7 @@ export async function runAutonomousSwarm(
 
   if (opts.swarm_id) {
     sw = coordinator.getSwarm(opts.swarm_id);
-    if (opts.init?.review_policy !== undefined && opts.init.review_policy !== sw.config.review_policy) {
+    if (opts.init?.review_policy !== undefined && opts.init.review_policy !== reviewPolicy(sw.config.review_policy)) {
       throw new Error("Cannot change review_policy on continuation.");
     }
     if (opts.init?.minimum_gate_trust !== undefined && opts.init.minimum_gate_trust !== sw.config.minimum_gate_trust) {

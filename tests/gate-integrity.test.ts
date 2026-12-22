@@ -1,4 +1,6 @@
 import { it } from "node:test";
+import { family } from "../src/swarm/review.js";
+import type { SwarmConfig } from "../src/types.js";
 import assert from "node:assert/strict";
 import { writeFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -436,6 +438,9 @@ it("uses the producing fallback family, records the review and enforces policy o
   assert.equal(review.family, "mock:local");
   assert.equal(review.identity, "runtime");
   assert.equal(review.independent, true);
+  assert.deepEqual(c.getStatus(r.swarm_id).reviews, { total: 1, independent: 1, different_family: 1 });
+  const [event] = c.eventPage(r.swarm_id, 0, 10, "review_recorded").events;
+  assert.equal(event.payload.family, "mock:local");
   await assert.rejects(setup().resumeSwarm(checkpoint_path), /review_policy/);
   await assert.rejects(runAutonomousSwarm(c, { swarm_id: r.swarm_id, init: { review_policy: "different_agent" } }), /review_policy/);
   const restored = await setup().resumeSwarm(checkpoint_path, { review_policy: strict.review_policy });
@@ -535,4 +540,14 @@ it("does not send a private review to an untagged model", async () => {
   assert.equal(r.status, "awaiting_human");
   assert.equal(record.status, "awaiting_review");
   assert.deepEqual(calls, []);
+});
+
+it("treats one vendor as one family and lets a gateway entry name its own", () => {
+  const config = { models: {
+    gpt: { provider: "openai", model: "gpt-5" }, o3: { provider: "openai", model: "o3" },
+    claude: { provider: "anthropic", model: "claude-opus" },
+    gateway: { provider: "openai_compatible", model: "gpt-5" },
+    named: { provider: "openai_compatible", model: "gpt-5-mini", family: "OpenAI" },
+  } } as unknown as SwarmConfig;
+  assert.deepEqual(Object.keys(config.models).map(a => family(config, a)), ["openai", "openai", "anthropic", null, "openai"]);
 });

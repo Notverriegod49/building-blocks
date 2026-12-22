@@ -1,6 +1,8 @@
 import type { ModelEntry, ProducedBy, SwarmConfig, TaskRecord } from "../types.js";
 import { estimateModelCost, NoCapableModelError, type ModelRouter } from "../routing/router.js";
 
+export const reviewPolicy = (policy: SwarmConfig["review_policy"]) => policy ?? "different_agent";
+
 export class ReviewUnavailable extends Error {}
 
 function modelKey(entry: ModelEntry) {
@@ -17,6 +19,8 @@ export function family(config: SwarmConfig, alias: string): string | null {
     .map(e => typeof e.family === "string" ? e.family.trim().toLowerCase() : ""));
   if (overrides.size) return overrides.size === 1 ? [...overrides][0] || null : null;
   if (["inherit", "openai_compatible"].includes(entry.provider)) return null;
+  // One vendor is one family, whatever its models are called.
+  if (["openai", "anthropic", "google"].includes(entry.provider)) return entry.provider;
   const stem = entry.model?.trim().toLowerCase().match(/^[a-z]+/)?.[0];
   return stem && stem !== "unknown" ? `${entry.provider}:${stem}` : null;
 }
