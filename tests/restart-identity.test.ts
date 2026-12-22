@@ -518,6 +518,8 @@ describe("Restart identity: mid-execution crash recovery (E2c)", () => {
       const autonomy = windowCp.blackboard.kv.autonomy as { lead_task_ids: Record<string, Array<string | null>> };
       assert.ok(autonomy.lead_task_ids.alpha.includes(t1.task_id), "mapping persisted before dispatch");
       delete windowCp.tasks[t1.task_id];
+      // This snapshot predates task start, so it also predates the runtime intent.
+      windowCp.updates = windowCp.updates?.filter((u: {task: string}) => u.task !== t1.task_id);
       windowCp.teams.alpha.tasks = (windowCp.teams.alpha.tasks as string[]).filter((id: string) => id !== t1.task_id);
       assert.ok(
         !(windowCp.call_logs as Array<{ task_id?: string }>).some((l) => l.task_id === t1.task_id),

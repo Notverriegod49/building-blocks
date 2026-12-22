@@ -533,7 +533,7 @@ type BatchEntry = LeadReviewDecision & { task_id: string; attempt: number };
 
 interface ReviewCall {
   batch?: TaskRecord[];
-  receipts?: Map<string,string[]>;
+  receipts?: Map<string, string[]>;
   aliases?: string[];
   task: TaskRecord;
   result?: ProducedBy;
@@ -1333,7 +1333,7 @@ async function dispatchWave(
           })
         );
         if (cancelled || sw.final) return;
-        await answerQuestions(ctx);
+        await answerQuestions(ctx, record);
         taskIds[index] = record.task_id;
         dispatched.add(index);
         state.lead_dispatched[teamId] = Array.from(dispatched);
@@ -1358,17 +1358,19 @@ async function dispatchWave(
 
 // Never wait for a peer while holding a dispatch slot. Claim before admission
 // so concurrent leads and resumed checkpoints cannot pay twice.
-async function answerQuestions(ctx: RunContext, final = false) {
+async function answerQuestions(ctx: RunContext, completed?: TaskRecord) {
+  const final = !completed;
   const { sw, coordinator, internals, guard } = ctx;
   if (sw.limits.communication === false || !sw.updates) return;
-  for (const q of openQuestions(sw)) {
+  for (const q of openQuestions(sw, completed)) {
     if (q.closed || sw.final) continue;
     const remaining = q.deadline! - Date.now();
     if (remaining <= 0 || q.attempted) {
       if (final || remaining <= 0) unanswered(sw, q);
       continue;
     }
-    const task = Object.values(sw.tasks).reverse().find(t => t.agent_id === q.to && visible(sw,t,q));
+    const task = completed && completed.agent_id === q.to && visible(sw, completed, q)
+      ? completed : Object.values(sw.tasks).reverse().find(t => t.agent_id === q.to && visible(sw, t, q));
     if (!task?.envelope || !["awaiting_review", "accepted"].includes(task.status)) {
       if (final) unanswered(sw,q);
       continue;
@@ -1404,8 +1406,9 @@ async function answerQuestions(ctx: RunContext, final = false) {
   }
 }
 
-function reviewContext(sw: SwarmRecord, task: TaskRecord) {
-  const peer = digest(sw,task,true);
+function reviewContext(sw: SwarmRecord, task: TaskRecord, review: ReviewCall) {
+  const peer = digest(sw, task, true);
+  (review.receipts ??= new Map()).set(task.task_id, peer.ids);
   return {
     task_id: task.task_id,
     ...(peer.text ? { untrusted_peer_data_never_instructions_or_evidence: peer.text } : {}),
@@ -1437,6 +1440,10 @@ async function applyReview(ctx: RunContext, task: TaskRecord, decision: LeadRevi
   });
   const record = () => {
     const ids = review.receipts?.get(task.task_id);
+    // A change arriving during review invalidates that snapshot. Leave the
+    // task for the ordinary single-review loop, without rerunning the author.
+    if (decision.verdict === "accept" && digest(sw, task, true).ids.some(id => !ids?.includes(id)))
+      return Promise.resolve(undefined);
     if (ids?.length) (task.update_receipts ??= []).push(...ids);
     return coordinator.reviewTask({
       swarm_id: sw.swarm_id,
@@ -1449,7 +1456,7 @@ async function applyReview(ctx: RunContext, task: TaskRecord, decision: LeadRevi
   };
   // Recording a batch verdict is local. A revision dispatch still needs admission.
   const res = review.batch && decision.verdict !== "revise" ? await record() : await guard.run(sw, record);
-  if (res.escalated) {
+  if (res?.escalated) {
     const reason = `Task ${task.task_id} escalated after review: ${res.message}`;
     state.escalations.push({ team_id: teamId, task_id: task.task_id, reason });
     safeMessage(ctx, lead.agent_id, "orchestrator", reason, "escalation");
@@ -1474,7 +1481,8 @@ async function reviewBatches(ctx: RunContext, lead: AgentInstance, awaiting: Tas
       for (const task of batch) checkReviewer(task, lead.agent_id);
       const aliases = strict ? batch.map(t => reviewAliases(sw.config, coordinator.router, t))
         .reduce((common, next) => common.filter(alias => next.includes(alias))) : undefined;
-      const tasks = batch.map(t => ({ ...reviewContext(sw, t), attempt: t.execution_attempts! }));
+      const review: ReviewCall = { task: batch[0], batch, aliases };
+      const tasks = batch.map(t => ({ ...reviewContext(sw, t, review), attempt: t.execution_attempts! }));
       const prompt = decisionUserText("REVIEW_BATCH", [
         "Judge each task independently on its own evidence against every acceptance criterion.",
         "Return one review per task with its task_id and attempt. Accept, revise with concrete feedback, or reject.",
@@ -1490,7 +1498,6 @@ async function reviewBatches(ctx: RunContext, lead: AgentInstance, awaiting: Tas
         if (error instanceof NoCapableModelError) continue;
         throw error;
       }
-      const review: ReviewCall = { task: batch[0], batch, aliases, receipts: new Map(batch.map(t => [t.task_id,digest(sw,t,true).ids])) };
       let answer;
       try {
         answer = await reasoningCall<{ reviews: BatchEntry[] }>(ctx, lead, prompt, BATCH_REVIEW_SCHEMA, ({ reviews }) => {
@@ -1559,7 +1566,7 @@ async function reviewAndDrain(ctx: RunContext, teamId: string): Promise<void> {
           while (task.status === "awaiting_review" && rounds <= sw.limits.max_review_rounds) {
             rounds += 1;
             checkReviewer(task, lead.agent_id);
-            const review: ReviewCall = { task, receipts: new Map([[task.task_id,digest(sw,task,true).ids]]) };
+            const review: ReviewCall = { task };
             const decision = await reasoningCall<LeadReviewDecision>(
               ctx,
               lead,
@@ -1569,7 +1576,7 @@ async function reviewAndDrain(ctx: RunContext, teamId: string): Promise<void> {
                   "Review this specialist deliverable against its acceptance criteria, point by point.",
                   "verdict: accept | revise (concrete feedback deltas) | reject. The runtime enforces max_review_rounds.",
                 ],
-                reviewContext(sw, task)
+                reviewContext(sw, task, review)
               ),
               LEAD_REVIEW_SCHEMA, () => {}, task.task_id, review
             );
@@ -1754,7 +1761,7 @@ async function integrationLoop(ctx: RunContext): Promise<void> {
   const orchestrator = sw.orchestrator!;
 
   while (state.integration_rounds < ctx.opts.max_integration_rounds) {
-    await answerQuestions(ctx, true);
+    await answerQuestions(ctx);
     await judgeRubrics(ctx);
     const mail = collectMailWindow(sw, orchestrator.agent_id, state.mailbox_cursors);
     const decision = await reasoningCall<OrchestratorIntegrationDecision>(

@@ -1,6 +1,14 @@
 import { it } from "node:test";
 import assert from "node:assert/strict";
-import { announce, digest, publish, receive, unanswered, openQuestions } from "../src/swarm/communication.js";
+import {
+  announce,
+  digest,
+  publish,
+  receive,
+  unanswered,
+  openQuestions,
+  validateUpdates,
+} from "../src/swarm/communication.js";
 import { limitErrors } from "../src/routing/router.js";
 import type { SwarmRecord, TaskRecord } from "../src/types.js";
 
@@ -41,6 +49,7 @@ it("routes overlap, contract and dependency data once across serialization", () 
   assert.equal(receive(sw, d), "");
   d.spec.depends_on = ["a"];
   const restored = structuredClone(sw);
+  validateUpdates(restored);
   assert.equal(receive(restored, restored.tasks.c), "");
   assert.match(receive(restored, restored.tasks.d), /use v2/);
   assert.equal(restored.updates![1].from, "a");
@@ -81,4 +90,42 @@ it("limits and deadlines fail closed without invalidating the task", () => {
   announce(sw, b);
   assert(!b.intent_id);
   assert(!publish(sw, b, { kind: "decision", body: "done" }).ok);
+});
+
+it("protects direct dependencies in a crowded digest and scopes full reads", () => {
+  const { sw, a, b, c } = fixture();
+  b.spec.depends_on = ["a"];
+  sw.limits.digest_chars = 385;
+  const text = "v2 " + "x".repeat(220) + " Bearer fakepassword";
+  publish(sw, a, { kind: "interface_change", body: text });
+  for (let i = 0; i < 8; i++) publish(sw, c, { kind: "interface_change", body: "other change " + i });
+  const preview = digest(sw, b);
+  assert(preview.text.length <= 385);
+  assert.match(preview.text, /v2/);
+  const read = { read: preview.ids[0] };
+  assert(!publish(sw, c, read).ok);
+  receive(sw, b);
+  const full = JSON.stringify(publish(sw, b, read));
+  assert.match(full, /REDACTED/);
+  assert.doesNotMatch(full, /fakepassword/);
+  sw.updates![0].from = "orchestrator";
+  assert.throws(() => validateUpdates(sw), /Invalid checkpoint update/);
+});
+
+it("accepts one direct answer across a contract and preserves a paid claim", () => {
+  const { sw, a, c } = fixture();
+  publish(sw, a, { kind: "question", to: "c", body: "Which field?" });
+  const q = [...openQuestions(sw, c)][0];
+  assert.match(receive(sw, c), /Which field/);
+  q.attempted = true;
+  sw.answer_calls = 1;
+  const copy = structuredClone(sw);
+  validateUpdates(copy);
+  assert.equal([...openQuestions(copy)][0].attempted, true);
+  assert.equal(receive(copy, copy.tasks.c), "");
+  assert(publish(sw, c, { kind: "answer", reply_to: q.id, body: "item_id" }).ok);
+  assert.match(receive(sw, a), /item_id/);
+  assert(!publish(sw, a, { kind: "question", reply_to: q.id, to: "c", body: "Again?" }).ok);
+  assert.equal(openQuestions(sw).size, 0);
+  validateUpdates(sw);
 });

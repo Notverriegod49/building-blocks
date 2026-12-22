@@ -1,4 +1,4 @@
-import { announce, instructions, lateChanges, publish, receive, updateTool } from "./communication.js";
+import { announce, instructions, lateChanges, publish, receive, updateTool, validateUpdates } from "./communication.js";
 import { canReview, reviewPolicy, recordAuthor, reviewEvidence, verifyAcceptedReview } from "./review.js";
 import type { ProducedBy } from "../types.js";
 import { deliveryState } from "./partial.js";
@@ -1529,7 +1529,10 @@ export class SwarmCoordinator {
       const { updates, ...clean } = env;
       if (updates !== undefined && sw.limits.communication !== false) {
         if (!Array.isArray(updates)) this.emit(sw, "update_dropped", { task_id: record.task_id, error: "Expected array" });
-        else for (const update of updates.slice(0, 64)) this.sendUpdate(sw, record, update);
+        else {
+          for (const update of updates.slice(0, 64)) this.sendUpdate(sw, record, update);
+          if (updates.length > 64) this.emit(sw, "update_dropped", { task_id: record.task_id, error: "Update overflow" });
+        }
       }
       record.envelope = clean;
       record.raw_text = redactSecrets(updates === undefined ? result.response.text : JSON.stringify(clean));
@@ -1589,6 +1592,7 @@ export class SwarmCoordinator {
         return { ok:false, error:"Use peer_update for peers or contact your lead." };
       if (task.spec.private && !sw.config.privacy?.default_private) return { ok: false, error: "Private task" };
       const args = call.input;
+      if (typeof args?.body !== "string" || !args.body.trim()) return { ok: false, error: "Expected message body" };
       return this.sendMessage({
         swarm_id: sw.swarm_id,
         from: agent.agent_id,
@@ -2959,6 +2963,7 @@ export class SwarmCoordinator {
       }
     }
     for (const task of Object.values(tasks)) assignedSpecialist(sw.teams[task.team_id], task);
+    validateUpdates(sw);
     sw.schema_version = CHECKPOINT_SCHEMA_VERSION;
     sw.artifacts = sw.artifacts ?? {};
     sw.events = sw.events ?? [];

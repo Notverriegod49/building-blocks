@@ -71,11 +71,20 @@ type Index = {
   questions: Set<Update>;
   agents: Map<string, string>;
 };
+// Rebuild from the append-only checkpoint once. No per-recipient copies of
+// message bodies. Each topic retains at most 64 references for future tasks.
 const cache = new WeakMap<SwarmRecord, Index>();
 function add(map: Map<string, Update[]>, key: string, u: Update) {
   const list = map.get(key) ?? [];
   list.push(u);
-  if (list.length > 64) list.shift();
+  if (list.length > 64) {
+    // A busy file should lose an old announcement before an interface change.
+    const lowest = Math.min(...list.map((item) => priority[item.kind]));
+    list.splice(
+      list.findIndex((item) => priority[item.kind] === lowest),
+      1,
+    );
+  }
   map.set(key, list);
 }
 function indexUpdate(sw: SwarmRecord, idx: Index, u: Update) {
@@ -144,6 +153,13 @@ function candidates(sw: SwarmRecord, t: TaskRecord) {
 }
 export function digest(sw: SwarmRecord, t: TaskRecord, review = false) {
   if (sw.limits.communication === false) return { text: "", ids: [] as string[] };
+  for (const u of index(sw).topics.get("agent:" + t.agent_id) ?? []) {
+    if (u.kind === "question" && !u.closed && u.deadline! <= Date.now()) unanswered(sw, u);
+  }
+  for (const id of t.questions ?? []) {
+    const q = index(sw).byId.get(id);
+    if (q && !q.closed && q.deadline! <= Date.now()) unanswered(sw, q);
+  }
   const seen = new Set(t.update_receipts);
   const rows: string[] = [],
     ids: string[] = [];
@@ -207,7 +223,7 @@ export function publish(sw: SwarmRecord, t: TaskRecord, raw: unknown) {
       return error("Unknown or unrelated specialist. Contact your lead.");
   }
   const sent = idx.byAgent.get(t.agent_id) ?? [];
-  const safe = redactSecrets(body.trim());
+  const safe = redactSecrets(body.trim()).slice(0, sw.limits.message_chars ?? 512);
   if (
     sent.some(
       (u) =>
@@ -226,7 +242,10 @@ export function publish(sw: SwarmRecord, t: TaskRecord, raw: unknown) {
     to: target as string | undefined,
     reply_to: q?.id,
   };
-  if (kind === "question") u.deadline = u.at + (sw.limits.question_seconds ?? 30) * 1000;
+  if (kind === "question") {
+    u.deadline = u.at + (sw.limits.question_seconds ?? 30) * 1000;
+    (t.questions ??= []).push(u.id);
+  }
   if (q) {
     q.closed = true;
     idx.questions.delete(q);
@@ -234,8 +253,18 @@ export function publish(sw: SwarmRecord, t: TaskRecord, raw: unknown) {
   save(sw, u);
   return { ok: true, id: u.id };
 }
-export function openQuestions(sw: SwarmRecord) {
-  return index(sw).questions;
+export function openQuestions(sw: SwarmRecord, task?: TaskRecord) {
+  const idx = index(sw);
+  if (!task) return idx.questions;
+  const pending = new Set<Update>();
+  for (const u of idx.topics.get("agent:" + task.agent_id) ?? []) {
+    if (u.kind === "question" && !u.closed) pending.add(u);
+  }
+  for (const id of task.questions ?? []) {
+    const q = idx.byId.get(id);
+    if (q && !q.closed) pending.add(q);
+  }
+  return pending;
 }
 export function unanswered(sw: SwarmRecord, q: Update) {
   if (q.closed) return;
@@ -254,4 +283,60 @@ export function unanswered(sw: SwarmRecord, q: Update) {
 }
 export function lateChanges(sw: SwarmRecord, t: TaskRecord) {
   return candidates(sw, t).filter((u) => u.kind === "interface_change" && !t.update_receipts?.includes(u.id));
+}
+
+// Reject malformed peer state before rebuilding routing indexes or admitting answers.
+export function validateUpdates(sw: SwarmRecord) {
+  if (
+    !Number.isSafeInteger(sw.answer_calls ?? 0) ||
+    (sw.answer_calls ?? 0) < 0 ||
+    (sw.answer_calls ?? 0) > (sw.limits.answer_calls ?? 8) ||
+    !Array.isArray(sw.updates ?? [])
+  )
+    throw new Error("Invalid checkpoint communication state");
+  const seen = new Map<string, Update>();
+  const counts = new Map<string, number>();
+  for (const u of sw.updates ?? []) {
+    const source = u && Object.hasOwn(sw.tasks, u.task) && sw.tasks[u.task];
+    if (
+      !source ||
+      !Object.hasOwn(priority, u.kind) ||
+      typeof u.id !== "string" ||
+      seen.has(u.id) ||
+      typeof u.body !== "string" ||
+      !Number.isSafeInteger(u.at) ||
+      (u.kind === "question" && (!Number.isSafeInteger(u.deadline) || !u.to)) ||
+      (u.kind === "intent" && source.intent_id !== u.id) ||
+      (u.kind === "unanswered" ? u.from !== "runtime" : u.from !== source.agent_id)
+    )
+      throw new Error("Invalid checkpoint update");
+    if (u.kind === "answer" || u.kind === "unanswered") {
+      const q = u.reply_to && seen.get(u.reply_to);
+      if (
+        !q ||
+        q.kind !== "question" ||
+        !q.closed ||
+        q.from !== u.to ||
+        (u.kind === "answer" ? q.to !== u.from : q.task !== u.task)
+      )
+        throw new Error("Invalid checkpoint answer");
+    }
+    if (u.kind !== "intent" && u.kind !== "unanswered") {
+      const count = (counts.get(u.from) ?? 0) + 1;
+      if (count > (sw.limits.messages_per_agent ?? 12)) throw new Error("Checkpoint exceeds message limit");
+      counts.set(u.from, count);
+    }
+    u.body = redactSecrets(u.body).slice(0, sw.limits.message_chars ?? 512);
+    seen.set(u.id, u);
+  }
+  for (const t of Object.values(sw.tasks)) {
+    if (t.update_receipts && (!Array.isArray(t.update_receipts) || t.update_receipts.some((id) => !seen.has(id))))
+      throw new Error("Invalid checkpoint update receipts");
+    if (
+      t.questions &&
+      (!Array.isArray(t.questions) ||
+        t.questions.some((id) => seen.get(id)?.task !== t.task_id || seen.get(id)?.kind !== "question"))
+    )
+      throw new Error("Invalid checkpoint questions");
+  }
 }

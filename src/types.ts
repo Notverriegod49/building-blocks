@@ -616,6 +616,7 @@ export interface ArtifactRecord {
 }
 
 export interface TaskRecord {
+  questions?: string[];
   intent_id?: string;
   update_receipts?: string[];
   authors?: Array<{ agent_id: string; alias: string; family: string | null; model_key: string }>;
