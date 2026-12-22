@@ -1115,10 +1115,16 @@ async function waitForUpstream(ctx: RunContext, teamId: string, seen: string): P
 /** Finish a recorded wait. Returns false, after escalating, when it brought nothing new. */
 async function settleLeadWait(ctx: RunContext, teamId: string): Promise<boolean> {
   const { sw, state, internals } = ctx;
-  const { seen, reason } = state.lead_waits![teamId];
+  const { seen, reason, mail_end } = state.lead_waits![teamId];
   const news = await waitForUpstream(ctx, teamId, seen);
   delete state.lead_waits![teamId];
-  if (!news) escalateRequest(ctx, teamId, "request_input", reason);
+  if (!news) {
+    const lead = sw.teams[teamId].lead!.agent_id;
+    // Mail that arrived during the wait stays unread.
+    const messages = collectMailWindow(sw, lead, state.mailbox_cursors).messages.filter((m) => sw.blackboard.messages.indexOf(m) < mail_end);
+    markMailConsumed(sw, lead, state.mailbox_cursors, { messages, endIndex: mail_end });
+    escalateRequest(ctx, teamId, "request_input", reason);
+  }
   saveAutonomyState(sw, state, internals);
   return news;
 }
@@ -1216,7 +1222,7 @@ async function leadLoop(ctx: RunContext, teamId: string, forceFollowUp: boolean)
   let round = state.lead_rounds[teamId] ?? 1;
   if (state.lead_waits?.[teamId]) {
     if (await settleLeadWait(ctx, teamId)) forceFollowUp = true;
-    else if (!forceFollowUp) round = ctx.opts.max_lead_rounds + 1;
+    else round = ctx.opts.max_lead_rounds + 1;
   }
   while (round <= ctx.opts.max_lead_rounds) {
     const mail = collectMailWindow(sw, lead.agent_id, state.mailbox_cursors);
@@ -1253,7 +1259,7 @@ async function leadLoop(ctx: RunContext, teamId: string, forceFollowUp: boolean)
     state.lead_rounds[teamId] = round;
     // Wait only while a round remains to use the result. Otherwise escalate.
     if (decision.action === "request_input" && round <= ctx.opts.max_lead_rounds) {
-      (state.lead_waits ??= {})[teamId] = { seen, reason: decision.rationale };
+      (state.lead_waits ??= {})[teamId] = { seen, reason: decision.rationale, mail_end: mail.endIndex };
       saveAutonomyState(sw, state, internals);
       applyDecisionMessages(ctx, lead.agent_id, decision.messages);
       internals.emit(sw, "autonomy_lead_round", { team_id: teamId, round, action: decision.action });
@@ -1261,7 +1267,6 @@ async function leadLoop(ctx: RunContext, teamId: string, forceFollowUp: boolean)
         forceFollowUp = true;
         continue;
       }
-      markMailConsumed(sw, lead.agent_id, state.mailbox_cursors, mail);
       break;
     }
     recordLeadBatch(ctx, teamId, decision);

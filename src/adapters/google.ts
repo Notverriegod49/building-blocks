@@ -207,6 +207,8 @@ export class GoogleAdapter implements ProviderAdapter {
 }
 
 const LIMITS = ["minLength", "maxLength", "minItems", "maxItems", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "pattern"];
+/** Copied references can multiply. Past this total they become open values. */
+const MAX_INLINED_CHARS = 50_000;
 const KEPT = new Set(["type", "format", "title", "description", "enum", "items", "prefixItems", "anyOf", "oneOf", "properties", "required", "additionalProperties", "$ref", "$defs"]);
 
 /**
@@ -218,27 +220,29 @@ const KEPT = new Set(["type", "format", "title", "description", "enum", "items",
  *   content, unless additional properties are explicitly allowed.
  */
 export function geminiSchema(schema: Record<string, unknown>): Record<string, unknown> {
-  return convertSchema(schema, schema, []);
+  return convertSchema(schema, schema, [], { chars: MAX_INLINED_CHARS });
 }
 
 /** The schema that a local reference such as "#/properties/name" points at. */
 function resolvePointer(root: unknown, ref: string): unknown {
   return ref.split("/").slice(1).reduce<unknown>((at, part) => {
-    const key = decodeURIComponent(part).replace(/~1/g, "/").replace(/~0/g, "~");
+    const key = part.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16))).replace(/~1/g, "/").replace(/~0/g, "~");
     return at && typeof at === "object" && Object.hasOwn(at, key) ? (at as Record<string, unknown>)[key] : undefined;
   }, root);
 }
 
-function convertSchema(schema: Record<string, unknown>, root: Record<string, unknown>, inlined: string[]): Record<string, unknown> {
+function convertSchema(schema: Record<string, unknown>, root: Record<string, unknown>, inlined: string[], budget: { chars: number }): Record<string, unknown> {
   const ref = schema.$ref;
   if (typeof ref === "string" && ref.startsWith("#/") && !/^#\/(\$defs|definitions)\/[^/]+$/.test(ref)) {
     // The conversion moves properties, so a reference into them is replaced by its target.
     const { $ref: _, ...siblings } = schema;
-    const target = inlined.includes(ref) ? undefined : resolvePointer(root, ref);
-    return convertSchema({ ...(target && typeof target === "object" ? target : {}), ...siblings }, root, [...inlined, ref]);
+    let target = inlined.includes(ref) || budget.chars <= 0 ? undefined : resolvePointer(root, ref);
+    budget.chars -= JSON.stringify(target ?? {}).length;
+    if (budget.chars < 0) target = undefined;
+    return convertSchema({ ...(target && typeof target === "object" ? target : {}), ...siblings }, root, [...inlined, ref], budget);
   }
   const convert = (v: unknown): unknown => Array.isArray(v) ? v.map(convert)
-    : v && typeof v === "object" ? convertSchema(v as Record<string, unknown>, root, inlined) : v;
+    : v && typeof v === "object" ? convertSchema(v as Record<string, unknown>, root, inlined, budget) : v;
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(schema)) {
     if (k === "const") { if (typeof v === "string" || typeof v === "number") out.enum = [v]; }

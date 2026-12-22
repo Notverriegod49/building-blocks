@@ -480,6 +480,9 @@ describe("Adapter conformance: JSON mode and native schema wire formats", () => 
       assert.equal(geminiSchema({ ...conditional, ...change }).anyOf, undefined);
     }
     // References into parts that move are replaced by what they point at, once.
+    const chain = Object.fromEntries(Array.from({ length: 40 }, (_, i) => ["p" + i, i === 0 ? S
+      : { type: "object", properties: { l: { $ref: `#/properties/p${i - 1}` }, r: { $ref: `#/properties/p${i - 1}` } } }]));
+    assert.ok(JSON.stringify(geminiSchema({ type: "object", properties: chain })).length < 200_000);
     const tree = { type: "object", properties: { next: { $ref: "#/properties/next" }, a: S, b: { $ref: "#/properties/a" }, c: { $ref: "#/allOf/0/properties/x~1y" } },
       allOf: [{ properties: { "x/y": { type: "number" } } }] };
     assert.deepEqual(geminiSchema(tree), { type: "object", properties: { next: {}, a: S, b: S, c: { type: "number" }, "x/y": { type: "number" } } });

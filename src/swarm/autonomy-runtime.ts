@@ -626,8 +626,8 @@ export interface AutonomyState {
   decision_retries?: number;
   /** Absent from older v1 checkpoints. Counts survive rework and resume. */
   recovery_attempts?: Record<string, number>;
-  /** Leads waiting for upstream work after a follow-up asked for input, with the accepted work they had seen. */
-  lead_waits?: Record<string, { seen: string; reason: string }>;
+  /** Leads waiting for upstream work after a follow-up asked for input, with the accepted work and mail they had seen. */
+  lead_waits?: Record<string, { seen: string; reason: string; mail_end: number }>;
   pending_rework?: string[];
   /** Each request owns fresh task IDs allocated by the responding lead batch. */
   rework_requests?: Array<{

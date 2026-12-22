@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { MockAdapter, createDefaultAdapterRegistry } from "../src/adapters/index.js";
 import { createBuildingBlocksServer } from "../src/server.js";
 import { runAutonomousSwarm } from "../src/swarm/autonomy.js";
+import { getAutonomyState } from "../src/swarm/autonomy-runtime.js";
 import { checkpointBaseDir } from "../src/swarm/coordinator.js";
 import type { RoleProfile } from "../src/types.js";
 
@@ -100,6 +101,26 @@ it("a wait survives a restart, and the lead still has the mail it was answering"
   assert.equal(resumed.length, 1);
   assert.match(resumed[0].upstream, /priceCents/);
   assert.match(resumed[0].mail, /Rename coming/);
+});
+
+it("a restored wait that brings nothing escalates once and settles its mail", async () => {
+  const [file, copy] = ["quiet.json", "quiet-copy.json"].map((n) => crypto.randomUUID() + n);
+  const at = (name: string) => path.join(checkpointBaseDir(), name);
+  const first = setup(false, 4, () => fs.copyFileSync(at(file), at(copy)));
+  await first.run(file);
+  const second = setup(false, 4);
+  const sw = await second.coordinator.resumeSwarm(copy);
+  const state = getAutonomyState(sw)!;
+  // Rework is outstanding, and the upstream team has no accepted work to offer.
+  state.rework_requests = [{ team_id: "app", instruction: "Use the name", task_ids: [], round: 1, first_index: 1 }];
+  state.rework_rounds = 1;
+  sw.blackboard.contracts = {};
+  state.lead_waits!.app.seen = "[]";
+  const result = await runAutonomousSwarm(second.coordinator, { swarm_id: sw.swarm_id, retry_interrupted: true });
+  assert.equal(result.escalations.filter((e) => /request_input/.test(e.reason)).length, 1);
+  assert.equal(second.leads.filter((l) => l.team === "app").length, 0);
+  assert.deepEqual(getAutonomyState(sw)!.lead_waits, {});
+  assert.ok(sw.blackboard.messages.filter((m) => /Rename coming/.test(m.body)).every((m) => m.consumed_by === "app_lead"));
 });
 
 it("leads that need each other escalate instead of waiting forever", { timeout: 10_000 }, async () => {
