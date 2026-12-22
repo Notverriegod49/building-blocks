@@ -940,6 +940,7 @@ export class CallPipeline {
             resolution = this.router.resolve(config, agent, opts.task_model_override, reqs, excluded);
           } catch (e) {
             if (e instanceof NoCapableModelError && invalidDecision) throw invalidDecision;
+            if (e instanceof NoCapableModelError && reqs.review_aliases) throw e;
             if (e instanceof NoCapableModelError && lastError) {
               throw new SwarmAdapterError({
                 code: lastError.code,

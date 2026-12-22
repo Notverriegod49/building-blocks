@@ -1,3 +1,4 @@
+import { recordAuthor } from "./review.js";
 import crypto from "node:crypto";
 import { planJsonSchema } from "./plan-schema.js";
 import type {
@@ -51,7 +52,7 @@ export interface CoordinatorInternals {
     details?: string
   ): void;
   runQueued?(swarmId: string): SwarmRecord | Promise<SwarmRecord>;
-  resumeSwarm?(checkpointPath: string, opts?: { execution?: ExecutionInput; minimum_gate_trust?: SwarmRecord["config"]["minimum_gate_trust"] }): SwarmRecord | Promise<SwarmRecord>;
+  resumeSwarm?(checkpointPath: string, opts?: { execution?: ExecutionInput; review_policy?: SwarmRecord["config"]["review_policy"]; minimum_gate_trust?: SwarmRecord["config"]["minimum_gate_trust"] }): SwarmRecord | Promise<SwarmRecord>;
 }
 
 export function getCoordinatorInternals(coordinator: SwarmCoordinator): CoordinatorInternals {
@@ -560,6 +561,7 @@ async function executeQueuedTask(
 
     record.resolved_alias = result.produced_by.alias;
     record.produced_by = result.produced_by;
+    recordAuthor(sw.config, record, result.produced_by);
     record.envelope = env;
     record.raw_text = redactSecrets(result.response.text);
     record.error = undefined;

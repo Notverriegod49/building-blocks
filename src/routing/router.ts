@@ -18,6 +18,8 @@ export interface ResolutionRequirements {
   needs_vision?: boolean;
   private_only?: boolean;
   max_cost_tier?: number;
+  /** Ordered, exhaustive whitelist for independent review, including fallback. */
+  review_aliases?: string[];
 }
 
 export interface AgentTarget {
@@ -95,6 +97,7 @@ export function normalizeSwarmConfig(input: Partial<SwarmConfig> & {
   specialist_model?: {
     provider: string;
     model: string;
+    family?: string;
     api_key_env?: string | null;
     base_url?: string;
     temperature?: number;
@@ -120,6 +123,7 @@ export function normalizeSwarmConfig(input: Partial<SwarmConfig> & {
       alias,
       provider: sm.provider,
       model: sm.model,
+      family: sm.family,
       api_key_env: sm.api_key_env,
       base_url: sm.base_url,
       params: {
@@ -159,6 +163,7 @@ export function normalizeSwarmConfig(input: Partial<SwarmConfig> & {
     model_pool: input.model_pool ? [...input.model_pool] : undefined,
     budgets: input.budgets,
     prompt_adapters: input.prompt_adapters,
+    review_policy: input.review_policy,
     minimum_gate_trust: input.minimum_gate_trust,
     partial_delivery: input.partial_delivery,
     limits: input.limits,
@@ -410,7 +415,10 @@ export class ModelRouter {
       }
       if (config.global_default) rawChain.push(config.global_default);
 
-      const chain = Array.from(new Set(rawChain));
+      const allowed = requirements.review_aliases;
+      const chain = allowed
+        ? [...new Set([...rawChain.filter(a => allowed.includes(a)), ...allowed])]
+        : Array.from(new Set(rawChain));
 
       for (const alias of chain) {
         if (excludeAliases.has(alias)) {

@@ -45,6 +45,7 @@ export interface RateLimits {
 }
 
 export interface ModelEntry {
+  family?: string;
   alias?: string;
   provider: string;
   model?: string;
@@ -261,6 +262,7 @@ export interface PrivacyConfig {
 export type GatePolicy = "executable" | "executable_or_human";
 
 export interface SwarmConfig {
+  review_policy?: "different_agent" | "different_family";
   minimum_gate_trust?: GatePolicy;
   partial_delivery?: boolean;
   models: Record<string, ModelEntry>;
@@ -549,6 +551,10 @@ export type TaskStatus =
 export interface ReviewRecord {
   round: number;
   reviewer: string;
+  identity?: "asserted" | "runtime";
+  model_alias?: string | null;
+  family?: string | null;
+  independent?: boolean;
   verdict: "accept" | "revise" | "reject";
   feedback: string[];
   timestamp: string;
@@ -575,6 +581,7 @@ export interface ArtifactRecord {
 }
 
 export interface TaskRecord {
+  authors?: Array<{ agent_id: string; alias: string; family: string | null; model_key: string }>;
   task_id: string;
   swarm_id: string;
   team_id: string;
