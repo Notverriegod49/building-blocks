@@ -166,29 +166,41 @@ export function redactData(value: unknown): unknown {
   return redactValue(value, literalSecrets());
 }
 
-function redactValue(value: unknown, literals: [string, string][]): unknown {
+/** Detached JSON tree for comparison across mutations, built during the redaction pass. */
+export function checkpointSnapshot(value: unknown): unknown {
+  return redactValue(value, literalSecrets(), true);
+}
+
+function redactValue(value: unknown, literals: [string, string][], snapshot = false): unknown {
   if (typeof value === "string") return redactText(value, literals);
   if (Array.isArray(value)) {
-    const safe = value.map(item => redactValue(item, literals));
-    return safe.every((item, i) => item === value[i]) ? value : safe;
+    const safe = value.map(item => redactValue(item, literals, snapshot));
+    return !snapshot && safe.every((item, i) => item === value[i]) ? value : safe;
   }
   if (!value || typeof value !== "object") return value;
   const result: Record<string, unknown> = Object.create(null);
   let changed = false;
-  const counts = new Map<string, number>();
-  for (const [key, item] of Object.entries(value)) {
+  let counts: Map<string, number> | undefined;
+  let omitted: string[] | undefined;
+  for (const key in value) {
+    if (!Object.hasOwn(value, key)) continue;
+    const item = (value as Record<string, unknown>)[key];
     const base = redactText(key, literals);
     let name = base;
     while (Object.hasOwn(result, name)) {
+      counts ??= new Map();
       const n = (counts.get(base) ?? 0) + 1;
       counts.set(base, n);
       name = base + n;
     }
     result[name] = typeof item === "string" && /^(?:api[_-]?key|authorization|token|secret|(?:\w+_)?secret_access_key)$/i.test(key)
-      ? "[REDACTED]" : redactValue(item, literals);
+      ? "[REDACTED]" : redactValue(item, literals, snapshot);
+    if (snapshot && item === undefined) (omitted ??= []).push(name);
     if (name !== key || item !== result[name]) changed = true;
   }
-  return changed ? result : value;
+  // Preserve collision numbering until all redacted keys have been assigned.
+  if (omitted) for (const key of omitted) delete result[key];
+  return snapshot || changed ? result : value;
 }
 
 export function sanitizeModelEntryForDisplay(entry: ModelEntry): ModelEntry {
