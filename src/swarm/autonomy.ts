@@ -2147,7 +2147,9 @@ function applyHumanGateDecisions(
   internals: CoordinatorInternals,
   decisions?: AutonomyOptions["human_gate_results"]
 ): void {
-  for (const d of decisions ?? []) {
+  for (const { ...d } of decisions ?? []) {
+    // The approver signs the decision, not the note that comes with it.
+    if (secured(sw)) d.notes = (d.passed ? "Signed approval." : "Rejected by approver.") + (d.notes ? ` Unsigned note from the caller: ${d.notes}` : "");
     state.human_gates[d.gate_id] = { passed: d.passed, notes: d.notes, ...(secured(sw) ? { signed_decision: d.signed_decision } : {}), rework_round: state.rework_rounds };
     internals.logDecision(sw, "user", "gate", `Human decision for ${d.gate_id}: ${d.passed ? "PASS" : "FAIL"}`, d.notes ?? "Recorded via swarm_run_autonomous.");
     internals.emit(sw, "human_gate_decided", { gate_id: d.gate_id, passed: d.passed });

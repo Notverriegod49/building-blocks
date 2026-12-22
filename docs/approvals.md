@@ -17,6 +17,8 @@ The server verifies the signature against its current keys, including on resume.
 
 ## Limits
 
+The signature protects the human gates a swarm has. It doesn't add any. Whoever starts a swarm chooses its profile and gates, so check that the gate you expect is in the result.
+
 Requests expire after 24 hours. A change to accepted work, gate definition or recorded check results requires a new signature. Check output and times may vary between runs, so they are neither shown nor signed. A signature covers the recorded artifacts and evidence. It does not lock the files in a workspace. Look at the real files or diff before you approve. Protect the checkpoint directory. Request files contain work, with recognized secrets removed, and stay there until you delete them. A finished run keeps an approval that was signed in time.
 
 You can't take back a signed approval by signing a rejection later, because the caller chooses which one to send. A signature proves access to a key. It cannot prove who typed the passphrase. A program running as the same OS user could change the server configuration, replace the program or watch the keyboard. For strong protection, keep the key, signing terminal and server configuration out of the agents' reach. Protect the plan and checkpoint too. The signature does not authenticate the whole checkpoint or prevent rollback.

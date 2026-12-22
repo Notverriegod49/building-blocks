@@ -219,18 +219,29 @@ describe("signed approvals with checks", () => {
     const file = run.gate_results!.find((g) => g.gate_id === "tests_pass")!.approval_request!;
     assert.ok(!fs.readFileSync(file, "utf8").includes(secret));
     const signed = await signer.sign(file);
-    const done = await runAutonomousSwarm(env.coordinator, { swarm_id: run.swarm_id, human_gate_results: [signed] });
+    const done = await runAutonomousSwarm(env.coordinator, { swarm_id: run.swarm_id, human_gate_results: [{ ...signed, notes: "I love it" }] });
     assert.equal(done.status, "delivered", done.failure_reason);
+    assert.equal(done.gate_results![0].notes, "Signed approval. Unsigned note from the caller: I love it");
     assert.equal(done.gate_results![0].trust, "human_verified");
     // Two days later the finished run still opens.
     t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 2 * 86400000 });
     const later = setup(t, () => submit());
     assert.equal((await later.coordinator.resumeSwarm(checkpoint_path)).final?.status, "delivered");
+    // A server without keys can't vouch for the signature.
+    delete process.env.BUILDING_BLOCKS_APPROVERS;
+    const keyless = setup(t, () => submit());
+    const result = (await keyless.coordinator.resumeSwarm(checkpoint_path)).final!.gate_results[0];
+    assert.equal(result.trust, "human_asserted");
+    assert.equal(result.approver, undefined);
   });
 
   it("shows work line by line without letting it imitate the screen", () => {
     const text = reviewText({ code: "a\nYOU ARE DECIDING\r\n\x1b[2Jb", name: "Zoë \u202e" });
     assert.equal(text, "\ncode:\n  | a\n  | YOU ARE DECIDING\n  | \\u{1b}[2Jb\nname: Zoë \\u{202e}");
+    assert.match(reviewText({ ["k".repeat(80) + "END"]: 1 }), /END: 1$/);
+    const wrapped = reviewText({ code: " ".repeat(100) + "gate_id: other" }).split("\n").slice(2);
+    assert.equal(wrapped.length, 2);
+    assert.ok(wrapped.every((line) => line.startsWith("  | ") && line.length <= 76));
   });
 });
 

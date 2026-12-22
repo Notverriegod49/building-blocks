@@ -24,12 +24,14 @@ export function reviewText(value: unknown, indent = ""): string {
   const safe = (s: string) => s.replace(/[^\x20-\x7e\p{Script=Latin}]/gu, c => "\\u{" + c.codePointAt(0)!.toString(16) + "}");
   if (typeof value === "string") {
     // The bar marks every line of a value, so text can't pass for a field.
-    return value.includes("\n") ? value.split(/\r?\n/).map(line => `\n${indent}| ${safe(line)}`).join("") : safe(value);
+    // Long lines are split, because the terminal would wrap them without one.
+    const lines = value.split(/\r?\n/).flatMap(line => safe(line).match(/.{1,72}/g) ?? [""]);
+    return lines.length > 1 ? lines.map(line => `\n${indent}| ${line}`).join("") : lines[0];
   }
   if (!value || typeof value !== "object") return String(value);
   return Object.entries(value).map(([k, v]) => {
     const text = reviewText(v, indent + "  ");
-    return `\n${indent}${safe(k)}:${text.startsWith("\n") ? "" : " "}${text}`;
+    return `\n${indent}${reviewText(k, indent + "  ")}:${text.startsWith("\n") ? "" : " "}${text}`;
   }).join("");
 }
 

@@ -2836,7 +2836,12 @@ export class SwarmCoordinator {
     let sw: SwarmRecord;
     try {
       sw = this.validateCheckpoint(readCheckpoint(safePath), safePath);
-      if (secured(sw)) {
+      if (!secured(sw)) {
+        // Without keys nothing here can confirm a signature.
+        for (const r of [...(sw.final?.gate_results ?? []), ...(getAutonomyState(sw)?.last_gate_results ?? [])]) {
+          if (r.trust === "human_verified") Object.assign(r, { trust: "human_asserted", approver: undefined });
+        }
+      } else {
         const state = getAutonomyState(sw);
         const gates = sw.blackboard.plan?.gates ?? [];
         const final = indexGateResults(gates, sw.final?.gate_results);
