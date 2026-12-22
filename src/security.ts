@@ -4,7 +4,7 @@ const SECRET_PATTERNS = [
   /\b(?:gh[posru]_|github_pat_|glpat-|xox[a-z]-|gsk_|xai-|sk-)[\w-]{12,}/g,
   /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
   /AIza[\w-]{20,}/g,
-  /\beyJ[\w-]+\.[\w-]+\.[\w-]+/g,
+  /(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]+/g,
 ];
 
 // Consume through EOF for an incomplete block. Advance past each match once.
@@ -126,9 +126,13 @@ export function redactSecrets(input: string, extraSecrets: string[] = []): strin
 /** Redact before encoding or pagination. Keep distinct keys on collisions. */
 export function redactData(value: unknown): unknown {
   if (typeof value === "string") return redactSecrets(value);
-  if (Array.isArray(value)) return value.map(redactData);
+  if (Array.isArray(value)) {
+    const safe = value.map(redactData);
+    return safe.every((item, i) => item === value[i]) ? value : safe;
+  }
   if (!value || typeof value !== "object") return value;
   const result: Record<string, unknown> = Object.create(null);
+  let changed = false;
   const counts = new Map<string, number>();
   for (const [key, item] of Object.entries(value)) {
     const base = redactSecrets(key);
@@ -138,9 +142,11 @@ export function redactData(value: unknown): unknown {
       counts.set(base, n);
       name = base + n;
     }
-    result[name] = redactData(item);
+    result[name] = typeof item === "string" && /^(?:api[_-]?key|authorization|token|secret|(?:\w+_)?secret_access_key)$/i.test(key)
+      ? "[REDACTED]" : redactData(item);
+    if (name !== key || item !== result[name]) changed = true;
   }
-  return result;
+  return changed ? result : value;
 }
 
 export function sanitizeModelEntryForDisplay(entry: ModelEntry): ModelEntry {

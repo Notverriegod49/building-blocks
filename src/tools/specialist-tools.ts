@@ -1,4 +1,4 @@
-import { redactData } from "../security.js";
+import { redactData, redactSecrets } from "../security.js";
 import type { JSONSchema, SwarmRecord, TaskRecord, ToolDef } from "../types.js";
 import { page, sha256, type ExecutionRuntime, type Workspace } from "./workspace.js";
 
@@ -132,7 +132,7 @@ export async function callTool(
     case "fs_search": {
       const query = str(input.query, "query");
       const result = await ws.exclusive(() => ws.search(query, at));
-      return { result, summary: { query: String(input.query).slice(0, 200), matches: result.matches.length }, mutated: false };
+      return { result, summary: { query: redactSecrets(String(input.query)).slice(0, 200), matches: result.matches.length }, mutated: false };
     }
     case "fs_write": {
       const file = str(at, "path");
