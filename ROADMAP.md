@@ -139,7 +139,7 @@ Agents should speak up before a problem spreads, not wait to be asked. To keep t
 
 ## Review to PR-ready code
 
-Autonomous runs can [review accepted work together](docs/execution.md#combined-code-review). Coverage is bounded. The mock benchmark tests the harness only.
+Autonomous runs can [review accepted work together](docs/execution.md#combined-code-review). Every file is covered up to a documented limit, and gaps are reported. The mock benchmark tests the harness only.
 
 | Item | Status |
 |---|---|

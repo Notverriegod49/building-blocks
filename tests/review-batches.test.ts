@@ -289,6 +289,13 @@ it("applies the shared call cap to rubric judgments and rejects minimum trust", 
   assert.equal(calls, 0);
 });
 
+it("delivers with a coverage gap when a reviewer never gives a usable answer", async () => {
+  const result = await fixture({ change: () => "bad" }).run(1);
+  assert.equal(result.status, "delivered", result.failure_reason ?? "");
+  assert.equal(result.change_review?.complete, false);
+  assert.match(result.change_review!.skipped[0], /no usable review/);
+});
+
 it("routes change passes privately across families, retries malformed output and resumes after human approval", async () => {
   const aliases: string[] = [];
   const { c, run } = fixture({ human: true, change(alias) {

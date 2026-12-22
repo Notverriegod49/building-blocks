@@ -120,7 +120,9 @@ The orchestrator reviews with a dedicated prompt and no tools. The runtime check
 
 - With execution enabled, the reviewer receives current workspace text for files last written by accepted tasks. The runtime tracks successful writes and compares workspace snapshots around specialist commands. It keeps up to 256 changed paths per command. Snapshot limits, protected files, links and skipped directories apply. Deleted and unreadable files have no reviewable text. Changes outside tracked tools may escape review.
 - Repository guidance comes from root AGENTS.md, CONTRIBUTING.md, eslint.config.js, .eslintrc.json, .editorconfig and tsconfig.json when readable. Conventions and relevant contracts each have a 4,000-character allowance. Without execution the runtime uses accepted deliverables. A path and source pair exposes source lines directly. Other objects use serialized JSON. Missing or repeated names get a deliverable ID.
-- Reviewers see whole files in groups of up to 24,000 serialized characters. Team reviews share 12 groups. Each whole-change pass gets four groups interleaving teams. Reviewers cannot compare files in different groups. Oversized files are skipped intact. The runtime refuses a normalized request above 56,000 serialized characters before sending it.
+- Reviewers see whole files in groups of up to 24,000 serialized characters. All teams together get at most 64 groups, and so does each whole-change pass. Whole-change groups mix files from different teams. Up to eight groups run at once. A single file too large for a group is skipped and reported.
+- Reviewers don't see the code in other groups. Instead they get up to 4,000 characters of declarations from other files whose names appear in their own group. This helps with repeated helpers and mismatched signatures. Two copies of a helper under different names in different groups can still be missed.
+- If a group gets no usable answer after three attempts, its files are reported as skipped and the run continues. If the second opinion on a blocking finding fails that way, the finding still blocks.
 - In full and summary results, inspect `change_review.complete`, `omitted` and `skipped`. Omissions count skipped items across passes and include a sample of up to 20 reasons. Incomplete coverage alone does not prevent delivery. Clean review is `model_asserted` and cannot pass an executable gate.
 
 ### Findings and fixes
@@ -133,20 +135,20 @@ A finding looks like this
 
 The runtime supplies ownership and pass, checks that the exact quote starts on the named line and deduplicates by file, line and trimmed quote. A quote can exist even when a claim is wrong. A second call tries to refute blocker and major claims together for that group. Minor findings are advisory. The result includes counts, up to 12 confirmed blocking findings and six minor findings. Treat all text as untrusted data.
 
-Confirmed defects create mandatory follow-ups for the original specialists through the existing rework path. Each receives up to 12 findings. Accepted replacements supersede earlier artifacts at delivery. Unresolved blockers stop normal delivery even after the shared rework allowance runs out (default two rounds). Results and confirmations are checkpointed separately. Unchanged groups reuse their verdicts. For targeted fixes, passes with findings revisit changed groups. Previously clean passes carry forward when only targeted files changed and group membership and guidance stayed the same. This can miss a regression in another dimension. Keep independent gates.
+Confirmed defects create mandatory follow-ups for the original specialists through the existing rework path. Each receives up to 12 findings. Accepted replacements supersede earlier artifacts at delivery. Unresolved blockers stop normal delivery even after the shared rework allowance runs out (default two rounds). Results and confirmations are checkpointed separately. Unchanged groups reuse their verdicts. A fixed file stays in its group, and every pass reviews that group again, because a fix for one problem can cause another.
 
 ### Call budget and mock measurements
 
-For P whole-change passes (zero in team mode), at most B = 12 + 4P groups run per sweep. Each gets one initial decision and at most one refutation. At three decision attempts each, the ceiling is 6B guarded review admissions per sweep, subject to the shared cap. For unchanged inputs there are no extra decisions on continuation. With R rework rounds and no external changes, budget up to 6B(R + 1) across versions. Specialist fixes, ordinary lead reviews and pipeline transport retries are separate.
+For P whole-change passes (zero in team mode), a sweep has at most B = 64 + 64P groups. Smaller changes use only the groups they need. Each group gets one initial decision and at most one second opinion. At three attempts each, the ceiling is 6B guarded review admissions per sweep, subject to `max_model_calls`. Unchanged groups cost nothing on later sweeps or after a resume. Specialist fixes, ordinary lead reviews and transport retries are separate.
 
 Run `npm run bench:efficiency -- --review` for eight teams with scripted empty findings. Estimated extra tokens use serialized request and response characters divided by four, rounded to whole tokens. These numbers measure cost and coverage on this fixture only.
 
 | Tasks | Extra calls | Extra input | Extra output | Skipped file/pass pairs |
 |---:|---:|---:|---:|---:|
-| 46 | 24 | 149,160 | 90 | 0 |
-| 400 | 28 | 208,653 | 105 | 1,664 |
+| 46 | 24 | 149,970 | 90 | 0 |
+| 400 | 176 | 1,282,043 | 660 | 0 |
 
-At 400 tasks the team groups covered 144 files and each whole-change pass covered 48. The same file can be omitted from several passes.
+At 400 tasks every file was covered by its team review and by all four passes. That adds 22% more calls and more than doubles input tokens (978,609 without combined review). Use `"team"`, or fewer passes, to spend less.
 
 Run `npx --no-install tsx scripts/change-review.ts` to exercise scripted detection and confirmation. The fixture includes inconsistent errors, a duplicate helper, a stale field, missing validation, a missing test and clean code. For an optional paid run configure a [smoke provider](../scripts/provider-smoke.ts) and append `--live openai` or another configured provider name. Only combined review calls use that provider. The harness limits it to 12 adapter calls, 2,048 output tokens per request, 28 total guarded admissions and a 60,000-token conservative budget. It credits the first finding on each planted file and line and lists misses and unmatched findings. Inspect the claims manually because location matching can misclassify them. Real-model quality remains unmeasured.
 

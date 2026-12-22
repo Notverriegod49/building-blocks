@@ -561,6 +561,8 @@ async function reasoningCall<T>(
   const { sw, state, internals } = ctx;
   const kind = schema === FINDINGS ? "CHANGE_REVIEW" : schema === REFUTE ? "REFUTE" : schema === RUBRIC_SCHEMA ? "RUBRIC" : schema === ORCHESTRATOR_PLAN_SCHEMA ? "PLAN" : schema === LEAD_TASKS_SCHEMA ? "DECOMPOSE"
     : schema === BATCH_REVIEW_SCHEMA ? "REVIEW_BATCH" : schema === LEAD_REVIEW_SCHEMA ? "REVIEW" : "INTEGRATE";
+  // The caller has a safe result for these when no usable answer comes back.
+  const optional = schema === RUBRIC_SCHEMA || schema === FINDINGS || schema === REFUTE;
   const key = JSON.stringify([agent.agent_id, kind, taskId]);
   const attempts = state.decision_attempts ??= {};
   const pending = attempts[key] ??= { count: 0 };
@@ -614,7 +616,7 @@ async function reasoningCall<T>(
       delete attempts[key];
       return decision;
     } catch (error) {
-      if (schema === RUBRIC_SCHEMA && error instanceof InvalidDecision && pending.count >= MAX_DECISION_ATTEMPTS) {
+      if (optional && error instanceof InvalidDecision && pending.count >= MAX_DECISION_ATTEMPTS) {
         delete attempts[key];
         throw error;
       }
@@ -636,9 +638,9 @@ async function reasoningCall<T>(
       saveAutonomyState(sw, state, internals);
     }
   }
-  if (schema === RUBRIC_SCHEMA) {
+  if (optional) {
     delete attempts[key];
-    throw new InvalidDecision("Rubric attempts exhausted before resume.");
+    throw new InvalidDecision(`${kind} attempts exhausted before resume.`);
   }
   throw new ForbiddenDecision(`${kind} exhausted ${pending.count} attempts before resume.`);
 }
@@ -659,10 +661,6 @@ async function oneDecision<T>(
   const { sw, internals, coordinator } = ctx;
   const budget = internals.budgets.get(sw.swarm_id);
   if (!budget) throw new Error(`No budget tracker for swarm "${sw.swarm_id}".`);
-  const request = decisionRequest(agent, userText, schema);
-  if ((schema === FINDINGS || schema === REFUTE) && JSON.stringify(request).length > 56000) {
-    throw new ForbiddenDecision("Combined review exceeds 56000 serialized characters.");
-  }
   const result = await coordinator.pipeline.execute({
     swarm_id: sw.swarm_id,
     config: sw.config,
@@ -672,7 +670,7 @@ async function oneDecision<T>(
       agent_id: agent.agent_id, tier: agent.tier, team_id: agent.team_id, role_id: agent.role_id,
       assigned_model: review && sw.config.review_policy === "different_family" ? agent.assigned_model : undefined,
     },
-    request,
+    request: decisionRequest(agent, userText, schema),
     requirements: {
       needs_structured_output: true,
       private_only: review?.task.spec.private,
@@ -1808,8 +1806,6 @@ async function fixFindings(ctx: RunContext, findings: Finding[]) {
   }
   state.rework_rounds++;
   state.change_review!.complete = false;
-  state.change_review!.fixingFiles = [...new Set(findings.map(f => f.file))];
-  state.change_review!.fixing = [...new Set(findings.map(f => f.pass))];
   state.pending_rework = teams;
   invalidateStaleApprovals(state, true);
   for (const team_id of teams) {
@@ -1845,7 +1841,8 @@ async function integrationLoop(ctx: RunContext): Promise<void> {
     if (state.change_review) {
       const findings = await reviewChange(sw, state.change_review, coordinator.reviewWorkspace(sw),
         async (prompt, schema, key, tasks) => {
-          const judge = { ...orchestrator, system_prompt: "You are an independent code reviewer. Return only the requested JSON." };
+          // Calls are serialized per agent ID, so give each group its own reviewer.
+          const judge = { ...orchestrator, agent_id: "change_reviewer_" + key.slice(0, 12), system_prompt: "You are an independent code reviewer. Return only the requested JSON." };
           for (const task of tasks) checkReviewer(task, judge.agent_id);
           const aliases = sw.config.review_policy === "different_family"
             ? tasks.map(t => reviewAliases(sw.config, coordinator.router, t)).reduce((a, b) => a.filter(x => b.includes(x))) : undefined;

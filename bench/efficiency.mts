@@ -151,8 +151,8 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   if (process.argv.includes("--review")) {
     for (const n of [46, 400]) {
       const result = await measure(n, undefined, 1, undefined, true);
-      assert(result.calls.CHANGE_REVIEW.calls <= 28);
-      console.log(n, result.calls.CHANGE_REVIEW, "omissions", result.omissions);
+      assert.equal(result.omissions, 0);
+      console.log(n, result.calls.CHANGE_REVIEW, "omissions", result.omissions, "ms", Math.round(result.ms));
     }
   } else if (process.argv.includes("--change")) {
     for (const n of [46,400]) for (const enabled of [false,true]) console.log(JSON.stringify(await measure(n,undefined,1,enabled)));
