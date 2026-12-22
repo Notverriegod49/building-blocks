@@ -18,7 +18,7 @@ function moduleSource(id: number) {
 }`).join("\n\n");
 }
 
-export async function measure(count: number, observe?: (coordinator: SwarmCoordinator) => void) {
+export async function measure(count: number, observe?: (coordinator: SwarmCoordinator) => void, review_batch_size = 1) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "bb-eff-"));
   const previous = process.env.BUILDING_BLOCKS_CHECKPOINT_DIR;
   process.env.BUILDING_BLOCKS_CHECKPOINT_DIR = root;
@@ -58,6 +58,8 @@ export async function measure(count: number, observe?: (coordinator: SwarmCoordi
       });
       json = { action: "dispatch_tasks", tasks, rationale: "Independent validators" };
     } else if (kind === "REVIEW") json = { verdict: "accept", feedback: [], rationale: "Validates required fields" };
+    else if (kind === "REVIEW_BATCH") json = { reviews: context.tasks.map(({ task_id, attempt }: { task_id: string; attempt: number }) =>
+      ({ task_id, attempt, verdict: "accept", feedback: [], rationale: "Validates required fields" })) };
     else if (kind === "SPECIALIST") json = { status: "complete", deliverable: { path: `validators/${files}.ts`, source: moduleSource(files++) },
       assumptions: [], needs: [], self_check: { passed: true, notes: "Checked blank input" } };
     else json = { action: "deliver", gate_results: context.gates.map(({ gate_id }: { gate_id: string }) => ({ gate_id, passed: true })),
@@ -86,7 +88,7 @@ export async function measure(count: number, observe?: (coordinator: SwarmCoordi
     const full = await run({
       request: "Build a full-stack TypeScript application for validating inventory imports",
       profile_hint: "software_project", complexity: "XL", staffing: { target_teams: 8, target_specialists: count },
-      limits: { max_specialists_per_team: Math.max(8, Math.ceil(count / 8)) },
+      limits: { review_batch_size, max_specialists_per_team: Math.max(8, Math.ceil(count / 8)) },
       models: { local: { provider: "mock", model: "local", tags: ["code", "reasoning", "general"], cost_tier: 1 } },
       model_bindings: { tiers: { orchestrator: "local", team_lead: "local", specialist: "local" } },
       budgets: { token_budget_total: 10000000, cost_ceiling: 10000 }, max_model_calls: 2000,
@@ -96,13 +98,18 @@ export async function measure(count: number, observe?: (coordinator: SwarmCoordi
     const data = JSON.parse(full);
     assert.equal(data.status, "delivered", JSON.stringify([data.failure_reason, data.top_issues, data.notes]));
     assert.equal(files, count);
-    assert.equal(data.total_model_calls, count * 2 + 10);
+    if (review_batch_size === 1) assert.equal(data.total_model_calls, count * 2 + 10);
+    else {
+      const ceiling = Array.from({ length: 8 }, (_, i) =>
+        Math.ceil((Math.floor(count / 8) + Number(i < count % 8)) / review_batch_size)).reduce((a, b) => a + b);
+      assert.ok(data.total_model_calls <= count + 10 + ceiling, "Review call ceiling exceeded");
+    }
     assert.ok(checkpoint.writes > 0);
     const summary = await run({ swarm_id: data.swarm_id, result_mode: "summary" });
     assert.equal(JSON.parse(summary).has_final, true);
     assert.ok(checkpoint.bytes < count * 140_000, `Excessive checkpoint writes: ${checkpoint.bytes} bytes`);
     assert.deepEqual(fs.readdirSync(root).sort(), ["run.json", "run.json.lock"]);
-    return { tasks: count, calls, total: data.total_model_calls, full: full.length / 4,
+    return { tasks: count, review_batch_size, calls, input: Object.values(calls).reduce((n, c) => n + c.input, 0), total: data.total_model_calls, full: full.length / 4,
       summary: summary.length / 4,
       discovery: JSON.stringify(discovery).length / 4, checkpoint, ms };
   } finally {
@@ -119,5 +126,7 @@ export async function measure(count: number, observe?: (coordinator: SwarmCoordi
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   console.log("Approximate tokens (serialized chars / 4), including normalized request schemas. Time covers the full run.");
-  for (const count of process.argv.includes("--large") ? [46, 100, 400] : [46]) console.log(JSON.stringify(await measure(count)));
+  for (const count of process.argv.includes("--large") ? [46, 100, 400] : [46]) {
+    for (const size of [1, 4]) console.log(JSON.stringify(await measure(count, undefined, size)));
+  }
 }

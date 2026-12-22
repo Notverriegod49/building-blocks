@@ -357,7 +357,7 @@ Autonomous planning validates the full `submit_plan` response before spawning. T
 
 Each new swarm saves its staffing floor and required gates at initialization. Autonomous continuation rechecks the stored plan before applying approvals or dispatching work. Older checkpoints without this snapshot use the registered profile for the original classification. If that profile is unavailable, register it before continuing.
 
-For a local mock benchmark, run `npm run bench:efficiency` (46 tasks) or append `-- --large` to include 100 and 400 tasks. The benchmark estimates tokens as serialized characters divided by four, measures the default run and requests summary mode on the completed swarm. The large cases write several GB of temporary checkpoint data cumulatively.
+For a local mock benchmark, run `npm run bench:efficiency` (46 tasks) or append `-- --large` to include 100 and 400 tasks. The benchmark estimates tokens as serialized characters divided by four, compares single reviews with batches of up to four and requests summary mode on each completed swarm. The large cases write several GB of temporary checkpoint data cumulatively.
 
 #### Tracking a long run
 
@@ -376,6 +376,8 @@ The default session allows 4 concurrent background runs, 32 pending and 128 reta
 **When a run stops early.** Read `failure_reason` first. It explains any run that failed, terminated or hit a cap, and is `null` for a delivered or paused run. `top_issues` lists up to five open issues, most severe first. `swarm_status` reports the same reason. `swarm_job_status` gives a short summary without model or provider text.
 
 **Decision retries.** Planning, decomposition, review and integration get at most three attempts each. A correction goes to the same agent with the validation error. Each attempt uses the shared call guard and budget. The server checkpoints the count before the call and records an `autonomy_decision_retry` event with a reason code. See `decision_retries` for the cumulative count. If a correction is still malformed, the next model in the fallback chain is tried. Requests for tools, permissions, budgets or another team's specialists end the run without a retry. A model's claim about a human gate or a failed check is ignored.
+
+**Batched review.** Set `"limits": { "review_batch_size": 4 }` on a new autonomous run to review up to four ready tasks per lead call. The default is 1. Private work and revisions stay separate. The 46-task mock benchmark used 72 calls instead of 102. Review quality on live models remains unmeasured. See [batching and the optional quality check](docs/execution.md#batched-review).
 
 **Independent review.** The default `review_policy` is `different_agent`. Each task keeps its authors across revisions and handoffs. A host-supplied reviewer is an asserted identity. Choose `different_family` for autonomous review on a model family distinct from every recorded author. This requires known families and excludes manual verdicts. Repeat it on resume. See [review routing and evidence](docs/execution.md#independent-review).
 

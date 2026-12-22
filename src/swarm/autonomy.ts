@@ -1,3 +1,4 @@
+import { estimateRequestTokens } from "../adapters/base.js";
 import { NoCapableModelError } from "../routing/router.js";
 import { checkReviewer, reviewPolicy, reviewAliases, ReviewUnavailable } from "./review.js";
 import type { ProducedBy } from "../types.js";
@@ -15,6 +16,7 @@ import type {
   FinalDeliverable,
   IssueEntry,
   JSONSchema,
+  NormalizedRequest,
   SwarmPlan,
   SwarmRecord,
   TaskRecord,
@@ -507,7 +509,20 @@ function inspectFields(value: unknown, schema: JSONSchema): void {
 
 const MAX_DECISION_ATTEMPTS = 3;
 
+const BATCH_REVIEW_SCHEMA: JSONSchema = {
+  type: "object", required: ["reviews"],
+  properties: { reviews: { type: "array", items: {
+    type: "object",
+    properties: { ...LEAD_REVIEW_SCHEMA.properties as object, task_id: { type: "string" }, attempt: { type: "integer" } },
+    required: ["task_id", "attempt", "verdict", "feedback", "rationale"],
+  } } },
+};
+
+type BatchEntry = LeadReviewDecision & { task_id: string; attempt: number };
+
 interface ReviewCall {
+  batch?: TaskRecord[];
+  aliases?: string[];
   task: TaskRecord;
   result?: ProducedBy;
 }
@@ -518,7 +533,7 @@ async function reasoningCall<T>(
 ): Promise<T> {
   const { sw, state, internals } = ctx;
   const kind = schema === ORCHESTRATOR_PLAN_SCHEMA ? "PLAN" : schema === LEAD_TASKS_SCHEMA ? "DECOMPOSE"
-    : schema === LEAD_REVIEW_SCHEMA ? "REVIEW" : "INTEGRATE";
+    : schema === BATCH_REVIEW_SCHEMA ? "REVIEW_BATCH" : schema === LEAD_REVIEW_SCHEMA ? "REVIEW" : "INTEGRATE";
   const key = JSON.stringify([agent.agent_id, kind, taskId]);
   const attempts = state.decision_attempts ??= {};
   const pending = attempts[key] ??= { count: 0 };
@@ -563,6 +578,7 @@ async function reasoningCall<T>(
           const reason = ["schema", "reference", "plan", "batch"].includes(pending.reason ?? "") ? pending.reason : "interrupted";
           internals.emit(sw, "autonomy_decision_retry", { kind, attempt: pending.count + 1, reason });
         }
+        if (review?.batch) pending.batchIds = review.batch.map(t => t.task_id);
         pending.count++;
         saveAutonomyState(sw, state, internals);
         return oneDecision<T>(ctx, agent, prompt, schema, inspect, pending.count > 1, review);
@@ -571,6 +587,8 @@ async function reasoningCall<T>(
       delete attempts[key];
       return decision;
     } catch (error) {
+      if (review?.batch && (error instanceof NoCapableModelError ||
+          (error instanceof InvalidDecision && pending.count >= MAX_DECISION_ATTEMPTS))) throw error;
       if (review && sw.config.review_policy === "different_family" && error instanceof NoCapableModelError) {
         pending.count--;
         throw new ReviewUnavailable(`No eligible independent reviewer for ${taskId}. Check families, privacy, pool, cost and fallback availability.`);
@@ -590,6 +608,14 @@ async function reasoningCall<T>(
   throw new ForbiddenDecision(`${kind} exhausted ${pending.count} attempts before resume.`);
 }
 
+function decisionRequest(agent: AgentInstance, userText: string, schema: JSONSchema): NormalizedRequest {
+  return {
+    system: agent.system_prompt + AUTONOMY_ADDENDUM,
+    messages: [{ role: "user", content: [{ type: "text", text: userText }] }],
+    response_format: { type: "json", schema },
+  };
+}
+
 async function oneDecision<T>(
   ctx: RunContext, agent: AgentInstance, userText: string, schema: JSONSchema, inspectDecision: (candidate: unknown) => void,
   fallbackOnInvalid: boolean, review?: ReviewCall
@@ -606,16 +632,12 @@ async function oneDecision<T>(
       agent_id: agent.agent_id, tier: agent.tier, team_id: agent.team_id, role_id: agent.role_id,
       assigned_model: review && sw.config.review_policy === "different_family" ? agent.assigned_model : undefined,
     },
-    request: {
-      system: `${agent.system_prompt}${AUTONOMY_ADDENDUM}`,
-      messages: [{ role: "user", content: [{ type: "text", text: userText }] }],
-      response_format: { type: "json", schema },
-    },
+    request: decisionRequest(agent, userText, schema),
     requirements: {
       needs_structured_output: true,
       private_only: review?.task.spec.private,
       review_aliases: review && sw.config.review_policy === "different_family"
-        ? reviewAliases(sw.config, coordinator.router, review.task) : undefined,
+        ? review.aliases ?? reviewAliases(sw.config, coordinator.router, review.task) : undefined,
     },
     callbacks: {
       inspectDecision,
@@ -1312,8 +1334,120 @@ async function dispatchWave(
   }
 }
 
-async function reviewAndDrain(ctx: RunContext, teamId: string): Promise<void> {
+function reviewContext(sw: SwarmRecord, task: TaskRecord) {
+  return {
+    task_id: task.task_id,
+    objective: task.spec.objective,
+    output_spec: task.spec.output_spec,
+    acceptance: task.spec.acceptance,
+    deliverable: task.envelope?.deliverable ?? null,
+    envelope_status: task.envelope?.status ?? null,
+    round: task.review_rounds + 1,
+    max_rounds: sw.limits.max_review_rounds,
+    prior_reviews: task.reviews,
+    // Recorded by the runtime, so the lead can compare claims with actions.
+    ...(sw.execution ? { tool_activity: (sw.tool_log ?? [])
+      .filter((t) => t.task_id === task.task_id && t.attempt === task.execution_attempts)
+      .slice(-30)
+      .map(({ tool, ok, detail }) => ({ tool, ok, ...detail })) } : {}),
+  };
+}
+
+async function applyReview(ctx: RunContext, task: TaskRecord, decision: LeadReviewDecision, review: ReviewCall) {
   const { sw, coordinator, guard, state } = ctx;
+  const teamId = task.team_id;
+  const lead = sw.teams[teamId].lead!;
+  ctx.internals.emit(sw, "autonomy_lead_review", {
+    team_id: teamId,
+    task_id: task.task_id,
+    verdict: decision.verdict,
+    round: task.review_rounds + 1,
+  });
+  const record = () =>
+    coordinator.reviewTask({
+      swarm_id: sw.swarm_id,
+      task_id: task.task_id,
+      verdict: decision.verdict,
+      feedback: decision.feedback,
+      reviewer: lead.agent_id,
+      auto_redispatch: decision.verdict === "revise",
+    }, review.result);
+  // Recording a batch verdict is local. A revision dispatch still needs admission.
+  const res = review.batch && decision.verdict !== "revise" ? await record() : await guard.run(sw, record);
+  if (res.escalated) {
+    const reason = `Task ${task.task_id} escalated after review: ${res.message}`;
+    state.escalations.push({ team_id: teamId, task_id: task.task_id, reason });
+    safeMessage(ctx, lead.agent_id, "orchestrator", reason, "escalation");
+    saveAutonomyState(sw, state, ctx.internals);
+  }
+}
+
+// Only first-pass, complete, public work shares a prompt. An interrupted or
+// exhausted batch leaves its members on the ordinary single-review path.
+async function reviewBatches(ctx: RunContext, lead: AgentInstance, awaiting: TaskRecord[], size: number) {
+  const { sw, coordinator, state } = ctx;
+  const attempts = state.decision_attempts ?? {};
+  const interrupted = new Set(Object.values(attempts).flatMap(a => a.batchIds ?? []));
+  const ready = awaiting.filter(t => t.execution_attempts === 1 && !t.review_rounds && !t.reviews.length &&
+    t.envelope?.status === "complete" && !t.spec.private && !interrupted.has(t.task_id) &&
+    !attempts[JSON.stringify([lead.agent_id, "REVIEW", t.task_id])]);
+  const strict = sw.config.review_policy === "different_family";
+  while (ready.length > 1) {
+    let count = Math.min(size, ready.length);
+    for (; count > 1; count--) {
+      const batch = ready.slice(0, count);
+      for (const task of batch) checkReviewer(task, lead.agent_id);
+      const aliases = strict ? batch.map(t => reviewAliases(sw.config, coordinator.router, t))
+        .reduce((common, next) => common.filter(alias => next.includes(alias))) : undefined;
+      const tasks = batch.map(t => ({ ...reviewContext(sw, t), attempt: t.execution_attempts! }));
+      const prompt = decisionUserText("REVIEW_BATCH", [
+        "Judge each task independently on its own evidence against every acceptance criterion.",
+        "Return one review per task with its task_id and attempt. Accept, revise with concrete feedback, or reject.",
+      ], { tasks });
+      // Match the pipeline estimate, including schema and output headroom.
+      try {
+        coordinator.router.resolve(sw.config, { ...lead, assigned_model: strict ? lead.assigned_model : undefined }, undefined, {
+          review_aliases: aliases, needs_structured_output: true, private_only: sw.config.privacy?.default_private,
+          estimated_tokens: estimateRequestTokens(decisionRequest(lead, prompt, BATCH_REVIEW_SCHEMA)),
+          max_output_tokens: 2048,
+        });
+      } catch (error) {
+        if (error instanceof NoCapableModelError) continue;
+        throw error;
+      }
+      const review: ReviewCall = { task: batch[0], batch, aliases };
+      let answer;
+      try {
+        answer = await reasoningCall<{ reviews: BatchEntry[] }>(ctx, lead, prompt, BATCH_REVIEW_SCHEMA, ({ reviews }) => {
+          const expected = new Map(tasks.map(t => [t.task_id, t.attempt]));
+          for (const entry of reviews) {
+            if (expected.get(entry.task_id) !== entry.attempt || !expected.delete(entry.task_id))
+              throw new InvalidDecision("Unknown, duplicate or stale review. Copy each task_id and attempt exactly once.", "batch");
+          }
+          if (expected.size) throw new InvalidDecision("Missing reviews. Include every task exactly once.", "batch");
+        }, JSON.stringify(tasks.map(t => [t.task_id, t.attempt])), review);
+      } catch (error) {
+        if (error instanceof InvalidDecision || error instanceof NoCapableModelError ||
+            (error instanceof SwarmAdapterError && error.code === "context_exceeded")) break;
+        throw error;
+      }
+      // Validate all identities before committing anything. Release dependants
+      // before a revision can occupy the specialist queue.
+      const byId = new Map(answer.reviews.map(entry => [entry.task_id, entry]));
+      const priority = (t: TaskRecord) => Number(byId.get(t.task_id)!.verdict === "revise");
+      for (const task of batch.sort((a, b) => priority(a) - priority(b))) {
+        const decision = byId.get(task.task_id)!;
+        if (task.status === "awaiting_review" && task.execution_attempts === decision.attempt)
+          await applyReview(ctx, task, decision, review);
+      }
+      break;
+    }
+    ready.splice(0, count);
+  }
+}
+
+async function reviewAndDrain(ctx: RunContext, teamId: string): Promise<void> {
+  const { sw } = ctx;
   const team = sw.teams[teamId];
   const lead = team.lead!;
   let passes = 0;
@@ -1333,6 +1467,9 @@ async function reviewAndDrain(ctx: RunContext, teamId: string): Promise<void> {
       await new Promise((r) => setTimeout(r, 2));
       continue;
     }
+    const size = sw.limits.review_batch_size ?? 1;
+    if (size > 1 && size <= 4 && Number.isInteger(size) && !sw.config.privacy?.default_private)
+      await reviewBatches(ctx, lead, awaiting, size);
     // Serialize reviews/revisions per specialist identity; parallel across agents.
     const byAgent = new Map<string, TaskRecord[]>();
     for (const task of awaiting) {
@@ -1357,46 +1494,11 @@ async function reviewAndDrain(ctx: RunContext, teamId: string): Promise<void> {
                   "Review this specialist deliverable against its acceptance criteria, point by point.",
                   "verdict: accept | revise (concrete feedback deltas) | reject. The runtime enforces max_review_rounds.",
                 ],
-                {
-                  task_id: task.task_id,
-                  objective: task.spec.objective,
-                  output_spec: task.spec.output_spec,
-                  acceptance: task.spec.acceptance,
-                  deliverable: task.envelope?.deliverable ?? null,
-                  envelope_status: task.envelope?.status ?? null,
-                  round: task.review_rounds + 1,
-                  max_rounds: sw.limits.max_review_rounds,
-                  prior_reviews: task.reviews,
-                  // Recorded by the runtime, so the lead can compare claims with actions.
-                  ...(sw.execution ? { tool_activity: (sw.tool_log ?? [])
-                    .filter((t) => t.task_id === task.task_id && t.attempt === task.execution_attempts).slice(-30)
-                    .map(({ tool, ok, detail }) => ({ tool, ok, ...detail })) } : {}),
-                }
+                reviewContext(sw, task)
               ),
               LEAD_REVIEW_SCHEMA, () => {}, task.task_id, review
             );
-            ctx.internals.emit(sw, "autonomy_lead_review", {
-              team_id: teamId,
-              task_id: task.task_id,
-              verdict: decision.verdict,
-              round: task.review_rounds + 1,
-            });
-            const res = await guard.run(sw, () =>
-              coordinator.reviewTask({
-                swarm_id: sw.swarm_id,
-                task_id: task.task_id,
-                verdict: decision.verdict,
-                feedback: decision.feedback,
-                reviewer: lead.agent_id,
-                auto_redispatch: decision.verdict === "revise",
-              }, review.result)
-            );
-            if (res.escalated) {
-              const reason = `Task ${task.task_id} escalated after review: ${res.message}`;
-              state.escalations.push({ team_id: teamId, task_id: task.task_id, reason });
-              safeMessage(ctx, lead.agent_id, "orchestrator", reason, "escalation");
-              break;
-            }
+            await applyReview(ctx, task, decision, review);
           }
         }
       })
