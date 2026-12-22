@@ -4,7 +4,9 @@
 
 <h1 align="center">Building blocks</h1>
 
-A role-adaptive **Model Context Protocol (MCP)** server that turns a single request into a coordinated, multi-layered swarm of **Orchestrator → Team Leads → Specialists**.
+An **MCP server for running large agent swarms efficiently**. It gives each agent only the context it needs, controls who can talk to whom, and reviews the work before it's delivered.
+
+One request becomes a coordinated swarm of **Orchestrator → Team Leads → Specialists**. The goal is hundreds of agents working together on code that is ready for a pull request. The [roadmap](ROADMAP.md#direction) shows what works today and what is still to come.
 
 [Try the 51-agent demo](#swarm-viewer) or [set up the MCP server](#quickstart).
 

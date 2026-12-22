@@ -1,8 +1,8 @@
 # Roadmap
 
-The goal is a swarm engine whose agents can do real work, prove that it works, and run cheaply enough to use every day.
+Building blocks is an MCP server that lets hundreds of agents work together efficiently and produce code that is ready for a pull request.
 
-**Last updated:** 2026-12-21. Released changes are in the [changelog](CHANGELOG.md).
+**Last updated:** 2026-12-22. Released changes are in the [changelog](CHANGELOG.md).
 
 | Status | Meaning |
 |---|---|
@@ -11,6 +11,16 @@ The goal is a swarm engine whose agents can do real work, prove that it works, a
 | ⏭️ Next | Planned for the current phase |
 | 🗓️ Later | Agreed direction, not scheduled |
 
+## Direction
+
+Adding agents only helps if they don't drown in each other's messages and their work fits together. The project has three parts:
+
+1. **[Communication](#communication-at-scale).** Each agent gets what it needs, when it needs it, in as few tokens as possible.
+2. **[Review](#review-to-pr-ready-code).** Reviewers check each task, then each team's work, then the whole change, so the result reads as if one careful team wrote it.
+3. **Proof.** Tests and other checks run by the server back up every claim. This is [Phase 2](#phase-2-verification-and-trust).
+
+Code comes first. The other built-in profiles stay, but new work is judged by what it does for a large coding swarm.
+
 ## Where things stand
 
 | Phase | Outcome | Status |
@@ -18,6 +28,8 @@ The goal is a swarm engine whose agents can do real work, prove that it works, a
 | [0. Hygiene](#phase-0-hygiene) | Runs explain their failures and save their progress | ✅ Built, not yet tested on real providers |
 | [1. Execution](#phase-1-execution) | Specialists can read, write, build and test | 🔨 Core done, isolation and merging later |
 | [2. Verification and trust](#phase-2-verification-and-trust) | Gates rest on evidence, not a model's claim | 🔨 Current phase |
+| [Communication](#communication-at-scale) | Hundreds of agents share context cheaply | ⏭️ Next focus |
+| [Review](#review-to-pr-ready-code) | The whole change is consistent and ready for a PR | ⏭️ Next focus, per-task review done |
 | [Security hardening](#security-hardening) | Safe defaults when content is untrusted | ✅ First round done, threat model later |
 | [Efficiency](#efficiency) | Less context, fewer tokens, fewer disk writes | 🔨 First set done |
 | [3. Adaptive orchestration](#phase-3-adaptive-orchestration) | Swarms replan and recover | 🗓️ Later |
@@ -27,14 +39,15 @@ The goal is a swarm engine whose agents can do real work, prove that it works, a
 
 ## Order of work
 
-1. **Security hardening.** Fixes ship before features that widen what agents can do.
-2. **Low-risk efficiency changes** and a repeatable benchmark: summary results, compact JSON, paged logs.
-3. **Safer failure handling** (2.4) and a minimum trust policy (2.1).
-4. **Independent review** (2.2) ✅. Opt-in batching and a planted-defect comparison are implemented. Live quality evaluation remains open.
-5. **Authenticated approvals and identity** (2.3).
-6. **Incremental checkpoints** ✅. Consider reusing the change records for durable state (4.1).
-7. **Isolated workspaces and merging** (1.2, 1.4), then a **code migration profile** (6.1) as the first flagship.
-8. **Durable state** (4.1), then the rest of phases 3 and 4, guided by benchmark results.
+Done: security hardening, the first efficiency changes, safer failure handling, independent review and incremental checkpoints.
+
+1. **Cheaper context for large swarms** (C1, C2), with the benchmark that measures it.
+2. **Isolated workspaces and merging** (1.2, 1.4). Reviewing a whole change needs one combined change to look at.
+3. **Whole-change review and fixes** (R2 to R4), measured on planted defects.
+4. **Direct questions between agents** (C3 to C5).
+5. **PR-ready output** (R5) and **authenticated approvals** (2.3).
+6. **A2A support** (C7), then a **code migration profile** (6.1) as the first flagship.
+7. **Durable state** (4.1), then the rest of phases 3 and 4, guided by benchmark results.
 
 ## Principles
 
@@ -92,6 +105,51 @@ Configured commands currently run with your user's permissions and are not sandb
 **Done when** no gate passes on a model's word alone if the swarm could check it, and every pass can be audited.
 
 Until 2.3 ships, human gate decisions are whatever the calling agent reports. Don't rely on them as proof that a person approved.
+
+## Communication at scale
+
+Baseline from the mock benchmark with 8 teams, one task per specialist and single reviews. Tokens are estimated as characters divided by four.
+
+| Specialists | Input tokens | Per task | Server time | Messages between agents |
+|---:|---:|---:|---:|---:|
+| 46 | 134,623 | 2,927 | 0.8 s | 8 |
+| 200 | 649,534 | 3,248 | 8.0 s | 8 |
+| 400 | 1,628,584 | 4,071 | 23.4 s | 8 |
+
+- **Each task gets more expensive as the swarm grows.** With 400 specialists, every review carries its team's full list of specialists, about 1,570 of its 3,120 tokens. A review doesn't need that list.
+- **Agents barely talk.** The 8 messages are one handoff per team. A specialist can only message its own lead, so a question for another team has to pass through two leads.
+- **The server slows down too.** Most of its time at 400 goes on comparing and redacting state for checkpoints.
+
+| Item | Status |
+|---|---|
+| C1 Send each role only the context its current decision needs | ⏭️ |
+| C2 Send short digests with a reference, and let agents read the full artifact when they need it | ⏭️ Truncated artifacts already work this way |
+| C3 Typed messages: question, answer, change notice, blocker, handoff | ⏭️ |
+| C4 Let specialists ask connected teams directly, with limits on hops, volume and waiting time | ⏭️ |
+| C5 Subscribe to the contracts and artifacts you depend on, and get one digest instead of many messages | ⏭️ |
+| C6 Sub-leads for large teams, and server overhead that grows in line with the work | ⏭️ |
+| C7 [A2A](https://a2a-protocol.org/) support: use outside A2A agents as specialists, and offer a swarm as an A2A agent | 🗓️ |
+
+Agents inside one server don't need a network protocol to talk, and A2A's wire format would add tokens. Inside, messages stay compact but should map cleanly to A2A tasks, messages and artifacts. A2A itself is for agents outside the server.
+
+**Done when** a 400-agent run uses no more than 10% more input tokens per task than a 46-agent run, and agents can settle a cross-team question without a lead relaying it.
+
+## Review to PR-ready code
+
+Today a lead reviews each task by itself. Nobody looks at how the pieces fit together, so two teams can solve the same problem in different ways and both pass.
+
+| Item | Status |
+|---|---|
+| R1 Review each task, with a reviewer who isn't the author | ✅ |
+| R2 Review each team's combined work for consistent naming, patterns, error handling and duplicated code | ⏭️ |
+| R3 Review the whole change with separate passes for correctness, security, tests and consistency | ⏭️ |
+| R4 Record each finding with its file, line, severity and evidence, confirm it, send it to the author and check the fix | ⏭️ |
+| R5 Produce a branch with clean commits, a PR description and the evidence behind it | ⏭️ Needs Git tools (1.1) and merging (1.4) |
+| R6 A benchmark of planted defects, including ones that only show up across teams | ⏭️ Small per-task version built, not yet run on a real model |
+
+Reviewers get the repository's own conventions and the relevant contracts. A clean review never replaces a passing build and test run.
+
+**Done when** a swarm turns one request into a PR that builds, passes its tests and has no open blocking findings, and the benchmark shows how many planted defects reviewers miss.
 
 ## Security hardening
 
@@ -166,7 +224,7 @@ Rules for this work:
 ## Phase 6: Ecosystem
 
 - 6.1 Flagship profiles: code migration first, then large refactors, security audits and incident investigation
-- 6.2 Bridges to A2A and other agent protocols
+- 6.2 Bridges to agent protocols other than A2A, which is now [C7](#communication-at-scale)
 - 6.3 The core engine as an embeddable library, with plugins for adapters, tools, gates and stores
 - 6.4 A deliberate licence decision before the library ships
 - 6.5 Cookbook, profile guide and contributor guides
