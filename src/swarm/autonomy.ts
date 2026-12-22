@@ -1804,6 +1804,7 @@ async function fixFindings(ctx: RunContext, findings: Finding[]) {
     return false;
   }
   state.rework_rounds++;
+  state.change_review!.fixing = [...new Set(findings.map(f => f.pass))];
   state.pending_rework = teams;
   invalidateStaleApprovals(state, true);
   for (const team_id of teams) {

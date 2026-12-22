@@ -228,7 +228,7 @@ export class Workspace {
    * Hash of every file's contents, to tell whether a command changed anything.
    * Skips .git and node_modules. Throws when the workspace is too large to hash.
    */
-  async snapshot(): Promise<string> {
+  async snapshot(files?: Map<string, string>): Promise<string> {
     const lines: string[] = [];
     let total = 0;
     const visit = async (dir: string): Promise<void> => {
@@ -242,7 +242,9 @@ export class Workspace {
         else if (entry.isFile()) {
           total += (await fs.promises.stat(file)).size;
           if (lines.length >= MAX_SNAPSHOT_FILES || total > MAX_SNAPSHOT_BYTES) throw new Error("The workspace is too large to compare between commands.");
-          lines.push(`file ${at} ${sha256(await fs.promises.readFile(file))}`);
+          const hash = sha256(await fs.promises.readFile(file));
+          lines.push(`file ${at} ${hash}`);
+          if (files && !protectedPath(this.root, file)) files.set(at, hash);
         }
       }
     };

@@ -1634,7 +1634,7 @@ export class SwarmCoordinator {
       // A resume replaces the record. Work still running on the old one loses its tools.
       const runtime = this.executionFor(sw);
       const workspace = runtime && sw.execution ? () => runtime.workspace(sw.execution!.workspace) : undefined;
-      const outcome = await callTool(sw, tools, workspace, call.name, call.input, this.toolSignal(sw));
+      const outcome = await callTool(sw, tools, workspace, call.name, call.input, this.toolSignal(sw), !!getAutonomyState(sw)?.change_review);
       ({ result, summary: detail, mutated } = outcome);
       ok = result.ok !== false;
     } catch (e) {
@@ -2456,6 +2456,9 @@ export class SwarmCoordinator {
   ): FinalDeliverable {
     const plan = sw.blackboard.plan;
     if (!plan) throw new Error("Cannot merge swarm without a plan.");
+    if (enforce && getAutonomyState(sw)?.change_review?.findings.some(f => f.severity !== "minor")) {
+      throw new Error("Blocking change review findings remain.");
+    }
     const batch = indexGateResults(plan.gates, params.gate_results);
     // Only negative decisions persist. A previous approval cannot supply
     // missing human or strict evidence on a subsequent merge attempt.
@@ -2516,7 +2519,10 @@ export class SwarmCoordinator {
       const td: TeamDeliverable = {
         team_id: teamId,
         summary: `${team.name}: ${accepted.length}/${tasks.length} task(s) accepted.`,
-        artifacts: accepted.map((t) => ({
+        artifacts: accepted.filter(t => {
+          const replacement = getAutonomyState(sw)?.change_review?.replacements[t.task_id];
+          return !replacement || sw.tasks[replacement]?.status !== "accepted";
+        }).map((t) => ({
           task_id: t.task_id,
           role_id: t.specialist_role,
           objective: t.spec.objective,

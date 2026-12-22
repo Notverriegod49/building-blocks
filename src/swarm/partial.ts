@@ -64,7 +64,11 @@ export function deliveryState(sw: SwarmRecord) {
         missing.set(id, `Task ${task.task_id} is ${task.interrupted_at ? "interrupted" : task.status === "accepted" ? "unverified" : task.status}.`);
         continue;
       }
-      accepted.push(art);
+      const replacement = state?.change_review?.replacements[task.task_id];
+      if (!replacement || sw.tasks[replacement]?.status !== "accepted") accepted.push(art);
+      if (state?.change_review?.findings.some(f => f.task_id === task.task_id && f.severity !== "minor")) {
+        missing.set(id, "Blocking change review findings remain.");
+      }
       for (const key of task.spec.depends_on ?? []) {
         const source = sw.tasks[key];
         if (source?.status !== "accepted") missing.set(id, `Unverified dependency ${key}.`);

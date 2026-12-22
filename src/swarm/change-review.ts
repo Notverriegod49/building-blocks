@@ -24,6 +24,8 @@ export interface ChangeReview {
   skipped: string[];
   omitted: number;
   complete: boolean;
+  windows?: Record<string, string>;
+  fixing?: Scope[];
 }
 export function report(state: ChangeReview) {
   const blocking = state.findings.filter(f => f.severity !== "minor");
@@ -102,7 +104,13 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
       }
       const owners = new Map<string, string>();
       for (const log of sw.tool_log ?? []) {
-        if (log.tool === "run_command") skip("Command-only changes untracked: " + log.task_id);
+        if (log.tool === "run_command") {
+          if (!Array.isArray(log.detail.paths)) skip("Command changes unknown: " + log.task_id);
+          else {
+            for (const path of log.detail.paths) if (typeof path === "string") owners.set(path, log.task_id);
+            if (log.detail.omitted) skip(log.task_id + " command omitted paths: " + log.detail.omitted);
+          }
+        }
         if (log.ok && log.tool === "fs_write") owners.set(String(log.detail.path), log.task_id);
       }
       for (const [file, task_id] of owners) {
@@ -143,6 +151,7 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
   const covered = new Set<string>();
   const prior = state.findings;
   const active = new Set<string>();
+  const windows: Record<string, string> = {};
   async function review(pass: Scope, batch: Source[]) {
     const teams = new Set(batch.map(f => f.team));
     const contracts = [];
@@ -155,6 +164,15 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
     const authors = ws ? Object.values(sw.tasks) : batch.map(f => sw.tasks[f.task_id]);
     // A successor with identical output must not erase a defect or buy another verdict.
     const key = sha256(JSON.stringify([pass, conventions, contracts, batch.map(({ file, team, text }) => [file, team, text])]));
+    const window = sha256(JSON.stringify([pass, conventions, contracts, batch.map(f => [f.team, f.file])]));
+    windows[window] = key;
+    const previous = state.windows?.[window];
+    // For an owner correction, revisit passes that raised defects. New window
+    // membership or changed conventions always require a fresh review.
+    if (!state.cache[key] && previous && state.fixing && !state.fixing.includes(pass) &&
+        state.cache[previous]?.length === 0) {
+      state.cache[key] = [];
+    }
     active.add(key);
     const call = async (schema: JSONSchema, instruction: string, candidates?: Finding[]) => {
       const prompt = ["# DECISION REQUEST: CHANGE_REVIEW", instruction,
@@ -211,6 +229,8 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
   }
   for (const pass of state.passes) await pack(pass, mixed, 4);
   for (const key of Object.keys(state.cache)) if (!active.has(key)) delete state.cache[key];
+  state.windows = windows;
+  delete state.fixing;
   state.complete = !state.omitted;
   save();
   return state.findings.filter(f => f.severity !== "minor");
