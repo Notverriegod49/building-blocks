@@ -18,7 +18,8 @@ function moduleSource(id: number) {
 }`).join("\n\n");
 }
 
-export async function measure(count: number, observe?: (coordinator: SwarmCoordinator) => void, review_batch_size = 1) {
+export async function measure(count: number, observe?: (coordinator: SwarmCoordinator) => void, review_batch_size = 1, change?: boolean) {
+  let stale = 0, dependents = 0;
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "bb-eff-"));
   const previous = process.env.BUILDING_BLOCKS_CHECKPOINT_DIR;
   process.env.BUILDING_BLOCKS_CHECKPOINT_DIR = root;
@@ -55,6 +56,7 @@ export async function measure(count: number, observe?: (coordinator: SwarmCoordi
       const tasks = Array.from({ length: size }, (_, i) => {
         const agent = context.specialists[i % context.specialists.length];
         return { specialist_role: agent.role_id, agent_id: agent.agent_id,
+          ...(change !== undefined && i > 0 ? { depends_on_local: [0] } : {}),
           objective: `Implement ${context.team_id} row validator ${i}`, output_spec: "TypeScript module",
           acceptance: ["Reject missing fields", "Trim valid strings"] };
       });
@@ -62,6 +64,17 @@ export async function measure(count: number, observe?: (coordinator: SwarmCoordi
     } else if (kind === "REVIEW") json = { verdict: "accept", feedback: [], rationale: "Validates required fields" };
     else if (kind === "REVIEW_BATCH") json = { reviews: context.tasks.map(({ task_id, attempt }: { task_id: string; attempt: number }) =>
       ({ task_id, attempt, verdict: "accept", feedback: [], rationale: "Validates required fields" })) };
+    else if (kind === "SPECIALIST" && change !== undefined) {
+      const [,team,number] = message.text.match(/YOUR TASK\nImplement (\S+) row validator (\d+)/)!;
+      const marker = `Use ${team}/v2`;
+      const producer = number === "0";
+      const version = producer || message.text.includes(marker) ? 2 : 1;
+      if (!producer) { dependents++; if (version === 1) stale++; }
+      json = { status:"complete", deliverable: {path:`validators/${files++}.ts`,
+        source:producer ? "export const normalize = (s:string) => s.trim()" : `import {normalize} from '${team}/v${version}'`},
+        ...(producer && change ? { updates:[{kind:"interface_change",body:marker}] } : {}),
+        assumptions:[],needs:[],self_check:{passed:true,notes:""} };
+    }
     else if (kind === "SPECIALIST") json = { status: "complete", deliverable: { path: `validators/${files}.ts`, source: moduleSource(files++) },
       assumptions: [], needs: [], self_check: { passed: true, notes: "Checked blank input" } };
     else json = { action: "deliver", gate_results: context.gates.map(({ gate_id }: { gate_id: string }) => ({ gate_id, passed: true })),
@@ -90,7 +103,7 @@ export async function measure(count: number, observe?: (coordinator: SwarmCoordi
     const full = await run({
       request: "Build a full-stack TypeScript application for validating inventory imports",
       profile_hint: "software_project", complexity: "XL", staffing: { target_teams: 8, target_specialists: count },
-      limits: { review_batch_size, max_specialists_per_team: Math.max(8, Math.ceil(count / 8)) },
+      limits: { ...(change === undefined ? {} : {communication:change}), review_batch_size, max_specialists_per_team: Math.max(8, Math.ceil(count / 8)) },
       models: { local: { provider: "mock", model: "local", tags: ["code", "reasoning", "general"], cost_tier: 1 } },
       model_bindings: { tiers: { orchestrator: "local", team_lead: "local", specialist: "local" } },
       budgets: { token_budget_total: 10000000, cost_ceiling: 10000 }, max_model_calls: 2000,
@@ -112,7 +125,11 @@ export async function measure(count: number, observe?: (coordinator: SwarmCoordi
     assert.ok(checkpoint.bytes < count * 140_000, `Excessive checkpoint writes: ${checkpoint.bytes} bytes`);
     assert.deepEqual(fs.readdirSync(root).sort(), ["run.json", "run.json.lock"]);
     const input = Object.values(calls).reduce((n, c) => n + c.input, 0);
-    return { tasks: count, review_batch_size, calls, input, input_per_task: input / count, total: data.total_model_calls, full: full.length / 4,
+    if (change !== undefined) {
+      assert.equal(dependents,count-8);
+      assert.equal(stale,change ? 0 : dependents);
+    }
+    return { tasks: count, change, dependents, stale, review_batch_size, calls, input, input_per_task: input / count, total: data.total_model_calls, full: full.length / 4,
       summary: summary.length / 4,
       discovery: JSON.stringify(discovery).length / 4, checkpoint, ms };
   } finally {
@@ -129,10 +146,13 @@ export async function measure(count: number, observe?: (coordinator: SwarmCoordi
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   console.log("Approximate tokens (serialized chars / 4), including normalized request schemas. Time covers the full run.");
-  for (const size of [1, 4]) {
+  if (process.argv.includes("--change")) {
+    for (const n of [46,400]) for (const enabled of [false,true]) console.log(JSON.stringify(await measure(n,undefined,1,enabled)));
+  } else for (const size of [1, 4]) {
     const small = await measure(46, undefined, size);
     console.log(JSON.stringify(small));
     if (process.argv.includes("--large")) {
+      console.log(JSON.stringify(await measure(100, undefined, size)));
       const large = await measure(400, undefined, size);
       console.log(JSON.stringify(large));
       assert(large.input_per_task <= small.input_per_task * 1.1, "Input per task grew over 10%");

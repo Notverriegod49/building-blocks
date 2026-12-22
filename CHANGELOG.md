@@ -6,6 +6,9 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ### Added
 
+- [Specialist communication](docs/communication.md) with runtime intents, bounded peer digests, mid-task updates, direct questions, guarded answers and viewer counts. Host sender restrictions and the 22 MCP tools are unchanged.
+- Single and batch reviews omit the assignment roster. The mock benchmark checks input growth at 400 tasks and measures stale imports with communication on and off.
+
 - Runnable old and new behaviour comparison in `docs/examples/compare`.
 
 - Rubric gates with per-criterion judgments, model or host attribution and runtime scoring.
