@@ -602,7 +602,10 @@ async function oneDecision<T>(
     config: sw.config,
     limits: sw.limits,
     budget,
-    agent: { agent_id: agent.agent_id, tier: agent.tier, team_id: agent.team_id, role_id: agent.role_id },
+    agent: {
+      agent_id: agent.agent_id, tier: agent.tier, team_id: agent.team_id, role_id: agent.role_id,
+      assigned_model: review && sw.config.review_policy === "different_family" ? agent.assigned_model : undefined,
+    },
     request: {
       system: `${agent.system_prompt}${AUTONOMY_ADDENDUM}`,
       messages: [{ role: "user", content: [{ type: "text", text: userText }] }],

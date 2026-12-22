@@ -440,6 +440,11 @@ it("uses the producing fallback family, records the review and enforces policy o
   await assert.rejects(runAutonomousSwarm(c, { swarm_id: r.swarm_id, init: { review_policy: "different_agent" } }), /review_policy/);
   const restored = await setup().resumeSwarm(checkpoint_path, { review_policy: strict.review_policy });
   assert.deepEqual(restored.tasks[record.task_id].reviews, record.reviews);
+  const path = restored.checkpoint_path!;
+  const saved = JSON.parse(readFileSync(path, "utf8"));
+  delete saved.tasks[record.task_id].authors;
+  writeFileSync(path, JSON.stringify(saved));
+  await assert.rejects(setup().resumeSwarm(checkpoint_path, { review_policy: strict.review_policy }), /Missing independent review/);
 });
 
 it("refuses host verdicts under strict policy", async () => {
@@ -467,4 +472,67 @@ it("pauses when review fallback is the author, outside the pool or over the assi
   assert.deepEqual(calls, ["other"]);
   assert.match(r.notes.join(" "), /No eligible/);
   assert.equal(Object.values(c.getSwarm(r.swarm_id).tasks)[0].status, "awaiting_review");
+});
+
+it("does not count out-of-pool or unaffordable aliases as the only alternative", async () => {
+  for (const model_pool of [["local"], ["local", "other"]]) {
+    await assert.rejects(setup().initSwarm({ ...strict, ...options, model_selection: "assisted", model_pool,
+      budgets: { cost_ceiling: 1, cost_units: { other: { in: 20, out: 20 } } } }), /No eligible/);
+  }
+});
+
+it("resumes after reviewer outage with the same task and a permitted fallback", async () => {
+  const checkpoint_path = crypto.randomUUID() + ".json";
+  const c = setup([pass], false, undefined, undefined, (_tier, _alias, review) => {
+    if (review) unavailable();
+  });
+  const first = await runAutonomousSwarm(c, { ...options, init: { ...strict, checkpoint_path,
+    models: { ...strict.models, third: { provider: "mock", model: "opaque", family: "Reviewer" } },
+    fallbacks: { other: ["local", "third"] },
+    model_bindings: { tiers: { ...init.model_bindings.tiers, team_lead: "other" } },
+  } });
+  assert.equal(first.status, "awaiting_human");
+  const again = setup([pass], false, undefined, undefined, (_tier, alias, review) => {
+    if (review && alias === "other") unavailable();
+  });
+  const sw = await again.resumeSwarm(checkpoint_path, { review_policy: strict.review_policy });
+  const result = await runAutonomousSwarm(again, { swarm_id: first.swarm_id });
+  assert.equal(result.status, "delivered", result.failure_reason ?? "");
+  assert.equal(result.calls_by_tier.specialist, 1);
+  const record = Object.values(sw.tasks)[0];
+  assert.equal(record.reviews[0].model_alias, "third");
+  assert.equal(record.reviews[0].family, "reviewer");
+  assert.equal(record.reviews[0].different_family, true);
+});
+
+it("withholds only the covered team for pending or unverified scoped gates", async () => {
+  for (const requires_human of [false, true]) {
+    const c = setup();
+    const { swarm_id, suggested_plan: p } = await c.initSwarm({ ...init, ...options, partial_delivery: true });
+    p!.teams.push({ ...p!.teams[0], team_id: "second" });
+    p!.integration_order.push("second");
+    p!.gates.push({ ...p!.gates[0], gate_id: "extra", teams: ["second"], requires_human });
+    c.submitPlan(p!);
+    c.spawnTeam(swarm_id);
+    const r = await runAutonomousSwarm(c, { swarm_id, max_integration_rounds: 1 });
+    assert.equal(r.delivered, false);
+    assert.deepEqual(r.partial_delivery!.teams.map(t => t.team_id), ["copy"]);
+    assert.deepEqual(r.partial_delivery!.missing.map(t => t.team_id), ["second"]);
+  }
+});
+
+it("does not send a private review to an untagged model", async () => {
+  const calls: string[] = [];
+  const c = setup([pass], false, undefined, undefined, (_tier, alias, review) => {
+    if (review) calls.push(alias);
+  });
+  const { swarm_id, suggested_plan } = await c.initSwarm({ ...options, ...strict,
+    models: { ...strict.models, local: { ...init.models.local, tags: ["private"] } } });
+  c.submitPlan(suggested_plan!);
+  c.spawnTeam(swarm_id);
+  const record = await c.dispatchTask({ swarm_id, team_id: "copy", specialist_role: "editor", task: { ...task, private: true } });
+  const r = await runAutonomousSwarm(c, { swarm_id });
+  assert.equal(r.status, "awaiting_human");
+  assert.equal(record.status, "awaiting_review");
+  assert.deepEqual(calls, []);
 });

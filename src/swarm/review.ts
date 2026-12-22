@@ -1,5 +1,5 @@
 import type { ModelEntry, ProducedBy, SwarmConfig, TaskRecord } from "../types.js";
-import type { ModelRouter } from "../routing/router.js";
+import { estimateModelCost, NoCapableModelError, type ModelRouter } from "../routing/router.js";
 
 export class ReviewUnavailable extends Error {}
 
@@ -14,7 +14,7 @@ export function family(config: SwarmConfig, alias: string): string | null {
   const key = modelKey(entry);
   const overrides = new Set(Object.values(config.models)
     .filter(e => modelKey(e) === key && e.family !== undefined)
-    .map(e => e.family!.trim().toLowerCase()));
+    .map(e => typeof e.family === "string" ? e.family.trim().toLowerCase() : ""));
   if (overrides.size) return overrides.size === 1 ? [...overrides][0] || null : null;
   if (["inherit", "openai_compatible"].includes(entry.provider)) return null;
   const stem = entry.model?.trim().toLowerCase().match(/^[a-z]+/)?.[0];
@@ -37,7 +37,8 @@ export function checkReviewer(task: TaskRecord, reviewer: string) {
 function distinct(config: SwarmConfig, task: TaskRecord, alias: string) {
   const name = family(config, alias);
   const authors = task.authors;
-  return Boolean(name && authors?.length && authors.at(-1)?.alias === task.produced_by?.alias &&
+  const current = authors?.at(-1);
+  return Boolean(name && authors && current && current.alias === task.produced_by?.alias && current.agent_id === task.agent_id &&
     authors.every(a => a.family && a.family !== name && a.model_key && a.model_key !== modelKey(config.models[alias])));
 }
 
@@ -48,17 +49,33 @@ export function reviewAliases(config: SwarmConfig, router: ModelRouter, task?: T
     if ((config.privacy?.default_private || task?.spec.private) && !entry.tags?.includes("private")) return false;
     if (config.model_selection === "assisted") {
       const ceiling = config.budgets?.cost_ceiling;
-      const rate = config.budgets?.cost_units?.[alias];
-      const estimate = rate ? rate.in * 1.3 + rate.out * 0.7 : (entry.cost_tier ?? 1) * 0.25;
-      if (ceiling && estimate > ceiling) return false;
+      if (ceiling && estimateModelCost(config, alias) > ceiling) return false;
     }
     return task ? distinct(config, task, alias) : Boolean(family(config, alias));
   });
 }
 
 export function canReview(config: SwarmConfig, router: ModelRouter) {
-  const reviewers = reviewAliases(config, router);
-  return Object.keys(config.models).some(alias => {
+  const reviewers = reviewAliases(config, router).filter(alias => {
+    try {
+      router.resolve(config, { tier: "team_lead" }, alias, { review_aliases: [alias] });
+      return true;
+    } catch (error) {
+      if (error instanceof NoCapableModelError) return false;
+      throw error;
+    }
+  });
+  const bindings = config.model_bindings;
+  const possible = new Set([
+    ...reviewers, bindings.tiers.specialist, ...Object.values(bindings.roles ?? {}),
+    ...Object.values(bindings.teams ?? {}).map(team => team.specialist),
+    config.global_default, config.host_model_fallback,
+  ]);
+  for (const alias of [...possible]) {
+    if (alias) for (const fallback of config.fallbacks?.[alias] ?? []) possible.add(fallback);
+  }
+  return [...possible].some(alias => {
+    if (!alias || !config.models[alias]) return false;
     if (config.privacy?.default_private && !config.models[alias].tags?.includes("private")) return false;
     const author = family(config, alias);
     return author && reviewers.some(other => family(config, other) !== author);
@@ -73,7 +90,8 @@ export function reviewEvidence(config: SwarmConfig, task: TaskRecord, reviewer: 
   return {
     reviewer, identity: runtime ? "runtime" as const : "asserted" as const,
     model_alias: runtime?.alias ?? null, family: runtime ? family(config, runtime.alias) : null,
-    independent: Boolean(runtime),
+    independent: Boolean(runtime && task.authors?.length),
+    different_family: Boolean(runtime && distinct(config, task, runtime.alias)),
   };
 }
 

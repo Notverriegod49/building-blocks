@@ -2653,9 +2653,10 @@ export class SwarmCoordinator {
         task_count: t.tasks.length,
       })),
       tasks_summary: { total: tasks.length, by_status: byStatus },
-      reviews: tasks.flatMap(task => task.reviews.map(({ reviewer, round, identity, model_alias, family, independent }) => ({
+      reviews: tasks.flatMap(task => task.reviews.map(({ reviewer, round, identity, model_alias, family, independent, different_family }) => ({
         task_id: task.task_id, round, reviewer, identity: identity ?? "unknown",
         model_alias: model_alias ?? null, family: family ?? null, independent: independent ?? false,
+        different_family: different_family ?? false,
       }))),
       open_issues: sw.blackboard.issues.filter((i) => i.status === "open"),
       delivered: delivery.delivered,
@@ -2872,6 +2873,7 @@ export class SwarmCoordinator {
     }
     if (sw.blackboard.plan) {
       const errors = rosterErrors(sw.blackboard.plan);
+      errors.push(...missingRequiredGates(sw.blackboard.plan, sw.plan_requirements?.gates ?? [], this.isAutonomousSwarm(sw)));
       if (errors.length) throw new Error(`Invalid checkpoint roster: ${errors.join(" ")}`);
     }
     const agents = new Set<string>();
@@ -3195,6 +3197,10 @@ function rosterErrors(plan: SwarmPlan): string[] {
   const errors: string[] = [];
   const ids = new Set(plan.teams.map(t => t.team_id));
   for (const gate of plan.gates) {
+    if (gate.teams !== undefined && (!Array.isArray(gate.teams) || !gate.teams.length)) {
+      errors.push(`Gate "${gate.gate_id}" must name at least one team or omit teams.`);
+      continue;
+    }
     for (const id of gate.teams ?? []) {
       if (!ids.has(id)) errors.push(`Gate "${gate.gate_id}" references unknown team "${id}".`);
     }

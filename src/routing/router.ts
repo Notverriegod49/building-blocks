@@ -10,6 +10,12 @@ import type {
 import type { AdapterRegistry, InheritAdapter } from "../adapters/index.js";
 import { trackSecretEnvVar, validateApiKeyEnvName, validateBaseUrl, validateSafeIdentifier } from "../security.js";
 
+/** Assisted planning assumes 2k tokens per call, split 65% input / 35% output. */
+export function estimateModelCost(config: SwarmConfig, alias: string, calls = 1): number {
+  const rate = config.budgets?.cost_units?.[alias];
+  return calls * (rate ? rate.in * 1.3 + rate.out * 0.7 : (config.models[alias]?.cost_tier ?? 1) * 0.25);
+}
+
 export interface ResolutionRequirements {
   estimated_tokens?: number;
   max_output_tokens?: number;
@@ -514,24 +520,14 @@ export class ModelRouter {
 
     const pool = new Set(this.getApprovedPool(config));
     const reviewRounds = Math.max(1, config.limits?.max_review_rounds ?? DEFAULT_LIMITS.max_review_rounds);
-    const estTokensPerCallK = 2.0; // 2k tokens heuristic per agent task
     let projectedCost = 0;
-
-    const estimateCost = (alias: string, calls: number): number => {
-      const rate = config.budgets?.cost_units?.[alias];
-      if (rate) {
-        return calls * (rate.in * estTokensPerCallK * 0.65 + rate.out * estTokensPerCallK * 0.35);
-      }
-      const tier = config.models[alias]?.cost_tier ?? 1;
-      return calls * tier * 0.25;
-    };
 
     for (const team of plan.teams) {
       if (team.lead_model) {
         if (!pool.has(team.lead_model)) {
           errors.push(`Team "${team.team_id}" lead_model "${team.lead_model}" is not in the approved model_pool [${Array.from(pool).join(", ")}].`);
         } else {
-          projectedCost += estimateCost(team.lead_model, 1 + reviewRounds * 0.5);
+          projectedCost += estimateModelCost(config, team.lead_model, 1 + reviewRounds * 0.5);
         }
       }
       for (const spec of team.specialists) {
@@ -539,7 +535,7 @@ export class ModelRouter {
           if (!pool.has(spec.model)) {
             errors.push(`Team "${team.team_id}" specialist "${spec.role_id}" model "${spec.model}" is not in the approved model_pool [${Array.from(pool).join(", ")}].`);
           } else {
-            projectedCost += estimateCost(spec.model, Math.max(1, spec.count));
+            projectedCost += estimateModelCost(config, spec.model, Math.max(1, spec.count));
           }
         }
       }

@@ -144,6 +144,7 @@ describe("autonomous work with executable gates", () => {
     assert.deepEqual(suggested_plan!.gates.map((g) => g.gate_id), ["tests_pass"]);
     for (const change of [
       (p: typeof suggested_plan) => { p!.gates = []; },
+      (p: typeof suggested_plan) => { p!.gates[0].teams = [p!.teams[0].team_id]; },
       (p: typeof suggested_plan) => { delete p!.gates[0].check; },
       (p: typeof suggested_plan) => { p!.gates[0].check = { type: "file", path: "add.mjs" }; },
       (p: typeof suggested_plan) => { delete p!.gates[0].requires_human; },

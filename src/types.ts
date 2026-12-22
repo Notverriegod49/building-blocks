@@ -555,6 +555,7 @@ export interface ReviewRecord {
   model_alias?: string | null;
   family?: string | null;
   independent?: boolean;
+  different_family?: boolean;
   verdict: "accept" | "revise" | "reject";
   feedback: string[];
   timestamp: string;
