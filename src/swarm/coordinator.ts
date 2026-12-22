@@ -727,8 +727,9 @@ export class SwarmCoordinator {
     if (shape.length) throw new InvalidDecision(`Invalid SwarmPlan (${shape.length} issue(s)):\n- ${shape.join("\n- ")}`);
     const { errors, forbidden, ...checked } = this.checkPlan(sw, plan, opts, autonomous);
     if (errors.length > 0) {
-      const Failure = forbidden.length ? ForbiddenDecision : InvalidDecision;
-      throw new Failure(`SwarmPlan validation failed (${errors.length} issue(s)):\n- ${errors.join("\n- ")}`);
+      const message = `SwarmPlan validation failed (${errors.length} issue(s)):\n- ${errors.join("\n- ")}`;
+      if (forbidden.length) throw new ForbiddenDecision(message);
+      throw new InvalidDecision(message, "plan");
     }
     return checked;
   }
@@ -2595,6 +2596,7 @@ export class SwarmCoordinator {
     if (sw.config.partial_delivery) {
       const report = deliveryState(sw).partial_delivery;
       const verified = new Set(report?.teams.map(t => t.team_id));
+      Object.assign(partial, { delivered: false, partial: verified.size > 0, missing_teams: report?.missing ?? [] });
       partial.team_deliverables = partial.team_deliverables.filter(t => verified.has(t.team_id));
       for (const team of Object.values(sw.teams)) if (!verified.has(team.team_id)) delete team.deliverable;
     }
@@ -2698,7 +2700,10 @@ export class SwarmCoordinator {
         throw new Error(`Checkpoint "${safePath}" is not valid JSON.`);
       }
       sw = this.validateCheckpoint(parsed, safePath);
-      const pin = fs.existsSync(safePath + ".trust") ? fs.readFileSync(safePath + ".trust", "utf8") : undefined;
+      const pinFile = safePath + ".trust";
+      const stat = fs.lstatSync(pinFile, { throwIfNoEntry: false });
+      if (stat && (!stat.isFile() || stat.size > 64)) throw new Error("Invalid minimum_gate_trust pin.");
+      const pin = stat ? fs.readFileSync(pinFile, "utf8") : undefined;
       if (pin !== sw.config.minimum_gate_trust || pin !== opts?.minimum_gate_trust ||
           (pin !== undefined && !["executable", "executable_or_human"].includes(pin))) {
         throw new Error("Resume requires the original minimum_gate_trust, matching checkpoint and .trust pin.");

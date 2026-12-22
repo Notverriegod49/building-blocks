@@ -1,6 +1,7 @@
 import { deliveryState, type PartialDelivery } from "./partial.js";
 import { ForbiddenDecision, InvalidDecision } from "../decision-errors.js";
 import crypto from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { indexGateResults, trustProblems } from "./gates.js";
 import { describeEvidence, freshEvidence, workFingerprint } from "./gate-checks.js";
 import type {
@@ -333,6 +334,9 @@ export async function runAutonomousSwarm(
 
   if (opts.swarm_id) {
     sw = coordinator.getSwarm(opts.swarm_id);
+    if (opts.init?.minimum_gate_trust !== undefined && opts.init.minimum_gate_trust !== sw.config.minimum_gate_trust) {
+      throw new Error("Cannot change minimum_gate_trust on continuation.");
+    }
     indexGateResults(sw.blackboard.plan?.gates ?? [], opts.human_gate_results, true);
     state = getAutonomyState(sw) ?? freshAutonomyState();
     if (sw.final) {
@@ -505,6 +509,19 @@ async function reasoningCall<T>(
   const inspect = (raw: unknown) => {
     inspectFields(raw, schema);
     const d = raw as Partial<OrchestratorIntegrationDecision & Pick<LeadTasksDecision, "tasks" | "resolution">> | null;
+    const action = (schema.properties as { action?: { enum: string[] } }).action;
+    if (typeof d?.action === "string" && !action?.enum.includes(d.action)) throw new ForbiddenDecision("Unauthorized decision action.");
+    if (schema === ORCHESTRATOR_PLAN_SCHEMA) {
+      const plan = (raw as OrchestratorPlanDecision | null)?.plan as Partial<SwarmPlan> | undefined;
+      if (typeof plan?.swarm_id === "string" && plan.swarm_id !== sw.swarm_id) throw new ForbiddenDecision("PLAN swarm_id does not match the active swarm.");
+      for (const required of sw.plan_requirements?.gates ?? []) {
+        if (!Array.isArray(plan?.gates)) break;
+        const proposed = plan.gates.find(g => g?.gate_id === required.gate_id);
+        if (required.requires_human && proposed?.requires_human === false) {
+          throw new ForbiddenDecision(`PLAN must preserve required gate "${required.gate_id}" and its human approval.`);
+        }
+      }
+    }
     if (schema === ORCHESTRATOR_INTEGRATION_SCHEMA) {
       if (d?.action === "rework") pending.rework = true;
       if (pending.rework && d?.action !== "rework") throw new ForbiddenDecision('Integration repair must preserve action "rework".');
@@ -534,15 +551,21 @@ async function reasoningCall<T>(
       const decision = await ctx.guard.run(sw, () => {
         if (pending.count) {
           state.decision_retries = (state.decision_retries ?? 0) + 1;
-          internals.emit(sw, "autonomy_decision_retry", { kind, attempt: pending.count + 1, reason: pending.reason ?? "interrupted" });
+          const reason = ["schema", "reference", "plan", "batch"].includes(pending.reason ?? "") ? pending.reason : "interrupted";
+          internals.emit(sw, "autonomy_decision_retry", { kind, attempt: pending.count + 1, reason });
         }
         pending.count++;
         saveAutonomyState(sw, state, internals);
         return oneDecision<T>(ctx, agent, prompt, schema, inspect);
       });
-      const messages = (decision as { messages?: Array<{ to: string; body: string }> }).messages;
-      for (const message of messages ?? []) {
+      const messages = (decision as { messages?: Array<{ to: string; body: string; subject?: string }> }).messages ?? [];
+      const seen = new Set<string>();
+      for (const message of messages) {
+        seen.add(JSON.stringify([message.to, message.subject, message.body]));
         ctx.coordinator.sendMessage({ ...message, swarm_id: sw.swarm_id, from: agent.agent_id }, { validateOnly: true });
+      }
+      if (seen.size !== messages.length) {
+        throw new InvalidDecision("Duplicate message in decision.", "batch");
       }
       validate(decision);
       delete attempts[key];
@@ -873,9 +896,11 @@ function validateLeadBatch(ctx: RunContext, teamId: string, decision: LeadTasksD
   const tasks = decision.tasks ?? [];
   const limit = leadCapacity(ctx, teamId);
   if (!tasks.length || tasks.length > limit) {
-    throw new InvalidDecision(`Lead "${teamId}" proposed ${tasks.length} tasks, remaining batch capacity is ${limit}.`);
+    throw new InvalidDecision(`Lead "${teamId}" proposed ${tasks.length} tasks, remaining batch capacity is ${limit}.`, "batch");
   }
   validateLeadGraph(sw, teamId, tasks);
+  const duplicate = tasks.findIndex((entry, i) => tasks.slice(0, i).some(other => isDeepStrictEqual(entry, other)));
+  if (duplicate >= 0) throw new InvalidDecision(`Duplicate task at index ${duplicate}. Give each assignment a distinct objective or agent_id.`, "batch");
   const request = unassignedRework(state, teamId);
   if (request && tasks.every((task) => task.optional)) throw new InvalidDecision("Rework requires a mandatory task.");
 }
@@ -1007,7 +1032,6 @@ async function runLeadLoop(ctx: RunContext, teamId: string, forceFollowUp = fals
     applyDecisionMessages(ctx, lead.agent_id, decision.messages);
     internals.emit(sw, "autonomy_lead_decomposed", { team_id: teamId, action: decision.action, tasks: decision.tasks?.length ?? 0 });
 
-    if (decision.action === "resolve_blocked") throw new Error("Recovery requires a recorded blocked task in a follow-up round");
     if (decision.action === "escalate" || decision.action === "request_input") {
       const reason = `${decision.action}: ${decision.rationale}`;
       state.escalations.push({ team_id: teamId, reason });

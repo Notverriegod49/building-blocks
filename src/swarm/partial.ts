@@ -43,7 +43,10 @@ export function deliveryState(sw: SwarmRecord) {
     upstream.set(id, deps);
     const accepted: ArtifactRecord[] = [];
     artifacts.set(id, accepted);
-    if (!team || !tasks.length || team.tasks.some(key => sw.tasks[key]?.team_id !== id)) missing.set(id, "Missing team work.");
+    if (!team || !tasks.length || tasks.length !== team.tasks.length ||
+        new Set(team.tasks).size !== tasks.length || team.tasks.some(key => sw.tasks[key]?.team_id !== id)) {
+      missing.set(id, "Missing team work.");
+    }
     if (state?.pending_rework?.includes(id) || state?.rework_requests?.some(r => r.team_id === id &&
         (!r.task_ids.length || r.task_ids.some(key => sw.tasks[key]?.status !== "accepted")))) missing.set(id, "Outstanding rework.");
     for (const [i, entry] of (state?.lead_plans[id] ?? []).entries()) {
@@ -55,7 +58,7 @@ export function deliveryState(sw: SwarmRecord) {
     for (const task of tasks) {
       const art = sw.artifacts?.[task.task_id];
       if (task.status !== "accepted" || task.interrupted_at || !art || art.team_id !== id ||
-          art.task_id !== task.task_id || art.version !== task.artifact_version || art.deliverable == null) {
+          art.swarm_id !== sw.swarm_id || art.task_id !== task.task_id || art.version !== task.artifact_version || art.deliverable == null) {
         missing.set(id, `Task ${task.task_id} is ${task.interrupted_at ? "interrupted" : task.status === "accepted" ? "unverified" : task.status}.`);
         continue;
       }

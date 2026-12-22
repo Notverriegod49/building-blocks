@@ -210,3 +210,39 @@ it("does not bypass the admission cap to repair a plan", async () => {
   assert.equal(result.total_model_calls, 1);
   assert.equal(result.decision_retries, 0);
 });
+
+it("never retries a cross-team dispatch mixed with an invalid task", async () => {
+  const c = setup(p => {
+    p.teams.push({ ...p.teams[0], team_id: "second" });
+    p.integration_order.push("second");
+  }, (text, d) => {
+    if (d.action !== "dispatch_tasks") return;
+    const { team_id } = JSON.parse(text.split("# CONTEXT (JSON)\n")[1]);
+    if (team_id === "copy") d.tasks = [{ agent_id: "second_editor_1" }];
+    else Object.assign(d, { action: "complete", tasks: [] });
+  });
+  const r = await runAutonomousSwarm(c, { ...options, init });
+  assert.match(r.failure_reason!, /another team's specialist/);
+  assert.equal(r.decision_retries, 0);
+  assert.equal(r.tasks.total, 0);
+});
+
+it("honors abort before admitting a correction", async () => {
+  const stop = new AbortController();
+  const c = setup(p => { p.integration_order = []; stop.abort(); });
+  const r = await runAutonomousSwarm(c, { ...options, init, abort: stop.signal });
+  assert.equal(r.total_model_calls, 1);
+  assert.equal(r.decision_retries, 0);
+  assert.match(r.failure_reason!, /Aborted/);
+});
+
+it("repairs duplicate assignments before dispatch", async () => {
+  let first = true;
+  const c = setup(undefined, (_, d) => {
+    if (d.action === "dispatch_tasks" && first) { first = false; d.tasks = [task, task]; }
+  });
+  const r = await runAutonomousSwarm(c, { ...options, init });
+  assert.equal(r.decision_retries, 1);
+  assert.equal(r.calls_by_tier.specialist, 1);
+  assert.equal(r.tasks.total, 1);
+});

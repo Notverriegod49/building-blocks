@@ -275,6 +275,9 @@ it("opt-in partial delivery excludes failed teams and transitive task and contra
   await work("source", [], true);
   const final = c.terminateSwarm(swarm_id, "stop", { gate_results: [pass] });
   assert.deepEqual(final.team_deliverables.map(t => t.team_id), ["copy"]);
+  assert.equal(final.delivered, false);
+  assert.equal(final.partial, true);
+  assert.equal(final.missing_teams?.length, 3);
   const status = c.getStatus(swarm_id);
   assert.equal(status.delivered, false);
   assert.equal(status.partial, true);
@@ -339,4 +342,20 @@ it("leaves early termination unchanged by default", async () => {
   assert.equal(r.partial, false);
   assert.equal(r.partial_delivery, undefined);
   assert.equal(r.final!.team_deliverables.length, 1);
+});
+
+it("withholds interrupted or unverifiable work even when an older artifact exists", async () => {
+  const c = setup();
+  const { swarm_id, suggested_plan } = await c.initSwarm({ ...init, ...options, partial_delivery: true });
+  c.submitPlan(suggested_plan!);
+  c.spawnTeam(swarm_id);
+  const { task_id } = await c.dispatchTask({ swarm_id, team_id: "copy", specialist_role: "editor", task });
+  await c.reviewTask({ swarm_id, task_id, verdict: "accept" });
+  const sw = c.getSwarm(swarm_id);
+  sw.tasks[task_id].interrupted_at = new Date().toISOString();
+  sw.tasks[task_id].status = "failed";
+  const stop = c.terminateSwarm(swarm_id, "interrupted", { gate_results: [pass] });
+  assert.equal(stop.partial, false);
+  assert.deepEqual(stop.team_deliverables, []);
+  assert.match(stop.missing_teams![0].reason, /interrupted/);
 });

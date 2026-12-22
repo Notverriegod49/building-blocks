@@ -626,3 +626,11 @@ describe("commands", () => {
     assert.match(res.error!, /could not start/);
   });
 });
+
+it("delivers under executable trust only with runtime evidence", async t => {
+  const env = setup(t, fix);
+  const run = await env.auto({ init: { ...env.init, minimum_gate_trust: "executable" } });
+  assert.equal(run.delivered, true, run.failure_reason ?? "");
+  assert.equal(run.minimum_gate_trust, "executable");
+  assert.equal(run.gate_results[0].trust, "executable");
+});

@@ -752,6 +752,10 @@ export interface BudgetSnapshot {
 }
 
 export interface FinalDeliverable {
+  /** Explicit verification report for opted-in early termination. */
+  delivered?: boolean;
+  partial?: boolean;
+  missing_teams?: Array<{ team_id: string; reason: string }>;
   swarm_id: string;
   request: string;
   domain: string;

@@ -277,3 +277,25 @@ describe("provider smoke runner", () => {
     assert.ok(run.total_model_calls <= CAPS.max_model_calls);
   });
 });
+
+it("exposes trust problems, retry counts and partial flags through MCP", async t => {
+  const { call } = await env(t, { gate: { gate_id: "ghost", passed: true } });
+  const { swarm_id, suggested_plan } = await call("swarm_init", { ...base, minimum_gate_trust: "executable" });
+  const preview = await call("swarm_validate_plan", { swarm_id, plan: suggested_plan });
+  assert.equal(preview.valid, false);
+  assert.match(preview.errors.join(), /minimum_gate_trust=executable/);
+  const run = await call("swarm_run_autonomous", { ...base, partial_delivery: true });
+  assert.equal(run.decision_retries, 2);
+  assert.equal(run.partial_delivery.teams.length, 0);
+  assert.equal(run.final.team_deliverables.length, 0);
+  assert.equal((await call("swarm_status", { swarm_id: run.swarm_id })).decision_retries, 2);
+  let job = await call("swarm_run_autonomous", { ...base, background: true, partial_delivery: true });
+  while (!job.finished_at) {
+    await new Promise(r => setTimeout(r, 5));
+    job = await call("swarm_job_status", { job_id: job.job_id });
+  }
+  assert.equal(job.result.decision_retries, 2);
+  assert.equal(job.result.partial, false);
+  assert.equal(job.result.delivered, false);
+  assert.doesNotMatch(JSON.stringify(job), /ghost/);
+});

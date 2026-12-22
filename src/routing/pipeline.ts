@@ -1376,6 +1376,10 @@ export class CallPipeline {
       if (callbacks?.inspectDecision && resp.tool_calls.some(tc => tc.name !== SUBMIT_TOOL)) {
         throw new ForbiddenDecision("Reasoning agents cannot invoke tools.");
       }
+      if (callbacks?.inspectDecision && resp.tool_calls.length > 1) {
+        for (const call of resp.tool_calls) callbacks.inspectDecision(call.input);
+        throw new InvalidDecision("Submit exactly one decision.", "batch");
+      }
       if (strategy === "tool_submit" && resp.tool_calls.some((tc) => tc.name !== SUBMIT_TOOL)) {
         return { ok: false, err: `Call only ${SUBMIT_TOOL}. The other tool calls did not run.` };
       }
