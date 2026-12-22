@@ -80,13 +80,14 @@ Configured commands currently run with your user's permissions and are not sandb
 | 2.1 Command and file gates, run by the server, with stored evidence and a `trust` label | ✅ |
 | 2.1 Test-suite gates with parsed results and thresholds | ⏭️ |
 | 2.1 Rubric gates judged by a model, always labelled as lower trust | ⏭️ |
-| 2.1 Minimum trust policy, such as "every deliverable needs an executable gate" | ⏭️ |
+| 2.1 Minimum trust policy, such as "every deliverable needs an executable gate" | ✅ |
 | 2.2 Enforce that a reviewer isn't the author, optionally from another model family | ⏭️ |
 | 2.2 Helpers that compare old and new behaviour on the same inputs | ⏭️ |
 | 2.3 Human approvals tied to an authenticated approver | ⏭️ |
 | 2.3 Signed identity for each agent | ⏭️ |
-| 2.4 Bounded repair and retry for malformed output. Disallowed actions still fail closed | ⏭️ |
-| 2.4 Partial delivery: ship verified teams' work and mark what is missing | ⏭️ |
+| 2.4 Bounded repair and retry for malformed output. Disallowed actions still fail closed | ✅ |
+| 2.4 Partial delivery: ship verified teams' work and mark what is missing | ✅ Any failed or unchecked gate still withholds every team |
+| 2.4 Gates scoped to a team, so one failed gate withholds only the work it covers | ⏭️ |
 
 **Done when** no gate passes on a model's word alone if the swarm could check it, and every pass can be audited.
 

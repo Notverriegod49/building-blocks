@@ -94,7 +94,7 @@ it("rebases valid forward dependencies in rework and allocates fresh IDs for rep
 });
 
 it("validates stored graph and identities before continuing a completed team", async () => {
-  const { c, run, mock } = setup([task, task], "pause");
+  const { c, run, mock } = setup([task, { ...task, objective: "Edit sidebar" }], "pause");
   const { swarm_id, status } = await run();
   assert.equal(status, "awaiting_human");
   const state = getAutonomyState(c.getSwarm(swarm_id))!;

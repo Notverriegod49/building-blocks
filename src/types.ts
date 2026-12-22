@@ -258,7 +258,11 @@ export interface PrivacyConfig {
   default_private?: boolean;
 }
 
+export type GatePolicy = "executable" | "executable_or_human";
+
 export interface SwarmConfig {
+  minimum_gate_trust?: GatePolicy;
+  partial_delivery?: boolean;
   models: Record<string, ModelEntry>;
   model_bindings: ModelBindings;
   global_default?: string;
@@ -748,6 +752,10 @@ export interface BudgetSnapshot {
 }
 
 export interface FinalDeliverable {
+  /** Explicit verification report for opted-in early termination. */
+  delivered?: boolean;
+  partial?: boolean;
+  missing_teams?: Array<{ team_id: string; reason: string }>;
   swarm_id: string;
   request: string;
   domain: string;

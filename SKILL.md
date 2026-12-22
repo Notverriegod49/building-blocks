@@ -175,6 +175,12 @@ For foreground runs, read the returned summary: `status`, `topology`, `tasks.by_
 
 Never invent human decisions. A failed human decision keeps the gate failed; the runtime refuses delivery while any gate fails or required work is unaccepted, even if the orchestrator model claims otherwise.
 
+### Verification and corrections
+
+- Set `minimum_gate_trust` on a new run when every gate must be `executable` or `executable_or_human`. Repeat the same value on resume.
+- For `partial_delivery: true`, present only the verified teams in `partial_delivery.teams`. Label the result partial and list `partial_delivery.missing` with reasons. Only `delivered: true` means full delivery. If integration rounds ran out, the run pauses and can continue with a higher round limit.
+- The runtime corrects malformed decisions up to twice. Check `decision_retries` and `failure_reason` before starting another run.
+
 ### Other terminal statuses
 
 - `delivered` — present `final` (also at `swarm://{id}/final`) with usage and known issues.
