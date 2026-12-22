@@ -218,13 +218,27 @@ const KEPT = new Set(["type", "format", "title", "description", "enum", "items",
  *   content, unless additional properties are explicitly allowed.
  */
 export function geminiSchema(schema: Record<string, unknown>): Record<string, unknown> {
-  // Moving properties under anyOf would break references that point into them.
-  return convertSchema(schema, !/"\$ref":"#(?!\/(\$defs|definitions)\/)/.test(JSON.stringify(schema)));
+  return convertSchema(schema, schema, []);
 }
 
-function convertSchema(schema: Record<string, unknown>, rewrite: boolean): Record<string, unknown> {
+/** The schema that a local reference such as "#/properties/name" points at. */
+function resolvePointer(root: unknown, ref: string): unknown {
+  return ref.split("/").slice(1).reduce<unknown>((at, part) => {
+    const key = decodeURIComponent(part).replace(/~1/g, "/").replace(/~0/g, "~");
+    return at && typeof at === "object" && Object.hasOwn(at, key) ? (at as Record<string, unknown>)[key] : undefined;
+  }, root);
+}
+
+function convertSchema(schema: Record<string, unknown>, root: Record<string, unknown>, inlined: string[]): Record<string, unknown> {
+  const ref = schema.$ref;
+  if (typeof ref === "string" && ref.startsWith("#/") && !/^#\/(\$defs|definitions)\/[^/]+$/.test(ref)) {
+    // The conversion moves properties, so a reference into them is replaced by its target.
+    const { $ref: _, ...siblings } = schema;
+    const target = inlined.includes(ref) ? undefined : resolvePointer(root, ref);
+    return convertSchema({ ...(target && typeof target === "object" ? target : {}), ...siblings }, root, [...inlined, ref]);
+  }
   const convert = (v: unknown): unknown => Array.isArray(v) ? v.map(convert)
-    : v && typeof v === "object" ? convertSchema(v as Record<string, unknown>, rewrite) : v;
+    : v && typeof v === "object" ? convertSchema(v as Record<string, unknown>, root, inlined) : v;
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(schema)) {
     if (k === "const") { if (typeof v === "string" || typeof v === "number") out.enum = [v]; }
@@ -253,7 +267,7 @@ function convertSchema(schema: Record<string, unknown>, rewrite: boolean): Recor
   const limits = LIMITS.filter((k) => schema[k] !== undefined && Math.abs(Number(schema[k])) !== Number.MAX_SAFE_INTEGER)
     .map((k) => `${k} ${schema[k]}`);
   if (limits.length) out.description = [out.description, `(${limits.join(", ")})`].filter(Boolean).join(" ");
-  return rewrite ? alternatives(schema, out) : out;
+  return alternatives(schema, out);
 }
 
 /**
@@ -262,20 +276,21 @@ function convertSchema(schema: Record<string, unknown>, rewrite: boolean): Recor
  * Any other condition is left to the full check after the reply.
  */
 function alternatives(schema: Record<string, unknown>, out: Record<string, unknown>): Record<string, unknown> {
-  const test = schema.if as { properties?: Record<string, Record<string, unknown>> } | undefined;
+  const test = schema.if as { properties?: Record<string, Record<string, unknown>>; required?: string[] } | undefined;
   const [[name, when] = [], ...others] = Object.entries(test?.properties ?? {});
   const needs = (schema.then as { required?: string[] } | undefined)?.required;
   const props = out.properties as Record<string, Record<string, unknown>> | undefined;
   const choices = name && props?.[name]?.enum;
   if (!name || !when || !props || !needs || out.anyOf || others.length || Object.keys(when).join() !== "const" ||
-      Object.keys(test!).some((k) => k !== "properties" && k !== "required") ||
+      Object.keys(test!).some((k) => k !== "properties" && k !== "required") || test!.required?.some((k) => k !== name) ||
       !Array.isArray(choices) || !choices.includes(when.const) || choices.length < 2) return out;
   // The only supported else is one that keeps lists empty. Those are left out.
+  const required = (out.required as string[] | undefined) ?? [];
   const { properties: empty = {}, ...unsupported } = (schema.else ?? {}) as { properties?: Record<string, { maxItems?: number }> };
-  if (Object.keys(unsupported).length || Object.values(empty).some((v) => v.maxItems !== 0)) return out;
+  if (Object.keys(unsupported).length || Object.values(empty).some((v) => v.maxItems !== 0) ||
+      required.some((k) => Object.hasOwn(empty, k))) return out;
   const rest = Object.fromEntries(Object.entries(props).filter(([key]) => !Object.hasOwn(empty, key)));
   const { $defs, ...shape } = out;
-  const required = (out.required as string[] | undefined) ?? [];
   return { ...($defs ? { $defs } : {}), anyOf: [
     { ...shape, properties: { ...props, [name]: { ...props[name], enum: [when.const] } }, required: [...new Set([...required, ...needs])] },
     { ...shape, properties: { ...rest, [name]: { ...props[name], enum: choices.filter((choice) => choice !== when.const) } } },

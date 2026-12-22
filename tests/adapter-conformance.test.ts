@@ -475,9 +475,14 @@ describe("Adapter conformance: JSON mode and native schema wire formats", () => 
     assert.deepEqual(converted.anyOf.map((b) => b.properties.s), [{ $ref: "#/$defs/S" }, { $ref: "#/$defs/S" }]);
     // Conditions it can't express exactly are left out, not guessed.
     for (const change of [{ if: { properties: { action: { const: "go" }, s: { const: "x" } } } }, { if: { not: {}, properties: { action: { const: "go" } } } },
-      { else: { required: ["s"] } }, { properties: { ...conditional.properties, t: { $ref: "#/properties/s" } } }]) {
+      { else: { required: ["s"] } }, { if: { properties: { action: { const: "go" } }, required: ["s"] } },
+      { required: ["s"], else: { properties: { s: { maxItems: 0 } } } }]) {
       assert.equal(geminiSchema({ ...conditional, ...change }).anyOf, undefined);
     }
+    // References into parts that move are replaced by what they point at, once.
+    const tree = { type: "object", properties: { next: { $ref: "#/properties/next" }, a: S, b: { $ref: "#/properties/a" }, c: { $ref: "#/allOf/0/properties/x~1y" } },
+      allOf: [{ properties: { "x/y": { type: "number" } } }] };
+    assert.deepEqual(geminiSchema(tree), { type: "object", properties: { next: {}, a: S, b: S, c: { type: "number" }, "x/y": { type: "number" } } });
     assert.deepEqual(geminiSchema({ allOf: [{ type: "object", properties: { a: S }, required: ["a"] }, { properties: { b: S } }] }),
       { type: "object", properties: { a: S, b: S }, required: ["a"] });
     assert.deepEqual(geminiSchema({ type: "object", required: ["action"], properties: { action: { type: "string", enum: ["go", "stop"] }, tasks },

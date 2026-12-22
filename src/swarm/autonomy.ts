@@ -1092,6 +1092,7 @@ function acceptedUpstream(sw: SwarmRecord, teamId: string): string {
 /**
  * A lead asked for input. If contracted upstream teams are still working, wait
  * for them. Returns true when the lead has accepted work it had not seen.
+ * If an upstream team fails, so does the wait, and a resumed run repeats it.
  */
 async function waitForUpstream(ctx: RunContext, teamId: string, seen: string): Promise<boolean> {
   const { sw, waiting, leads, internals } = ctx;
@@ -1102,10 +1103,30 @@ async function waitForUpstream(ctx: RunContext, teamId: string, seen: string): P
   if (upstream.length) {
     internals.emit(sw, "autonomy_lead_waiting", { team_id: teamId, upstream });
     waiting.set(teamId, upstream);
-    await Promise.allSettled(upstream.map((id) => leads.get(id)));
-    waiting.delete(teamId);
+    try {
+      await joinBranches(upstream.map((id) => leads.get(id)!));
+    } finally {
+      waiting.delete(teamId);
+    }
   }
   return !sw.final && acceptedUpstream(sw, teamId) !== seen;
+}
+
+/** Finish a recorded wait. Returns false, after escalating, when it brought nothing new. */
+async function settleLeadWait(ctx: RunContext, teamId: string): Promise<boolean> {
+  const { sw, state, internals } = ctx;
+  const { seen, reason } = state.lead_waits![teamId];
+  const news = await waitForUpstream(ctx, teamId, seen);
+  delete state.lead_waits![teamId];
+  if (!news) escalateRequest(ctx, teamId, "request_input", reason);
+  saveAutonomyState(sw, state, internals);
+  return news;
+}
+
+function escalateRequest(ctx: RunContext, teamId: string, action: string, rationale: string): void {
+  const reason = `${action}: ${rationale}`;
+  ctx.state.escalations.push({ team_id: teamId, reason });
+  safeMessage(ctx, ctx.sw.teams[teamId].lead!.agent_id, "orchestrator", reason, action);
 }
 
 function runLeadLoop(ctx: RunContext, teamId: string, forceFollowUp = false): Promise<void> {
@@ -1158,17 +1179,20 @@ async function leadLoop(ctx: RunContext, teamId: string, forceFollowUp: boolean)
         validateLeadBatch(ctx, teamId, d);
       }
     );
+    internals.emit(sw, "autonomy_lead_decomposed", { team_id: teamId, action: decision.action, tasks: decision.tasks?.length ?? 0 });
+    // Leave the mail unread while waiting, so the next decision still has it.
+    const asked = decision.action === "request_input";
+    if (asked) {
+      applyDecisionMessages(ctx, lead.agent_id, decision.messages);
+      if (await waitForUpstream(ctx, teamId, seen)) continue;
+    }
     recordLeadBatch(ctx, teamId, decision);
     markMailConsumed(sw, lead.agent_id, state.mailbox_cursors, mail);
     saveAutonomyState(sw, state, internals);
-    applyDecisionMessages(ctx, lead.agent_id, decision.messages);
-    internals.emit(sw, "autonomy_lead_decomposed", { team_id: teamId, action: decision.action, tasks: decision.tasks?.length ?? 0 });
+    if (!asked) applyDecisionMessages(ctx, lead.agent_id, decision.messages);
 
-    if (decision.action === "request_input" && await waitForUpstream(ctx, teamId, seen)) continue;
     if (decision.action === "escalate" || decision.action === "request_input") {
-      const reason = `${decision.action}: ${decision.rationale}`;
-      state.escalations.push({ team_id: teamId, reason });
-      safeMessage(ctx, lead.agent_id, "orchestrator", reason, decision.action);
+      escalateRequest(ctx, teamId, decision.action, decision.rationale);
       internals.addIssue(sw, "warning", teamId, `Lead ${decision.action}`, decision.rationale);
       saveAutonomyState(sw, state, internals);
       return;
@@ -1190,6 +1214,10 @@ async function leadLoop(ctx: RunContext, teamId: string, forceFollowUp: boolean)
   // persists across rework continuations). A legacy checkpoint without the
   // counter has already decomposed if it carries a plan, hence the ?? 1 floor.
   let round = state.lead_rounds[teamId] ?? 1;
+  if (state.lead_waits?.[teamId]) {
+    if (await settleLeadWait(ctx, teamId)) forceFollowUp = true;
+    else if (!forceFollowUp) round = ctx.opts.max_lead_rounds + 1;
+  }
   while (round <= ctx.opts.max_lead_rounds) {
     const mail = collectMailWindow(sw, lead.agent_id, state.mailbox_cursors);
     const blocked = team.tasks.map((id) => sw.tasks[id]).filter((t) => t.status === "blocked" || t.status === "pending_deps");
@@ -1223,21 +1251,27 @@ async function leadLoop(ctx: RunContext, teamId: string, forceFollowUp: boolean)
       }
     );
     state.lead_rounds[teamId] = round;
+    // Wait only while a round remains to use the result. Otherwise escalate.
+    if (decision.action === "request_input" && round <= ctx.opts.max_lead_rounds) {
+      (state.lead_waits ??= {})[teamId] = { seen, reason: decision.rationale };
+      saveAutonomyState(sw, state, internals);
+      applyDecisionMessages(ctx, lead.agent_id, decision.messages);
+      internals.emit(sw, "autonomy_lead_round", { team_id: teamId, round, action: decision.action });
+      if (await settleLeadWait(ctx, teamId)) {
+        forceFollowUp = true;
+        continue;
+      }
+      markMailConsumed(sw, lead.agent_id, state.mailbox_cursors, mail);
+      break;
+    }
     recordLeadBatch(ctx, teamId, decision);
     markMailConsumed(sw, lead.agent_id, state.mailbox_cursors, mail);
     saveAutonomyState(sw, state, internals);
     applyDecisionMessages(ctx, lead.agent_id, decision.messages);
     internals.emit(sw, "autonomy_lead_round", { team_id: teamId, round, action: decision.action });
 
-    // Wait only while a round remains to use the result. Otherwise escalate.
-    if (decision.action === "request_input" && round <= ctx.opts.max_lead_rounds && await waitForUpstream(ctx, teamId, seen)) {
-      forceFollowUp = true;
-      continue;
-    }
     if (decision.action === "escalate" || decision.action === "request_input") {
-      const reason = `${decision.action}: ${decision.rationale}`;
-      state.escalations.push({ team_id: teamId, reason });
-      safeMessage(ctx, lead.agent_id, "orchestrator", reason, decision.action);
+      escalateRequest(ctx, teamId, decision.action, decision.rationale);
       break;
     }
     if (decision.action === "resolve_blocked") {

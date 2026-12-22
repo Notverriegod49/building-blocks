@@ -1,8 +1,11 @@
+import fs from "node:fs";
+import path from "node:path";
 import { it } from "node:test";
 import assert from "node:assert/strict";
 import { MockAdapter, createDefaultAdapterRegistry } from "../src/adapters/index.js";
 import { createBuildingBlocksServer } from "../src/server.js";
 import { runAutonomousSwarm } from "../src/swarm/autonomy.js";
+import { checkpointBaseDir } from "../src/swarm/coordinator.js";
 import type { RoleProfile } from "../src/types.js";
 
 const floor = { min_teams: 2, min_specialists: 2 };
@@ -11,8 +14,8 @@ const team = (id: string, produces: string[], consumes: string[]): RoleProfile["
   specialists: [{ role_id: "writer", title: "Writer", persona: "Write.", skills: [], typical_tasks: [], outputs: [], default_count: 1 }],
 });
 
-function setup(circular: boolean, late = false) {
-  const leads: { team: string; upstream: string; working: boolean }[] = [];
+function setup(circular: boolean, late = 0, onApi = () => {}) {
+  const leads: { team: string; upstream: string; working: boolean; mail: string }[] = [];
   const { registry } = createDefaultAdapterRegistry();
   registry.register(new MockAdapter("mock", async (req, _entry, ctx) => {
     const part = req.messages.at(-1)!.content[0];
@@ -26,19 +29,22 @@ function setup(circular: boolean, late = false) {
       if (text.includes("REQUEST: REVIEW")) return out({ verdict: "accept", feedback: [], rationale: "OK" });
       const context = JSON.parse(text.split("# CONTEXT (JSON)\n")[1]);
       const upstream = JSON.stringify(context.upstream_artifacts);
-      leads.push({ team: context.team_id, upstream, working: JSON.stringify(context.contracts).includes("upstream_still_working") });
+      leads.push({ team: context.team_id, upstream, working: JSON.stringify(context.contracts).includes("upstream_still_working"), mail: JSON.stringify(context.mailbox) });
       if (late && context.team_id === "app") {
         if (context.round === 1) return out({ action: "dispatch_tasks", rationale: "Start",
           tasks: [{ specialist_role: "writer", objective: "Early app", acceptance: ["Done"], output_spec: "JSON" }] });
-        return out({ action: "request_input", rationale: "Need the name" });
+        if (!upstream.includes("priceCents")) return out({ action: "request_input", rationale: "Need the name" });
+        return out(context.blocked_tasks.length ? { action: "resolve_blocked", rationale: "Known now", resolution: { task_id: context.blocked_tasks[0].task_id, guidance: "Use priceCents" } }
+          : { action: "complete", rationale: "Done" });
       }
       if ((circular || context.team_id === "app") && !upstream.includes("priceCents")) return out({ action: "request_input", rationale: "Need the name" });
-      return out({ action: "dispatch_tasks", rationale: "Go",
+      return out({ action: "dispatch_tasks", rationale: "Go", messages: context.team_id === "api" ? [{ to: "app_lead", body: "Rename coming" }] : [],
         tasks: [{ specialist_role: "writer", objective: "Write " + context.team_id, acceptance: ["Done"], output_spec: "JSON" }] });
     }
     const early = text.includes("Early app");
     await new Promise((resolve) => setTimeout(resolve, early ? 1 : 60));
-    if (early) return out({ status: "blocked", deliverable: {}, assumptions: [], needs: ["The name"], self_check: { passed: false, notes: "Blocked" } });
+    if (!early && !text.includes("Write app")) onApi();
+    if (early && !text.includes("Use priceCents")) return out({ status: "blocked", deliverable: {}, assumptions: [], needs: ["The name"], self_check: { passed: false, notes: "Blocked" } });
     return out({ status: "complete", deliverable: { field: "priceCents" }, assumptions: [], needs: [], self_check: { passed: true, notes: "OK" } });
   }));
   const { coordinator } = createBuildingBlocksServer({ adapters: registry });
@@ -48,7 +54,7 @@ function setup(circular: boolean, late = false) {
     cross_cutting_teams: [], integration_order: ["api", "app"], acceptance_gates: [{ gate_id: "quality", owner: "orchestrator", criteria: ["Done"] }],
     min_staffing: { S: floor, M: floor, L: floor, XL: floor },
   });
-  const run = runAutonomousSwarm(coordinator, { request: "Write the waiting code", profile_hint: "waiting", complexity: "M", max_lead_rounds: late ? 1 : 4, init: {
+  const run = (checkpoint_path?: string) => runAutonomousSwarm(coordinator, { request: "Write the waiting code", profile_hint: "waiting", complexity: "M", max_lead_rounds: late || 4, init: { checkpoint_path,
     models: { local: { provider: "mock", model: "local" } }, skip_validation_pings: true,
     model_bindings: { tiers: { orchestrator: "local", team_lead: "local", specialist: "local" } },
   } });
@@ -57,7 +63,7 @@ function setup(circular: boolean, late = false) {
 
 it("a lead that asks for unfinished upstream work waits for it and then plans with it", async () => {
   const { coordinator, leads, run } = setup(false);
-  const result = await run;
+  const result = await run();
   assert.equal(result.status, "delivered", result.failure_reason);
   const app = leads.filter((l) => l.team === "app");
   assert.equal(app.length, 2);
@@ -70,15 +76,35 @@ it("a lead that asks for unfinished upstream work waits for it and then plans wi
 });
 
 it("a lead that asks for input in its last round escalates instead of dropping the request", async () => {
-  const { leads, run } = setup(false, true);
-  const result = await run;
+  const { leads, run } = setup(false, 1);
+  const result = await run();
   assert.equal(leads.filter((l) => l.team === "app").length, 2);
   assert.ok(result.escalations.some((e) => e.team_id === "app" && /request_input/.test(e.reason)));
 });
 
+it("a wait survives a restart, and the lead still has the mail it was answering", async () => {
+  const [file, copy] = ["wait.json", "wait-copy.json"].map((n) => crypto.randomUUID() + n);
+  const at = (name: string) => path.join(checkpointBaseDir(), name);
+  const first = setup(false, 4, () => fs.copyFileSync(at(file), at(copy)));
+  assert.equal((await first.run(file)).status, "delivered");
+  const app = first.leads.filter((l) => l.team === "app");
+  assert.equal(app.length, 3);
+  assert.match(app[1].mail, /Rename coming/);
+  assert.match(app[2].mail, /Rename coming/);
+
+  const second = setup(false, 4);
+  const { swarm_id } = await second.coordinator.resumeSwarm(copy);
+  const result = await runAutonomousSwarm(second.coordinator, { swarm_id, retry_interrupted: true });
+  assert.equal(result.status, "delivered", result.failure_reason);
+  const resumed = second.leads.filter((l) => l.team === "app");
+  assert.equal(resumed.length, 1);
+  assert.match(resumed[0].upstream, /priceCents/);
+  assert.match(resumed[0].mail, /Rename coming/);
+});
+
 it("leads that need each other escalate instead of waiting forever", { timeout: 10_000 }, async () => {
   const { leads, run } = setup(true);
-  const result = await run;
+  const result = await run();
   assert.equal(leads.length, 2);
   assert.equal(result.escalations.length, 2);
   assert.equal(result.tasks.total, 0);
