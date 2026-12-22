@@ -15,7 +15,7 @@ import type { ModelEntry, RoleProfile } from "../src/types.js";
 export const CAPS = { max_model_calls: 12, token_budget_total: 40_000, max_output_tokens: 2_048 };
 
 const floor = { min_teams: 1, min_specialists: 1 };
-const PROFILE: RoleProfile = {
+export const PROFILE: RoleProfile = {
   profile_id: "provider_smoke", domain: "Editing", description: "Minimal provider smoke test", keywords: ["smoke"],
   orchestrator_title: "Editor", orchestrator_persona: "You approve small, correct work.",
   team_templates: [{

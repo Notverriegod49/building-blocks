@@ -16,6 +16,7 @@ import type {
   FinalDeliverable,
   IssueEntry,
   JSONSchema,
+  NormalizedRequest,
   SwarmPlan,
   SwarmRecord,
   TaskRecord,
@@ -607,6 +608,14 @@ async function reasoningCall<T>(
   throw new ForbiddenDecision(`${kind} exhausted ${pending.count} attempts before resume.`);
 }
 
+function decisionRequest(agent: AgentInstance, userText: string, schema: JSONSchema): NormalizedRequest {
+  return {
+    system: agent.system_prompt + AUTONOMY_ADDENDUM,
+    messages: [{ role: "user", content: [{ type: "text", text: userText }] }],
+    response_format: { type: "json", schema },
+  };
+}
+
 async function oneDecision<T>(
   ctx: RunContext, agent: AgentInstance, userText: string, schema: JSONSchema, inspectDecision: (candidate: unknown) => void,
   fallbackOnInvalid: boolean, review?: ReviewCall
@@ -623,11 +632,7 @@ async function oneDecision<T>(
       agent_id: agent.agent_id, tier: agent.tier, team_id: agent.team_id, role_id: agent.role_id,
       assigned_model: review && sw.config.review_policy === "different_family" ? agent.assigned_model : undefined,
     },
-    request: {
-      system: `${agent.system_prompt}${AUTONOMY_ADDENDUM}`,
-      messages: [{ role: "user", content: [{ type: "text", text: userText }] }],
-      response_format: { type: "json", schema },
-    },
+    request: decisionRequest(agent, userText, schema),
     requirements: {
       needs_structured_output: true,
       private_only: review?.task.spec.private,
@@ -1403,11 +1408,8 @@ async function reviewBatches(ctx: RunContext, lead: AgentInstance, awaiting: Tas
       try {
         coordinator.router.resolve(sw.config, { ...lead, assigned_model: strict ? lead.assigned_model : undefined }, undefined, {
           review_aliases: aliases, needs_structured_output: true, private_only: sw.config.privacy?.default_private,
-          estimated_tokens: estimateRequestTokens({
-            system: lead.system_prompt + AUTONOMY_ADDENDUM,
-            messages: [{ role: "user", content: [{ type: "text", text: prompt }] }],
-            response_format: { type: "json", schema: BATCH_REVIEW_SCHEMA },
-          }), max_output_tokens: 2048,
+          estimated_tokens: estimateRequestTokens(decisionRequest(lead, prompt, BATCH_REVIEW_SCHEMA)),
+          max_output_tokens: 2048,
         });
       } catch (error) {
         if (error instanceof NoCapableModelError) continue;
@@ -1425,7 +1427,8 @@ async function reviewBatches(ctx: RunContext, lead: AgentInstance, awaiting: Tas
           if (expected.size) throw new InvalidDecision("Missing reviews. Include every task exactly once.", "batch");
         }, JSON.stringify(tasks.map(t => [t.task_id, t.attempt])), review);
       } catch (error) {
-        if (error instanceof InvalidDecision || error instanceof NoCapableModelError) break;
+        if (error instanceof InvalidDecision || error instanceof NoCapableModelError ||
+            (error instanceof SwarmAdapterError && error.code === "context_exceeded")) break;
         throw error;
       }
       // Validate all identities before committing anything. Release dependants
