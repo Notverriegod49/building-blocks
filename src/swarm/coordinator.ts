@@ -861,9 +861,9 @@ export class SwarmCoordinator {
     errors.push(...trustProblems(sw.config.minimum_gate_trust, plan.gates));
     errors.push(...missingRequiredGates(plan, requirements.gates, autonomous));
     for (const gate of plan.gates) {
-      if (autonomous && gate.check?.type === "command" &&
+      if (autonomous && gate.check?.type === "command" && gate.check.report &&
           !requirements.gates.some(g => g.gate_id === gate.gate_id && isDeepStrictEqual(g.check, gate.check))) {
-        forbidden.push(`Gate "${gate.gate_id}" requests an unapproved command or report.`);
+        errors.push(`Gate "${gate.gate_id}" has an unapproved report. Copy the required gate exactly or leave out report.`);
       }
       const problem = gate.check && checkProblem(gate.check, sw, this.executionFor(sw));
       if (problem) forbidden.push(`Gate "${gate.gate_id}": ${problem}.`);

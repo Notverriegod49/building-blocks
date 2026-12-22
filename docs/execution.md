@@ -71,7 +71,7 @@ A gate with a `check` is decided by the server. A model or host can't pass it by
 
 - Checks run each time the orchestrator tries to deliver, and each time you call `swarm_merge`.
 - Commands run first, then file checks look at the result. If you have several command checks, the set repeats until a full pass changes no file, up to three times. Changes in `.git` and `node_modules` aren't compared. Commands that never settle, or workspaces over 20,000 files or 256 MB, fail. Combine the checks into one command instead.
-- Gates in `required_gates` must stay in the plan with the same check, owner, criteria and human approval. Host plans can add checks using configured commands. Autonomous plans can add file checks. Command checks need prior approval in the profile or required gates.
+- Gates in `required_gates` must stay in the plan with the same check, owner, criteria and human approval. Host plans can add checks using configured commands. Autonomous plans can do the same, but a `report` and its thresholds need prior approval in the profile or required gates.
 - With `requires_human`, a gate needs both a passing check and a human decision.
 - Evidence becomes stale when accepted work or the workspace changes through the server, and it's discarded on resume.
 
@@ -165,7 +165,7 @@ Add this gate to `execution.required_gates`. The operator config must define the
 
 The command must exit successfully. Counts and thresholds are nonnegative integers. Failures default to a maximum of zero, skipped tests have no default ceiling. Zero total tests always fails. Evidence includes counts and up to five redacted failure names (160 characters each).
 
-- `junit` counts named testcase elements under testsuite, including nested suites. A failure or error counts as one failure. Use skipped for a skip. Suite totals are ignored. The streaming saxes parser checks XML nesting and syntax without a hand-written XML grammar. This restricted dialect rejects DTDs and all ampersands, even escaped references.
+- `junit` counts named testcase elements under testsuite, including nested suites. Testcases directly under testsuites count too, as in the output of `node --test --test-reporter=junit`. A test with any failure or error counts as one failure. Use skipped for a skip. Suite totals are ignored. The streaming saxes parser checks XML nesting and syntax without a hand-written XML grammar. Standard escapes such as `&amp;` work. DTDs and custom entities are rejected.
 - `json` accepts `{"passed":10,"failures":1,"skipped":0,"failing_tests":["example"]}`. Only the names are optional. These disjoint counts are easy to emit from a wrapper without depending on a specific test framework.
 
 Write a regular UTF-8 file inside the workspace (2 MiB limit) on each invocation. A missing file, unchanged modification time or timestamp before command start fails closed, including on coarse clocks. Keep output deterministic when combining commands because workspace changes trigger repeat passes. Use a trusted runner and exclusive workspace. Modification times detect leftover files but cannot defend against another writer or a command that touches a cached report.
@@ -181,7 +181,7 @@ Add a gate to the plan or profile acceptance gates. Profile rubrics must be pres
 
 Use 1-32 distinct names. A boolean must be true. Scores are integers from zero to a positive maximum, with an inclusive threshold in that range. Every criterion needs a nonblank reason. The runtime matches by name and requires all criteria to pass.
 
-Before integration, the autonomous orchestrator makes a separate judgment for each rubric on accepted deliverables (only the named teams if scoped). No accepted work fails the rubric. The judge sees the work as untrusted data. Calls use the shared guard and budget. Any private task requires private routing. With `different_family`, one eligible judge must be independent of every author across those tasks. If no such judge is available the run pauses. A malformed answer, including unknown, missing or repeated criteria, gets up to three attempts total. Exhaustion fails the gate. The runtime checkpoints the result for unchanged work and ignores integration claims about that rubric. Without rubrics there are no judge calls.
+Before integration, the autonomous orchestrator makes a separate judgment for each rubric on accepted deliverables (only the named teams if scoped). No accepted work fails the rubric. The judge sees the work as untrusted data. All of that work goes into one prompt, so scope rubrics to teams in large runs. If no model has room for it, the run stops with an error. Calls use the shared guard and budget. Any private task requires private routing. With `different_family`, one eligible judge must be independent of every author across those tasks. If no such judge is available the run pauses. A malformed answer, including unknown, missing or repeated criteria, gets up to three attempts total. Exhaustion fails the gate. The runtime checkpoints the result for unchanged work and ignores integration claims about that rubric. Without rubrics there are no judge calls.
 
 For manual `swarm_merge`, include this entry in `gate_results`. A false overall flag vetoes a pass. A true flag alone cannot pass.
 

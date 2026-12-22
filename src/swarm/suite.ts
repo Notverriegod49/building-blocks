@@ -16,19 +16,20 @@ function junit(text: string): SuiteCounts {
   let name = "";
   let outcome: "passed" | "failures" | "skipped" = "passed";
   function invalid(): never { throw new Error("Malformed JUnit report."); }
-  if (text.includes("&") || text.includes("<!DOCTYPE")) throw new Error("JUnit DTDs and entities are forbidden.");
   parser.on("error", invalid);
-  parser.on("doctype", invalid);
+  // Without a DTD only XML's own escapes (such as &amp;) can resolve. The parser never expands others.
+  parser.on("doctype", () => { throw new Error("JUnit reports cannot declare a DTD."); });
   parser.on("opentag", tag => {
     const parent = stack.at(-1);
     if (!parent && !["testsuites", "testsuite"].includes(tag.name)) invalid();
     if (tag.name === "testcase") {
-      if (parent !== "testsuite" || name || !tag.attributes.name?.trim()) invalid();
+      if (!["testsuites", "testsuite"].includes(parent!) || name || !tag.attributes.name?.trim()) invalid();
       name = tag.attributes.name;
       outcome = "passed";
     } else if (["failure", "error", "skipped"].includes(tag.name)) {
-      if (parent !== "testcase" || outcome !== "passed") invalid();
-      outcome = tag.name === "skipped" ? "skipped" : "failures";
+      if (parent !== "testcase") invalid();
+      // Some reporters list several failures for one test. Any failure wins.
+      if (outcome !== "failures") outcome = tag.name === "skipped" ? "skipped" : "failures";
     } else if (parent === "testcase" && !["system-out", "system-err", "properties"].includes(tag.name)) invalid();
     stack.push(tag.name);
   });

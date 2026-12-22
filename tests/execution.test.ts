@@ -1,6 +1,6 @@
 import { describe, it, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -658,15 +658,15 @@ describe("suite reports", () => {
     assert.equal((await run(write.replace("2,", "0,"))).passed, false);
     assert.equal((await run(write.replace(/'.*'/, '"x".repeat(2200000)'))).passed, false);
   });
-  it("prevents autonomous plans from adding a configured command or lowering thresholds", async t => {
+  it("prevents autonomous plans from adding a report or lowering thresholds", async t => {
     for (const add of [true, false]) {
       const env = setup(t, () => submit(), { plan(plan) {
-        if (add) plan.gates.push({ ...testsPass, gate_id: "another" });
+        if (add) plan.gates.push({ ...gate, gate_id: "another" });
         else plan.gates[0].check.report.min_passed = 0;
         return plan;
       } });
       const run = await env.auto({ init: { ...env.init, execution: { workspace: "app", required_gates: [gate] } } });
-      assert.match(run.failure_reason ?? "", /unapproved command or report/);
+      assert.match(run.failure_reason ?? "", /unapproved report/);
     }
   });
   it("counts outcomes, rejects unsafe or malformed reports and applies thresholds", () => {
@@ -677,10 +677,24 @@ describe("suite reports", () => {
     assert.match(evaluateSuite(text, { ...xml, max_failures: 1, max_skipped: 0 }).problem!, /Skipped/);
     assert.equal(evaluateSuite(text, { ...xml, max_failures: 1 }).problem, undefined);
     assert.match(evaluateSuite("<testsuite/>", xml).problem!, /zero/);
-    for (const bad of ["<!DOCTYPE testsuites>" + text, text.replace("ok", "&amp;"), text.slice(0, -1)]) {
+    for (const bad of ["<!DOCTYPE testsuites>" + text, '<!DOCTYPE t [<!ENTITY e "x">]>' + text.replace("ok", "&e;"),
+      text.replace("ok", "&custom;"), text.slice(0, -1)]) {
       assert.throws(() => evaluateSuite(bad, xml));
     }
     assert.throws(() => evaluateSuite('{"passed":1}', report));
+    const repeated = text.replace("<error/>", "<failure/><error/><skipped/>").replace("oops", "a &amp;&amp; b");
+    assert.deepEqual(evaluateSuite(repeated, xml).suite, { passed: 1, failures: 1, skipped: 1, failing_tests: ["a && b"] });
+  });
+  it("reads the report written by Node's own test runner", t => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), "junit-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    fs.writeFileSync(path.join(dir, "a.test.mjs"), `import test, { describe } from "node:test";
+      test("a && <b>", () => {}); test.skip("later", () => {}); describe("group", () => { test("x < y", () => { throw new Error("<!DOCTYPE html>"); }); });`);
+    // A nested runner would otherwise report to this one.
+    const { NODE_TEST_CONTEXT: _, ...env } = process.env;
+    const { stdout } = spawnSync(process.execPath, ["--test", "--test-reporter=junit", "a.test.mjs"], { cwd: dir, env, encoding: "utf8" });
+    const { suite } = evaluateSuite(stdout, { ...report, format: "junit" });
+    assert.deepEqual(suite, { passed: 1, failures: 1, skipped: 1, failing_tests: ["x < y"] });
   });
 });
 

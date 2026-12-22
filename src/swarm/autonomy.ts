@@ -1665,7 +1665,9 @@ function integrationContext(ctx: RunContext, mail: MailWindow): Record<string, u
       return { team_id: t.team_id, optional: t.optional, status: t.status, task_count: tasks.length, by_status: byStatus };
     }),
     gates: sw.blackboard.plan?.gates.filter(g => !g.requires_human && !g.rubric) ?? [],
-    rubric_results: state.rubric_results?.results.map(({ gate_id, passed }) => ({ gate_id, passed })),
+    // The reasons for a failure are what rework has to act on.
+    rubric_results: state.rubric_results?.results.map(({ gate_id, passed, notes, scores }) =>
+      passed ? { gate_id, passed } : { gate_id, passed, notes, scores }),
     human_gates: sw.blackboard.plan?.gates.filter(g => g.requires_human),
     // Present after a refused delivery. Shows why each check failed.
     gate_evidence: sw.gate_evidence,
