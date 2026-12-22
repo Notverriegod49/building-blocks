@@ -254,13 +254,19 @@ it("resume needs the original trust policy, so deleting it from the file is caug
   await assert.rejects(c.resumeSwarm(checkpoint_path, { minimum_gate_trust }), /does not match/);
 });
 
-it("opt-in partial delivery excludes failed teams and transitive task and contract dependencies", async () => {
+for (const scoped of [true, false]) it(`partial delivery propagates ${scoped ? "scoped gate" : "task"} failure downstream`, async () => {
   const c = setup();
   const { swarm_id, suggested_plan } = await c.initSwarm({ ...init, ...options, partial_delivery: true });
   const plan = suggested_plan!;
   plan.integration_order = ["copy", "source", "middle", "end"];
   plan.teams = plan.integration_order.map(team_id => ({ ...plan.teams[0], team_id }));
   plan.contracts = [{ contract_id: "link", from_team: "middle", to_team: "end", artifact: "draft", format: "text" }];
+  if (scoped) {
+    const gate = { ...plan.gates[0], gate_id: "source_ok", teams: ["source"] };
+    assert.throws(() => c.submitPlan({ ...plan, gates: [{ ...gate, teams: ["unknown"] }] }), /unknown team/);
+    assert.throws(() => c.submitPlan({ ...plan, gates: [{ ...plan.gates[0], teams: ["source"] }] }), /preserve/);
+    plan.gates.push(gate);
+  }
   c.submitPlan(plan);
   c.spawnTeam(swarm_id);
   async function work(team_id: string, depends_on: string[] = [], reject = false) {
@@ -272,8 +278,12 @@ it("opt-in partial delivery excludes failed teams and transitive task and contra
   const first = await work("source");
   await work("middle", [first]);
   await work("end");
-  await work("source", [], true);
-  const final = c.terminateSwarm(swarm_id, "stop", { gate_results: [pass] });
+  const gate_results = [pass];
+  if (scoped) {
+    gate_results.push({ gate_id: "source_ok", passed: false });
+    assert.throws(() => c.mergeSwarm({ swarm_id, gate_results }), /source_ok/);
+  } else await work("source", [], true);
+  const final = c.terminateSwarm(swarm_id, "stop", { gate_results });
   assert.deepEqual(final.team_deliverables.map(t => t.team_id), ["copy"]);
   assert.equal(final.delivered, false);
   assert.equal(final.partial, true);
@@ -283,7 +293,7 @@ it("opt-in partial delivery excludes failed teams and transitive task and contra
   assert.equal(status.partial, true);
   const report = status.partial_delivery as { missing: { team_id: string; reason: string }[] };
   assert.deepEqual(report.missing.map(t => t.team_id), ["source", "middle", "end"]);
-  assert.match(report.missing[0].reason, /rejected/);
+  assert.match(report.missing[0].reason, scoped ? /source_ok/ : /rejected/);
   assert.match(report.missing[2].reason, /upstream: middle/);
 });
 

@@ -367,6 +367,7 @@ export interface ToolLogEntry {
 }
 
 export interface AcceptanceGate {
+  teams?: string[];
   check?: GateCheck;
   gate_id: string;
   owner: "orchestrator" | "team_lead";

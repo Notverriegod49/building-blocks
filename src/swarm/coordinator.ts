@@ -3161,8 +3161,9 @@ function assignedSpecialist(team: SwarmRecord["teams"][string] | undefined, task
  */
 function missingRequiredGates(plan: SwarmPlan, required: AcceptanceGate[], autonomous: boolean): string[] {
   return required.filter((gate) => {
-    if (!autonomous && !gate.check) return false;
     const proposed = plan.gates.find((g) => g.gate_id === gate.gate_id);
+    if (proposed?.teams && (!gate.teams || gate.teams.some(id => !proposed.teams!.includes(id)))) return true;
+    if (!autonomous && !gate.check && !gate.teams) return false;
     return !proposed || proposed.owner !== gate.owner || proposed.phase !== gate.phase ||
       (gate.requires_human && !proposed.requires_human) ||
       (gate.check && !isDeepStrictEqual(proposed.check, gate.check)) ||
@@ -3172,6 +3173,12 @@ function missingRequiredGates(plan: SwarmPlan, required: AcceptanceGate[], auton
 
 function rosterErrors(plan: SwarmPlan): string[] {
   const errors: string[] = [];
+  const ids = new Set(plan.teams.map(t => t.team_id));
+  for (const gate of plan.gates) {
+    for (const id of gate.teams ?? []) {
+      if (!ids.has(id)) errors.push(`Gate "${gate.gate_id}" references unknown team "${id}".`);
+    }
+  }
   const firstIds = new Set<string>();
   for (const team of plan.teams) {
     for (const group of team.specialists) {

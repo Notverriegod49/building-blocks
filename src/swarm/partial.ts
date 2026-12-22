@@ -19,10 +19,11 @@ export function deliveryState(sw: SwarmRecord) {
   if (!sw.config.partial_delivery || delivered || !plan || (!sw.final && state?.status !== "awaiting_human")) return empty;
 
   const results = state?.last_gate_results ?? sw.final?.gate_results ?? [];
-  const problems = trustProblems(sw.config.minimum_gate_trust, plan.gates, results);
-  // Gates name an owner tier, never an individual team. All are global.
+  const failures = new Map<string, string[]>();
+  const policy = sw.config.minimum_gate_trust;
   const fingerprint = state && workFingerprint(sw);
   for (const gate of plan.gates) {
+    const problems = trustProblems(policy, [gate], results);
     const result = results.find(r => r.gate_id === gate.gate_id);
     if (!result?.passed || sw.failed_gate_results?.some(r => r.gate_id === gate.gate_id) ||
         (gate.check && !freshEvidence(sw, gate)?.passed) ||
@@ -30,6 +31,7 @@ export function deliveryState(sw: SwarmRecord) {
         (state && state.gate_fingerprint !== fingerprint)) {
       problems.push(`Gate ${gate.gate_id} failed, pending or unverified.`);
     }
+    if (problems.length) failures.set(gate.gate_id, problems);
   }
 
   const missing = new Map<string, string>();
@@ -75,6 +77,9 @@ export function deliveryState(sw: SwarmRecord) {
         else if (source.team_id !== id) deps.add(source.team_id);
       }
     }
+    const problems = plan.gates.length
+      ? plan.gates.flatMap(g => !g.teams || g.teams.includes(id) ? failures.get(g.gate_id) ?? [] : [])
+      : trustProblems(policy, [], results);
     if (problems.length) missing.set(id, [missing.get(id), ...problems].filter(Boolean).join(" "));
   }
 

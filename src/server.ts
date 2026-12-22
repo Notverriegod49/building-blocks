@@ -131,7 +131,7 @@ const ExecutionSchema = z
     allow: z.record(z.string(), z.array(z.string())).optional()
       .describe('Tools by role_id, with "*" as the default: fs_list, fs_read, fs_search, fs_write, run_command. Omit for read-only access.'),
     required_gates: z.array(z.strictObject({
-      gate_id: z.string(), owner: z.enum(["orchestrator", "team_lead"]).default("orchestrator"), criteria: z.array(z.string()),
+      gate_id: z.string(), teams: z.array(z.string().min(1)).min(1).optional(), owner: z.enum(["orchestrator", "team_lead"]).default("orchestrator"), criteria: z.array(z.string()),
       requires_human: z.boolean().optional(), check: gateCheckSchema,
     })).optional().describe("Executable gates that every plan for this swarm must keep"),
   })
