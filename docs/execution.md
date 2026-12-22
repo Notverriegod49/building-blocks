@@ -104,6 +104,24 @@ For OpenAI, Anthropic and Google, the family is the provider name, so `gpt-5` an
 
 `swarm_status.reviews` counts all, independent and different-family reviews. For the reviewer, model and family of each one, call `swarm_log` with `event_type: "review_recorded"`. `independent` records runtime agent separation. `different_family` records the additional family check. Host assertions and legacy reviews without provenance get no independence credit. A strict checkpoint with missing accepted-work evidence is refused.
 
+## Batched review
+
+Set `"limits": { "review_batch_size": 4 }` at initialization. The integer range is 1 through 4 and the default is 1. The limit persists with the swarm. Manual review is unchanged.
+
+A lead takes a snapshot of work already awaiting review without waiting to fill a batch. Only complete, public first attempts with no prior review share a prompt. Private work (including default-private swarms) stays isolated. Partial results, repeated executions and revisions get individual attention because their history may affect the verdict. Each batch includes the full deliverables, objectives, output specifications, acceptance criteria, envelope status, review history and current-attempt tool records when execution is enabled. The prompt marks the context as untrusted. Sharing a prompt can still let one deliverable influence another verdict.
+
+The router estimates the request including the system prompt and schema, allowing 2,048 tokens for output. The runtime shrinks the group until a route fits. With `different_family`, all candidates including fallbacks must qualify for every task. Every task also excludes its own authors.
+
+Responses may arrive in any order. The runtime checks the entire set of task IDs and execution attempts before recording any verdict. Missing, duplicate, unknown and stale entries trigger decision retries. Each batch gets up to three admitted attempts. Exhausted invalid batches and interrupted attempts fall back to individual reviews with their usual three-attempt limit. Budget, cancellation, authority and call limits still apply. A batch admission covers local verdict recording. Specialist redispatches require separate admission. Single reviews retain their existing guard accounting.
+
+The coordinator applies decisions individually, releasing queued dependants on acceptance before starting revisions. Each recorded review has its own event and checkpoint. The answer itself is never queued for replay. After a crash, accepted work stays accepted and remaining work is reviewed again.
+
+### Optional quality check
+
+This spends money. Configure one provider as in [the smoke runner](../scripts/provider-smoke.ts), for example with `OPENAI_API_KEY` and optionally `SMOKE_OPENAI_MODEL`. Run `npx --no-install tsx scripts/review-comparison.ts openai` (or select `anthropic`, `google` or `local`). Only review requests go to the provider. Each of the two runs uses the smoke limits of 12 logical admissions, 40,000 budgeted tokens and 2,048 output tokens per provider request. Provider retries can add round trips.
+
+The script compares the first verdict on three fixed parcel notices, once singly and once together. The correct notice says 12 kg. A wrong number (21 kg) and a wrong unit (12 lb) should each receive revise or reject. Count missed defects and false rejections separately. The script refuses incomplete comparisons or a batch that fell back to singles. Repeat across models and trials before drawing conclusions. The automated test checks the harness with mocks only.
+
 ## Minimum gate trust
 
 Pass `minimum_gate_trust` to `swarm_init` or a new `swarm_run_autonomous` to require at least one gate and apply a rule to every planned gate, including gates inherited from the profile.

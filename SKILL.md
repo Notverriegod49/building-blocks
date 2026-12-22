@@ -177,6 +177,7 @@ Never invent human decisions. A failed human decision keeps the gate failed; the
 
 ### Verification and corrections
 
+- For independent, public tasks, set `limits.review_batch_size` to 2 through 4 on a new autonomous run to share lead calls. Leave it at 1 (default) for isolated prompts. Private work, retries and revisions stay single. Allow headroom for decision retries and single fallback. Compare [planted defects](docs/execution.md#batched-review) before relying on review quality.
 - Never use a current or prior task author as reviewer. Manual reviewer IDs are assertions. For independent model review, start an autonomous run with `review_policy: "different_family"`, configure distinct families, and repeat the policy on resume. Check the counts in `swarm_status.reviews` and any pause notes. Never replace a missing independent review with manual approval.
 - Gate `teams` lists covered team IDs. Omit it for global coverage. Preserve required scopes. A failing or pending gate also excludes downstream teams from partial results.
 - Set `minimum_gate_trust` on a new run when every gate must be `executable` or `executable_or_human`. Repeat the same value on resume.
