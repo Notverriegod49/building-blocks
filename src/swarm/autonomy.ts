@@ -159,6 +159,8 @@ interface RunContext {
   opts: Required<Pick<AutonomyOptions, "strict_staffing" | "strict_gates" | "max_integration_rounds" | "max_lead_rounds" | "max_rework_rounds">>;
   /** Serializes queued-task drains so parallel lead loops never double-execute a task. */
   drainChain: Promise<unknown>;
+  /** Paid answers in flight, by question ID. */
+  answering: Map<string, Promise<void>>;
 }
 
 function drainQueue(ctx: RunContext): Promise<number> {
@@ -411,7 +413,9 @@ async function driveRun(
           : 120_000,
     }
   );
-  const ctx: RunContext = { abort: opts.abort, coordinator, internals, sw, state, guard, opts: resolved, drainChain: Promise.resolve() };
+  const ctx: RunContext = { abort: opts.abort, coordinator, internals, sw, state, guard, opts: resolved, drainChain: Promise.resolve(), answering: new Map() };
+  // The asker may still be working, so answer now rather than when it finishes.
+  coordinator.questionHandlers.set(sw, asker => { void answerQuestions(ctx, asker).catch(() => undefined); });
 
   internals.emit(sw, "autonomy_started", {
     mode: opts.swarm_id ? "continue" : "new",
@@ -1293,7 +1297,7 @@ async function dispatchWave(
         const upstream: Record<string, unknown> = {};
         for (const depId of localDepIds) {
           const dep = sw.tasks[depId];
-          if (dep?.status === "accepted" && dep.envelope && !dep.spec.private) {
+          if (dep?.status === "accepted" && dep.envelope && (!dep.spec.private || sw.config.privacy?.default_private)) {
             upstream[depId] = { objective: redactSecrets(dep.spec.objective).slice(0, 200), deliverable: boundedDeliverable(dep.envelope.deliverable) };
           }
         }
@@ -1333,7 +1337,6 @@ async function dispatchWave(
           })
         );
         if (cancelled || sw.final) return;
-        await answerQuestions(ctx, record);
         taskIds[index] = record.task_id;
         dispatched.add(index);
         state.lead_dispatched[teamId] = Array.from(dispatched);
@@ -1345,6 +1348,7 @@ async function dispatchWave(
           status: record.status,
           depends_on: dependsOn,
         });
+        await answerQuestions(ctx, record);
       }
     });
   try {
@@ -1357,12 +1361,14 @@ async function dispatchWave(
 }
 
 // Never wait for a peer while holding a dispatch slot. Claim before admission
-// so concurrent leads and resumed checkpoints cannot pay twice.
+// so concurrent leads and resumed checkpoints cannot pay twice. With a task,
+// this covers questions it asked or received. Without one, it settles them all.
 async function answerQuestions(ctx: RunContext, completed?: TaskRecord) {
   const final = !completed;
   const { sw, coordinator, internals, guard } = ctx;
   if (sw.limits.communication === false || !sw.updates) return;
   for (const q of openQuestions(sw, completed)) {
+    await ctx.answering.get(q.id);
     if (q.closed || sw.final) continue;
     const remaining = q.deadline! - Date.now();
     if (remaining <= 0 || q.attempted) {
@@ -1383,7 +1389,10 @@ async function answerQuestions(ctx: RunContext, completed?: TaskRecord) {
     q.attempted = true;
     sw.answer_calls = (sw.answer_calls ?? 0) + 1;
     internals.checkpoint(sw);
-    const abort = AbortSignal.timeout(remaining);
+    const timeout = AbortSignal.timeout(remaining);
+    const abort = ctx.abort ? AbortSignal.any([ctx.abort, timeout]) : timeout;
+    let done!: () => void;
+    ctx.answering.set(q.id, new Promise(resolve => { done = resolve; }));
     try {
       const result = await guard.run(sw, () => coordinator.pipeline.execute({
         swarm_id: sw.swarm_id, config: sw.config, limits: sw.limits, agent, abort, singleAttempt: true,
@@ -1401,8 +1410,12 @@ async function answerQuestions(ctx: RunContext, completed?: TaskRecord) {
     } catch {
       // Optional answers never hold up the task graph or trigger a second call.
     }
-    if (!q.closed) unanswered(sw,q);
-    internals.checkpoint(sw);
+    if (!sw.final) {
+      if (!q.closed) unanswered(sw,q);
+      internals.checkpoint(sw);
+    }
+    ctx.answering.delete(q.id);
+    done();
   }
 }
 
@@ -1549,6 +1562,8 @@ async function reviewAndDrain(ctx: RunContext, teamId: string): Promise<void> {
       await new Promise((r) => setTimeout(r, 2));
       continue;
     }
+    // A reply that arrives during a review would force a second one.
+    for (const task of awaiting) await answerQuestions(ctx, task);
     const size = sw.limits.review_batch_size ?? 1;
     if (size > 1 && size <= 4 && Number.isInteger(size) && !sw.config.privacy?.default_private)
       await reviewBatches(ctx, lead, awaiting, size);

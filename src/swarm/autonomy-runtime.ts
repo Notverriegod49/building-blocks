@@ -394,7 +394,7 @@ export function collectUpstreamArtifacts(
   for (const from of sourceTeams) {
     if (total >= MAX_TOTAL_UPSTREAM_ARTIFACTS) break;
     const accepted = Object.values(sw.tasks)
-      .filter((t) => t.team_id === from && t.status === "accepted" && !t.spec.private && t.envelope)
+      .filter((t) => t.team_id === from && t.status === "accepted" && (!t.spec.private || sw.config.privacy?.default_private) && t.envelope)
       .slice(-Math.min(MAX_UPSTREAM_ARTIFACTS_PER_TEAM, MAX_TOTAL_UPSTREAM_ARTIFACTS - total));
     if (accepted.length === 0) continue;
     out[from] = accepted.map((t) => ({

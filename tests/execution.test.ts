@@ -45,7 +45,7 @@ const CHECK = `import { add } from "./add.mjs"; if (add(2, 2) !== 4) { console.e
 
 type Specialist = (req: NormalizedRequest, turn: number, task: string) => { tool_calls: ToolCall[] };
 
-function setup(t: TestContext, specialist: Specialist, opts: { config?: ExecutionConfig | null; profile?: RoleProfile; claim?: boolean; plan?: (suggested: any) => object; caps?: object; onIntegrate?: (n: number, context: any) => object } = {}) {
+function setup(t: TestContext, specialist: Specialist, opts: { config?: ExecutionConfig | null; profile?: RoleProfile; claim?: boolean; plan?: (suggested: any) => object; caps?: object; onIntegrate?: (n: number, context: any) => object; tasks?: object[] } = {}) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(tmpdir(), "execution-")));
   fs.mkdirSync(path.join(root, "app"));
   fs.writeFileSync(path.join(root, "app", "add.mjs"), BROKEN);
@@ -67,7 +67,7 @@ function setup(t: TestContext, specialist: Specialist, opts: { config?: Executio
     if (text.includes("REQUEST: PLAN") && opts.plan) return { json: { action: "submit_plan", rationale: "ok", plan: opts.plan(context.suggested_plan) } };
     if (text.includes("REQUEST: PLAN")) return { json: { action: "approve_suggested", rationale: "ok" } };
     if (text.includes("REQUEST: REVIEW")) return { json: { verdict: "accept", feedback: [], rationale: "ok" } };
-    if (ctx.tier === "team_lead") return { json: { action: "dispatch_tasks", rationale: "ok", tasks: [
+    if (ctx.tier === "team_lead") return { json: { action: "dispatch_tasks", rationale: "ok", tasks: opts.tasks ?? [
       { specialist_role: "coder", objective: "Fix add", output_spec: "JSON", acceptance: ["fixed"] }] } };
     return { json: opts.onIntegrate?.(++integrations, context) ?? { action: "deliver", rationale: "ok",
       gate_results: context.gates.map((g: AcceptanceGate) => ({ gate_id: g.gate_id, passed: opts.claim ?? true, notes: "I promise" })) } };
@@ -289,6 +289,54 @@ describe("tool grants", () => {
     assert.equal(tasks.filter(t=>t.status === "awaiting_review").length,2);
     assert.equal(sw.updates?.filter(u=>u.kind==="interface_change").length,2);
     assert.match(received,/signature task_/);
+  });
+
+  it("answers a specialist that is still working from a finished peer's result", async t => {
+    const work = { specialist_role: "coder", output_spec: "JSON", acceptance: ["ok"] };
+    let turns = 0, answered = false;
+    const env = setup(t, (req, turn) => {
+      if (req.system!.startsWith("Answer briefly")) return { stop_reason: "end_turn", text: "Use item_id" } as never;
+      if (!JSON.stringify(req.messages[0]).includes("Ask about ids")) return submit({ field: "item_id" });
+      if (turn === 1) return { tool_calls: [use("peer_update", { kind: "question", to: "dev_coder_1", body: "Which field?" })] };
+      turns = turn;
+      answered ||= JSON.stringify(req.messages).includes("Use item_id");
+      return answered || turn > 6 ? submit() : { tool_calls: [use("fs_list")] };
+    }, { claim: true, tasks: [{ ...work, objective: "Pick a field", agent_id: "dev_coder_1" },
+      { ...work, objective: "Ask about ids", agent_id: "dev_coder_2", depends_on_local: [0] }] });
+    const run = await env.auto({ init: { ...env.init, execution: { workspace: "app", required_gates: [] } } });
+    assert.equal(run.status, "delivered", run.failure_reason);
+    assert.equal(answered, true, `No answer after ${turns} turns`);
+    assert.equal(env.coordinator.getSwarm(run.swarm_id).answer_calls, 1);
+  });
+
+  it("repeats updates for a new attempt, groups accepted work into one issue and says what is private", async t => {
+    let speak = false;
+    const prompts: string[] = [];
+    const env = setup(t, req => {
+      prompts.push(JSON.stringify(req.messages[0]));
+      return { tool_calls: [use(SUBMIT, { ...envelope({ ok: "hidden-value" }), ...(speak ? { updates: [{ kind: "interface_change", body: "add takes three numbers" }] } : {}) })] };
+    });
+    const { dispatch, sw, swarm_id } = await env.manual({ workspace: "app" });
+    const files = { inputs: { files: ["add.mjs"] } };
+    const done = [await dispatch(files, 1), await dispatch(files, 1)];
+    for (const { task_id } of done) await env.coordinator.reviewTask({ swarm_id, task_id, verdict: "accept" });
+    speak = true;
+    await dispatch(files, 1);
+    speak = false;
+    const issues = sw.blackboard.issues.filter(i => i.summary.includes("interface update"));
+    assert.equal(issues.length, 1);
+    for (const { task_id } of done) assert(issues[0].summary.includes(task_id));
+    assert.match(issues[0].summary, /three numbers/);
+
+    const second = await dispatch(files, 2);
+    await env.coordinator.reviewTask({ swarm_id, task_id: second.task_id, verdict: "revise", feedback: ["Again"], auto_redispatch: true });
+    assert.equal(sw.tasks[second.task_id].execution_attempts, 2);
+    for (const prompt of prompts.slice(-2)) assert.match(prompt, /three numbers/);
+
+    sw.tasks[done[0].task_id].spec.private = true;
+    await dispatch({ depends_on: [done[0].task_id] }, 2);
+    assert.match(prompts.at(-1)!, /Private upstream work is not shown/);
+    assert.doesNotMatch(prompts.at(-1)!, /hidden-value/);
   });
 
   it("defaults to read-only and refuses tools at run time, whatever the model asks for", async (t) => {

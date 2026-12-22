@@ -112,6 +112,8 @@ export function isInterruptedTask(task: TaskRecord): boolean {
 }
 
 export class SwarmCoordinator {
+  /** Set by an autonomous run, which can pay for an answer. Host-driven runs have none. */
+  readonly questionHandlers = new WeakMap<SwarmRecord, (asker: TaskRecord) => void>();
   private readonly mailIndex = new WeakMap<SwarmRecord, { cursor: number; inboxes: Map<string, SwarmMessage[]> }>();
   public readonly profiles: ProfileRegistry;
   public readonly adapters: AdapterRegistry;
@@ -1434,7 +1436,14 @@ export class SwarmCoordinator {
       messages,
     });
 
+    const withheld = (record.spec.depends_on ?? []).filter(id => sw.tasks[id]?.status === "accepted" && sw.tasks[id].spec.private &&
+      !record.spec.private && !sw.config.privacy?.default_private);
+    if (withheld.length) {
+      assembled.user += `\n\nPrivate upstream work is not shown: ${withheld.join(", ")}. If you can't do the task without it, say so in needs.`;
+    }
     if (sw.limits.communication !== false) {
+      // Every attempt starts a new conversation, so it needs earlier updates again.
+      record.update_receipts = [];
       assembled.system += "\n" + instructions;
       assembled.user += receive(sw, record);
     }
@@ -1569,11 +1578,20 @@ export class SwarmCoordinator {
     const result = publish(sw, task, raw);
     if ("error" in result) this.emit(sw, "update_dropped", { task_id: task.task_id, error: result.error });
     if ("id" in result && sw.updates?.at(-1)?.kind === "interface_change") {
+      // One issue per team. A change can affect every task of a linked team.
+      const affected = new Map<string, string[]>();
       for (const target of Object.values(sw.tasks)) {
         if (target.status === "accepted" && lateChanges(sw, target).some(u => u.id === result.id))
-          this.addIssue(sw, "warning", target.team_id, `Check accepted task ${target.task_id} against interface update ${result.id} from ${task.task_id}.`);
+          affected.set(target.team_id, [...(affected.get(target.team_id) ?? []), target.task_id]);
+      }
+      const secret = task.spec.private || sw.config.privacy?.default_private;
+      for (const [team, ids] of affected) {
+        const more = ids.length > 10 ? ` and ${ids.length - 10} more` : "";
+        this.addIssue(sw, "warning", team, `Check accepted work against interface update ${result.id} from ${task.task_id}: ${ids.slice(0, 10).join(", ")}${more}.` +
+          (secret ? "" : ` The specialist wrote: ${JSON.stringify(sw.updates.at(-1)!.body.slice(0, 200))}`));
       }
     }
+    if ("id" in result && sw.updates?.at(-1)?.kind === "question") this.questionHandlers.get(sw)?.(task);
     return result;
   }
 

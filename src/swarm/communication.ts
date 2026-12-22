@@ -50,7 +50,8 @@ function resources(t: TaskRecord) {
         inputs.files,
         inputs.artifacts,
         inputs.owns,
-        ...(`${t.spec.objective} ${t.spec.output_spec}`.match(/[\w./-]+\.[a-zA-Z0-9]{1,8}\b/g) ?? []),
+        // Bounded, because this pattern slows down on long text without spaces.
+        ...(`${t.spec.objective} ${t.spec.output_spec}`.slice(0, 2000).match(/[\w./-]+\.[a-zA-Z][a-zA-Z0-9]{0,7}\b/g) ?? []),
       ]
         .flat()
         .filter((v): v is string => typeof v === "string" && !!v && v.length <= 256),
