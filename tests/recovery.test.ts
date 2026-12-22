@@ -248,3 +248,17 @@ describe("Recovery: checkpoint validation rejects malformed or unsafe input", ()
     await assert.rejects(() => c.resumeSwarm("notjson.txt"), /must end with .json/);
   });
 });
+
+it("redacts checkpoint leaves and keys without breaking resume", async () => {
+  const { c } = newCoord();
+  const swarm_id = await initWithCheckpoint(c, "redacted.json");
+  const t = await c.dispatchTask({ swarm_id, team_id: "alpha", specialist_role: "worker", task: spec("work") });
+  const secret = "fake".repeat(5);
+  t.envelope!.deliverable = { ["token: " + secret]: [false, null, 3, "token: " + secret] };
+  await c.reviewTask({ swarm_id, task_id: t.task_id, verdict: "accept" });
+  assert.ok(!JSON.stringify(readCheckpoint("redacted.json")).includes(secret));
+  const sw = await newCoord().c.resumeSwarm("redacted.json");
+  const values = Object.values(sw.tasks[t.task_id].envelope!.deliverable!)[0];
+  assert.deepEqual(values.slice(0, 3), [false, null, 3]);
+  assert.match(values[3], /REDACTED/);
+});

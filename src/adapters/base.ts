@@ -165,6 +165,7 @@ export async function httpJsonPost(
     const MAX_RESPONSE_BYTES = 10 * 1024 * 1024; // 10 MB cap to prevent OOM
     const contentLength = Number(res.headers.get("content-length") ?? "0");
     if (contentLength > MAX_RESPONSE_BYTES) {
+      void res.body?.cancel().catch(() => {});
       const err: HttpError = new Error(`Provider response exceeds max size (${MAX_RESPONSE_BYTES} bytes)`);
       err.status = res.status;
       throw err;
@@ -172,16 +173,28 @@ export async function httpJsonPost(
 
     // Await here so the request timeout and abort handler remain active until EOF.
     if (res.ok && readStream) return await readStream(res, MAX_RESPONSE_BYTES);
-    const rawText = await res.text();
-    if (Buffer.byteLength(rawText, "utf8") > MAX_RESPONSE_BYTES) {
+    const reader = res.body?.getReader();
+    const decoder = new TextDecoder();
+    let bytes = 0, rawText = "";
+    while (reader) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      bytes += chunk.value.byteLength;
+      if (bytes <= MAX_RESPONSE_BYTES) {
+        rawText += decoder.decode(chunk.value, { stream: true });
+        continue;
+      }
+      void reader.cancel().catch(() => {});
       const err: HttpError = new Error(`Provider response exceeds max size (${MAX_RESPONSE_BYTES} bytes)`);
       err.status = res.status;
       throw err;
     }
+    rawText += decoder.decode();
     if (!res.ok) {
-      const err: HttpError = new Error(redactSecrets(rawText.slice(0, 500) || `HTTP ${res.status}`, secretsToRedact));
+      const detail = redactSecrets(rawText, secretsToRedact).slice(0, 500);
+      const err: HttpError = new Error(detail || `HTTP ${res.status}`);
       err.status = res.status;
-      err.bodyText = redactSecrets(rawText.slice(0, 500), secretsToRedact);
+      err.bodyText = detail;
       const retryAfter = res.headers.get("retry-after");
       if (retryAfter) {
         const secs = Number(retryAfter);

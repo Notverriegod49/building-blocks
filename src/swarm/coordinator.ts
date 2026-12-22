@@ -48,7 +48,7 @@ import {
   type MailboxMessageView,
   type UpstreamArtifactView,
 } from "../prompts/assembler.js";
-import { buildDataDisclosure, redactSecrets, trackSecretEnvVar, validateApiKeyEnvName, validateBaseUrl, validateSafeIdentifier } from "../security.js";
+import { buildDataDisclosure, redactData, redactSecrets, trackSecretEnvVar, validateApiKeyEnvName, validateBaseUrl, validateSafeIdentifier } from "../security.js";
 import { BudgetTracker, CallPipeline, budgetTrackerOptionsFromConfig } from "../routing/pipeline.js";
 import { DEFAULT_LIMITS, ModelRouter, normalizeSwarmConfig } from "../routing/router.js";
 import { ExecutionRuntime, publicError, type ExecutionConfig } from "../tools/workspace.js";
@@ -2959,7 +2959,7 @@ export class SwarmCoordinator {
     this.assertCheckpointOwnership(safePath);
     const dir = path.dirname(safePath);
     fs.mkdirSync(dir, { recursive: true });
-    const serialized = redactSecrets(JSON.stringify(sw, null, 2));
+    const serialized = JSON.stringify(redactData(sw), null, 2);
     const tmpPath = `${safePath}.tmp-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
     const fd = fs.openSync(tmpPath, "w", 0o600);
     try {

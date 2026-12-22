@@ -1,12 +1,25 @@
 import type { ModelBindings, ModelEntry } from "./types.js";
 
-const SECRET_PATTERNS: RegExp[] = [
-  /sk-[a-zA-Z0-9_-]{12,}/g,
-  /sk-ant-[a-zA-Z0-9_-]{12,}/g,
-  /AIza[0-9A-Za-z\-_]{20,}/g,
-  /Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi,
-  /(api[_-]?key|x-api-key|authorization|token|secret)\s*[:=]\s*["']?([A-Za-z0-9\-._~+/]{8,})["']?/gi,
+const SECRET_PATTERNS = [
+  /\b(?:gh[posru]_|github_pat_|glpat-|xox[a-z]-|gsk_|xai-|sk-)[\w-]{12,}/g,
+  /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
+  /AIza[\w-]{20,}/g,
+  /\beyJ[\w-]+\.[\w-]+\.[\w-]+/g,
 ];
+
+// Consume through EOF for an incomplete block. Advance past each match once.
+function redactPem(text: string): string {
+  const begin = /-----BEGIN (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY-----/g;
+  let start = 0, result = "";
+  for (let match; (match = begin.exec(text));) {
+    const marker = match[0].replace("BEGIN", "END");
+    const end = text.indexOf(marker, begin.lastIndex);
+    result += text.slice(start, match.index) + "[REDACTED]";
+    if (end < 0) return result;
+    start = begin.lastIndex = end + marker.length;
+  }
+  return result + text.slice(start);
+}
 
 const registeredEnvVars = new Set<string>();
 
@@ -101,15 +114,33 @@ export function redactSecrets(input: string, extraSecrets: string[] = []): strin
     }
   }
 
-  for (const pattern of SECRET_PATTERNS) {
-    out = out.replace(pattern, (match, keyName) => {
-      if (keyName) return `${keyName}=[REDACTED]`;
-      if (match.toLowerCase().startsWith("bearer ")) return "Bearer [REDACTED]";
-      return "[REDACTED]";
-    });
-  }
-
+  out = redactPem(out)
+    .replace(/\bBearer\s+[\w.~+/-]+=*/gi, "Bearer [REDACTED]")
+    .replace(/(:\/\/[^:/@\s]*:)[^/@\s]+@/g, "$1[REDACTED]@")
+    .replace(/((?:api[_-]?key|authorization|token|secret|secret_access_key)["']?\s*[:=]\s*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[\w.~+/-]{8,}=*)/gi,
+      (_, prefix: string) => prefix + '"[REDACTED]"');
+  for (const pattern of SECRET_PATTERNS) out = out.replace(pattern, "[REDACTED]");
   return out;
+}
+
+/** Redact before encoding or pagination. Keep distinct keys on collisions. */
+export function redactData(value: unknown): unknown {
+  if (typeof value === "string") return redactSecrets(value);
+  if (Array.isArray(value)) return value.map(redactData);
+  if (!value || typeof value !== "object") return value;
+  const result: Record<string, unknown> = Object.create(null);
+  const counts = new Map<string, number>();
+  for (const [key, item] of Object.entries(value)) {
+    const base = redactSecrets(key);
+    let name = base;
+    while (Object.hasOwn(result, name)) {
+      const n = (counts.get(base) ?? 0) + 1;
+      counts.set(base, n);
+      name = base + n;
+    }
+    result[name] = redactData(item);
+  }
+  return result;
 }
 
 export function sanitizeModelEntryForDisplay(entry: ModelEntry): ModelEntry {
