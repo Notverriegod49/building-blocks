@@ -8,7 +8,7 @@
  * argv[2] = checkpoint file name inside BUILDING_BLOCKS_CHECKPOINT_DIR.
  * stdout carries exactly one line: BARRIER <json>. Errors go to stderr.
  */
-import fs from "node:fs";
+import { readCheckpoint } from "../src/swarm/checkpoint-journal.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createDefaultAdapterRegistry, MockAdapter } from "../src/adapters/index.js";
@@ -56,7 +56,7 @@ async function main(): Promise<void> {
       const deadline = Date.now() + 10000;
       let cp: any;
       for (;;) {
-        cp = JSON.parse(fs.readFileSync(checkpointFile, "utf-8"));
+        cp = readCheckpoint(checkpointFile);
         const ok =
           cp.swarm_id === swarmId &&
           cp.tasks[UPSTREAM_ID]?.status === "accepted" &&
@@ -104,6 +104,8 @@ async function main(): Promise<void> {
     budgets: { token_budget_total: 200000, cost_ceiling: 1000 },
   });
   swarmId = init.swarm_id;
+  // Exercise pre-provider durability in the journal, after the plan publishes a base.
+  c.getSwarm(swarmId).blackboard.kv.padding = "x".repeat(40000);
 
   const team: PlannedTeam = {
     team_id: "alpha",

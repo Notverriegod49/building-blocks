@@ -12,6 +12,9 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ### Efficiency
 
+- Checkpoints of large active runs now append only what changed, to the same file. Every save still reaches the disk before the run continues. Older server versions can't read a checkpoint copied mid-run. See [checkpoint storage](docs/checkpoints.md).
+- On Windows, a save no longer fails because another program, such as the viewer, briefly has the checkpoint open.
+
 - Added optional summary results for foreground autonomous runs, merges and termination, with links to available deliveries. Added `swarm_log` for filtered event pages.
 - Compacted model context JSON and checkpoint files. Existing checkpoints remain readable. Added a mock benchmark via `npm run bench:efficiency`.
 

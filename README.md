@@ -738,7 +738,7 @@ Any capability flag can be overridden per model entry via `capabilities: { ... }
   - At **95%**, `optional: true` tasks are frozen (`status: "frozen_budget"`).
   - If no pending settlement can make the call affordable, or the bounded wait expires, admission fails with `budget_exceeded`.
 - **Concurrency enforcement (`ConcurrencyScheduler`)**: One in-flight call per agent identity (held across retries and fallbacks), a per-swarm specialist cap (`max_concurrent_specialists`), and per-provider/per-model caps acquired per attempt with swarm-scoped lock keys (two swarms with different caps never collide). Semaphores hand slots directly to waiters, so bursts cannot exceed caps; queued waits support abort.
-- **Checkpoint safety**: `checkpoint_path` must resolve inside `BUILDING_BLOCKS_CHECKPOINT_DIR` (default `<cwd>/.building-blocks-checkpoints`) and end in `.json`. Writes are atomic (temp file → fsync → rename), secret-redacted, and include a budget snapshot (`schema_version: 2`).
+- **Checkpoint safety**: `checkpoint_path` must resolve inside `BUILDING_BLOCKS_CHECKPOINT_DIR` (default `<cwd>/.building-blocks-checkpoints`) and end in `.json`. Each save synchronously persists redacted state and a budget snapshot. Large active runs append changes to the same file. It becomes plain JSON again when the run pauses or finishes. See [checkpoint storage](docs/checkpoints.md). See [checkpoint storage and recovery](docs/checkpoints.md).
 - **Fallback provenance**: Every completed task stores `produced_by: { alias, provider, model_used, fallback_from, degraded_review, repaired }`. If a review or team-lead call falls back to a lower `cost_tier`, `degraded_review: true` is flagged.
 
 ### Validation Checklist & Error Taxonomy

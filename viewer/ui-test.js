@@ -49,7 +49,7 @@ try {
   await page.click("#plus");
   await page.click("#fit");
   const run = process.argv[2]
-    ? JSON.parse(readFileSync(process.argv[2]))
+    ? (await import("../dist/swarm/checkpoint-journal.js")).readCheckpoint(process.argv[2])
     : { ...demo, swarm_id: "fixture" };
   await page.evaluate((r) => (window.source = JSON.stringify(r)), run);
   await page.click("#open");

@@ -50,7 +50,7 @@ import {
   type MailboxMessageView,
   type UpstreamArtifactView,
 } from "../prompts/assembler.js";
-import { buildDataDisclosure, redactData, redactSecrets, trackSecretEnvVar, validateApiKeyEnvName, validateBaseUrl, validateSafeIdentifier } from "../security.js";
+import { buildDataDisclosure, redactSecrets, trackSecretEnvVar, validateApiKeyEnvName, validateBaseUrl, validateSafeIdentifier } from "../security.js";
 import { BudgetTracker, CallPipeline, checkEmbeddedSchemas, checkSchemaPatterns, budgetTrackerOptionsFromConfig } from "../routing/pipeline.js";
 import { DEFAULT_LIMITS, limitErrors, MODEL_CEILINGS, ModelRouter, normalizeSwarmConfig } from "../routing/router.js";
 import { ExecutionRuntime, publicError, type ExecutionConfig } from "../tools/workspace.js";
@@ -58,6 +58,7 @@ import { artifactRef, callTool, grantedTools, toolsForTask, validateGrants, type
 import { checkProblem, describeEvidence, freshEvidence, runChecks } from "./gate-checks.js";
 import { isDeepStrictEqual } from "node:util";
 import { getAutonomyState } from "./autonomy-runtime.js";
+import { readCheckpoint, saveCheckpoint } from "./checkpoint-journal.js";
 import { abandonCheckpointLock, acquireCheckpointLock, heldCheckpointLock, cleanupOrphanCheckpointTemps, readCheckpointLock, releaseCheckpointLock } from "./checkpoint-store.js";
 
 function nowIso(): string {
@@ -2694,19 +2695,7 @@ export class SwarmCoordinator {
     }
     let sw: SwarmRecord;
     try {
-      let raw: string;
-      try {
-        raw = fs.readFileSync(safePath, "utf-8");
-      } catch (e) {
-        throw new Error(`Cannot read checkpoint "${safePath}": ${(e as Error).message}`);
-      }
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(raw);
-      } catch {
-        throw new Error(`Checkpoint "${safePath}" is not valid JSON.`);
-      }
-      sw = this.validateCheckpoint(parsed, safePath);
+      sw = this.validateCheckpoint(readCheckpoint(safePath), safePath);
       // A caller that relies on the policy names it on every resume, so an
       // edited or missing policy in the file can't weaken it unnoticed.
       const policy = sw.config.minimum_gate_trust;
@@ -3047,11 +3036,7 @@ export class SwarmCoordinator {
   }
 
   /**
-   * Durable, atomic checkpoint: serialize (with secrets redacted), write to a
-   * temp file, fsync, then atomically rename over the target. A failure throws
-   * so callers never assume persistence that did not happen. Writes only while
-   * this coordinator still holds the current ownership token (see
-   * assertCheckpointOwnership).
+   * Persist synchronously under the current token, including before dispatch.
    */
   private checkpoint(sw: SwarmRecord): void {
     // A resume replaced this record. Work still finishing on the old one must
@@ -3067,16 +3052,7 @@ export class SwarmCoordinator {
     this.assertCheckpointOwnership(safePath);
     const dir = path.dirname(safePath);
     fs.mkdirSync(dir, { recursive: true });
-    const serialized = JSON.stringify(redactData(sw));
-    const tmpPath = `${safePath}.tmp-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
-    const fd = fs.openSync(tmpPath, "w", 0o600);
-    try {
-      fs.writeFileSync(fd, serialized, { encoding: "utf-8" });
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
-    }
-    fs.renameSync(tmpPath, safePath);
+    saveCheckpoint(safePath, sw);
     this.rememberFinal(sw);
   }
 

@@ -1,3 +1,4 @@
+import { replayCheckpoint } from "../src/swarm/checkpoint-replay.ts";
 import { xl, advance } from "./xl.js";
 import { overview } from "./overview.js";
 import {
@@ -570,7 +571,7 @@ function warn(msg) {
 }
 async function openFile(file, h) {
   const text = await file.text();
-  const next = JSON.parse(text);
+  const next = replayCheckpoint(text);
   graph(next);
   version++;
   handle = h;
@@ -622,12 +623,15 @@ setInterval(async () => {
   try {
     const text = await (await handle.getFile()).text();
     if (v === version && !paused && !drag && text !== lastText) {
-      load(JSON.parse(text), true);
+      load(replayCheckpoint(text), true);
       lastText = text;
     }
     if (v === version && !paused) $("#state").textContent = "Following";
-  } catch {
-    if (v === version) $("#state").textContent = "Retrying";
+  } catch (err) {
+    if (v === version) {
+      $("#state").textContent = "Retrying";
+      warn(err.message);
+    }
   } finally {
     busy = false;
   }

@@ -1,3 +1,4 @@
+import type { SwarmRecord } from "../src/types.js";
 /**
  * REAL process-kill / restart integration (judge round 2, category 12): a
  * child process running the actual coordinator with an offline MockAdapter is
@@ -11,6 +12,7 @@
  * consented retry. Only the test's OWN spawned child is ever killed; every
  * run uses a unique temp checkpoint directory. No network, no live providers.
  */
+import { readCheckpoint } from "../src/swarm/checkpoint-journal.js";
 import { describe, it, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -196,7 +198,9 @@ describe("Crash recovery: real process kill mid-execution", () => {
       assert.equal(barrier.tasks.downstream, DOWNSTREAM_ID);
 
       // The barrier guarantees the exact crash window on disk.
-      const cp = JSON.parse(fs.readFileSync(cpPath, "utf-8"));
+      const raw = fs.readFileSync(cpPath, "utf-8");
+      assert.ok(raw.trimEnd().includes("\n"));
+      const cp = readCheckpoint(cpPath) as SwarmRecord;
       assert.equal(cp.swarm_id, barrier.swarm_id);
       assert.equal(cp.tasks[UPSTREAM_ID].status, "accepted");
       assert.equal(cp.tasks[GATED_ID].status, "running");
@@ -213,7 +217,7 @@ describe("Crash recovery: real process kill mid-execution", () => {
       await killOwnChild(child);
 
       // The atomic checkpoint survived the hard kill intact; no temp leftovers.
-      const afterKill = JSON.parse(fs.readFileSync(cpPath, "utf-8"));
+      const afterKill = readCheckpoint(cpPath) as SwarmRecord;
       assert.equal(afterKill.tasks[GATED_ID].status, "running");
       assert.equal(afterKill.tasks[UPSTREAM_ID].status, "accepted");
       assert.equal(fs.readdirSync(dir).filter((f) => f.includes(".tmp-")).length, 0);
@@ -313,8 +317,8 @@ describe("Crash recovery: real process kill mid-execution", () => {
       assert.equal(finalBudget.by_alias["specialist_default"].calls, 3);
       assert.ok(finalBudget.total_tokens <= 200000);
 
-      // The delivered checkpoint preserves identity too.
-      const finalCp = JSON.parse(fs.readFileSync(cpPath, "utf-8"));
+      // All tasks are accepted, but this manual swarm has not merged yet.
+      const finalCp = readCheckpoint(cpPath) as SwarmRecord;
       assert.equal(finalCp.swarm_id, barrier.swarm_id);
       assert.deepEqual(Object.keys(finalCp.tasks).sort(), [DOWNSTREAM_ID, GATED_ID, UPSTREAM_ID].sort());
       for (const id of [UPSTREAM_ID, GATED_ID, DOWNSTREAM_ID]) {
