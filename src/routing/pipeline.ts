@@ -776,6 +776,7 @@ export interface PipelineCallbacks {
   onFallback?: (info: { from: string; to: string; reason: string; agent_id: string; task_id?: string }) => void;
   onBudgetThreshold?: (level: 80 | 95, snapshot: BudgetSnapshot) => void;
   toolExecutor?: ToolExecutor;
+  peerDigest?: () => string;
 }
 
 export interface PipelineResult {
@@ -865,6 +866,7 @@ export class CallPipeline {
     request: NormalizedRequest;
     requirements?: ResolutionRequirements;
     optional_work?: boolean;
+    singleAttempt?: boolean;
     abort?: AbortSignal;
     callbacks?: PipelineCallbacks;
   }): Promise<PipelineResult> {
@@ -1164,6 +1166,7 @@ export class CallPipeline {
 
               if (abortSignal.aborted || (norm.code === "timeout" && !norm.retryable)) throw abortedError();
 
+              if (opts.singleAttempt) throw new SwarmAdapterError(norm);
               // Never retry blindly on content_filtered or invalid_request;
               // budget exhaustion is swarm-wide, so fallback cannot help.
               if (norm.code === "content_filtered" || norm.code === "invalid_request" || norm.code === "budget_exceeded") {
@@ -1371,6 +1374,9 @@ export class CallPipeline {
           content: [{ type: "text", text: typeof result === "string" ? result : JSON.stringify(result) }],
         });
       }
+
+      const peerData = callbacks.peerDigest?.();
+      if (peerData) req.messages.push({ role: "user", content: [{ type: "text", text: peerData }] });
 
       // Leave room to report instead of losing the work to the iteration cap.
       if (strategy === "tool_submit" && iterations === limits.max_tool_iterations) req.tool_choice = { name: SUBMIT_TOOL };

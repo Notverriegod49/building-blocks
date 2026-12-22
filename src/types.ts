@@ -244,6 +244,12 @@ export interface PromptAdapterConfig {
 }
 
 export interface SwarmLimits {
+  communication?: boolean;
+  messages_per_agent?: number;
+  message_chars?: number;
+  digest_chars?: number;
+  answer_calls?: number;
+  question_seconds?: number;
   /** Require explicit passing gate_results for non-human gates on manual merge. */
   require_gate_evidence?: boolean;
   max_teams: number;
@@ -495,6 +501,7 @@ export interface SwarmPlan {
 }
 
 export interface SpecialistEnvelope {
+  updates?: unknown;
   status: "complete" | "blocked" | "partial";
   deliverable: Record<string, unknown>;
   assumptions: string[];
@@ -544,6 +551,7 @@ export interface AgentInstance {
   resolved_alias?: string;
   tool_allowlist: string[];
   system_prompt: string;
+  review_prompt?: string;
   status: "idle" | "working" | "blocked" | "done" | "failed";
 }
 
@@ -608,6 +616,9 @@ export interface ArtifactRecord {
 }
 
 export interface TaskRecord {
+  questions?: string[];
+  intent_id?: string;
+  update_receipts?: string[];
   authors?: Array<{ agent_id: string; alias: string; family: string | null; model_key: string }>;
   task_id: string;
   swarm_id: string;
@@ -818,6 +829,8 @@ export interface ClassificationResult {
 }
 
 export interface SwarmRecord {
+  updates?: import("./swarm/communication.js").Update[];
+  answer_calls?: number;
   swarm_id: string;
   request: string;
   phase: SwarmPhase;

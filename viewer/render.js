@@ -150,6 +150,10 @@ ${usageBlock(esc, obs.usage)}
 <h3>${I("Mail")} Messages &amp; delivery</h3>
 <div class="kvgrid">
 <span>Recorded</span><b>${num(obs.messages.total)}</b>
+${["intent","decision","interface_change","warning","blocker","question","answer","unanswered"].map(kind => {
+  const count = obs.messages.updates?.filter(u => u.kind === kind).length;
+  return count ? `<span>Peer ${kind}</span><b>${num(count)}</b>` : "";
+}).join("")}
 <span>Consumed by recipient</span><b>${num(obs.messages.consumed)}</b>
 <span>Contract-channel</span><b>${num(obs.messages.contractMessages)}</b>
 </div>

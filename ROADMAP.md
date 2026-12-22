@@ -28,7 +28,7 @@ Code comes first. The other built-in profiles stay, but new work is judged by wh
 | [0. Hygiene](#phase-0-hygiene) | Runs explain their failures and save their progress | ✅ Built, not yet tested on real providers |
 | [1. Execution](#phase-1-execution) | Specialists can read, write, build and test | 🔨 Core done, isolation and merging later |
 | [2. Verification and trust](#phase-2-verification-and-trust) | Gates rest on evidence, not a model's claim | 🔨 Current phase |
-| [Communication](#communication-at-scale) | Hundreds of agents share context cheaply | ⏭️ Next focus |
+| [Communication](#communication-at-scale) | Hundreds of agents share context cheaply | C1–C5 implemented, mock tested |
 | [Review](#review-to-pr-ready-code) | The whole change is consistent and ready for a PR | ⏭️ Next focus, per-task review done |
 | [Security hardening](#security-hardening) | Safe defaults when content is untrusted | ✅ First round done, threat model later |
 | [Efficiency](#efficiency) | Less context, fewer tokens, fewer disk writes | 🔨 First set done |
@@ -115,17 +115,15 @@ Baseline from the mock benchmark with 8 teams, one task per specialist and singl
 | 200 | 649,534 | 3,248 | 8.0 s | 8 |
 | 400 | 1,628,584 | 4,071 | 23.4 s | 8 |
 
-- **Each task gets more expensive as the swarm grows.** With 400 specialists, every review carries its team's full list of specialists, about 1,570 of its 3,120 tokens. A review doesn't need that list.
-- **Agents barely talk.** The 8 messages are one handoff per team. A specialist can only message its own lead, so a question for another team has to pass through two leads.
-- **The server slows down too.** Most of its time at 400 goes on comparing and redacting state for checkpoints.
+[Mock results and limits](docs/communication.md) for C1–C5. With single reviews, input per task fell to 2,842 at 46 and 2,447 at 400. In a separate scripted interface-change run, enabling updates reduced stale imports from 38 to zero and 392 to zero. This verifies delivery to later tasks. Real-model behavior and latency remain unmeasured. A running specialist can receive updates only between tool turns. Checkpoint overhead remains open.
 
 | Item | Status |
 |---|---|
-| C1 Send each role only the context its current decision needs | ⏭️ First |
-| C2 Agents announce what they are working on, and share decisions, interface changes and warnings as they happen | ⏭️ First |
-| C3 The server delivers each update to the agents it affects, including agents in the middle of a task | ⏭️ First |
-| C4 Specialists ask each other questions directly, across teams that share a contract | ⏭️ First |
-| C5 Send one short digest with references instead of many full messages, and let agents read more when they need it | ⏭️ Truncated artifacts already have references |
+| C1 Send each role only the context its current decision needs | Mock tested |
+| C2 Agents announce what they are working on, and share decisions, interface changes and warnings as they happen | Mock tested |
+| C3 The server delivers each update to the agents it affects, including agents in the middle of a task | Mock tested |
+| C4 Specialists ask each other questions directly, across teams that share a contract | Mock tested |
+| C5 Send one short digest with references instead of many full messages, and let agents read more when they need it | Mock tested |
 | C6 Sub-leads for large teams, and server overhead that grows in line with the work | ⏭️ |
 | C7 Connect outside agents through the [A2A protocol](https://a2a-protocol.org/) | 🗓️ Optional |
 

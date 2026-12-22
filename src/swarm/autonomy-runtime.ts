@@ -1,9 +1,7 @@
-import { recordAuthor } from "./review.js";
 import crypto from "node:crypto";
 import { planJsonSchema } from "./plan-schema.js";
 import type {
   AcceptanceGate,
-  AgentInstance,
   ExecutionInput,
   GateResult,
   IssueEntry,
@@ -16,7 +14,6 @@ import type {
 } from "../types.js";
 import { SwarmAdapterError } from "../types.js";
 import type { BudgetTracker } from "../routing/pipeline.js";
-import { SPECIALIST_ENVELOPE_SCHEMA, assembleSpecialistPrompt } from "../prompts/assembler.js";
 import { redactData, redactSecrets } from "../security.js";
 import { artifactRef } from "../tools/specialist-tools.js";
 import type { SwarmCoordinator } from "./coordinator.js";
@@ -25,7 +22,7 @@ import type { SwarmCoordinator } from "./coordinator.js";
  * Narrow typed view of SwarmCoordinator internals used by the autonomous
  * runtime. The coordinator is owned by another workstream; this interface
  * mirrors its private surface (budgets/emit/checkpoint/logDecision/addIssue)
- * plus the optional runQueued/resumeSwarm additions, without modifying it.
+ * plus the optional resumeSwarm addition, without modifying it.
  */
 export interface CoordinatorInternals {
   waitForPump(swarmId: string): Promise<void>;
@@ -397,7 +394,7 @@ export function collectUpstreamArtifacts(
   for (const from of sourceTeams) {
     if (total >= MAX_TOTAL_UPSTREAM_ARTIFACTS) break;
     const accepted = Object.values(sw.tasks)
-      .filter((t) => t.team_id === from && t.status === "accepted" && t.envelope)
+      .filter((t) => t.team_id === from && t.status === "accepted" && (!t.spec.private || sw.config.privacy?.default_private) && t.envelope)
       .slice(-Math.min(MAX_UPSTREAM_ARTIFACTS_PER_TEAM, MAX_TOTAL_UPSTREAM_ARTIFACTS - total));
     if (accepted.length === 0) continue;
     out[from] = accepted.map((t) => ({
@@ -417,7 +414,7 @@ export function injectDependencyArtifacts(sw: SwarmRecord, task: TaskRecord): vo
   const upstream: Record<string, unknown> = {};
   for (const depId of deps) {
     const dep = sw.tasks[depId];
-    if (dep?.status === "accepted" && dep.envelope) {
+    if (dep?.status === "accepted" && dep.envelope && (!dep.spec.private || task.spec.private || sw.config.privacy?.default_private)) {
       upstream[depId] = {
         objective: redactSecrets(dep.spec.objective).slice(0, 200),
         deliverable: boundedDeliverable(dep.envelope.deliverable),
@@ -430,161 +427,17 @@ export function injectDependencyArtifacts(sw: SwarmRecord, task: TaskRecord): vo
 }
 
 // ---------------------------------------------------------------------------
-// Queued-task execution: prefer coordinator.runQueued when the coordinator
-// workstream provides it; otherwise run queued tasks through the same public
-// pipeline with shared budget/event/log/checkpoint wiring.
-// ---------------------------------------------------------------------------
-
+// Queued work uses the coordinator's normal execution and communication path.
 export async function runQueuedTasks(
   coordinator: SwarmCoordinator,
-  internals: CoordinatorInternals,
   sw: SwarmRecord,
   guard: AutonomyCallGuard
 ): Promise<number> {
   const queued = Object.values(sw.tasks).filter((t) => t.status === "queued");
-  if (queued.length === 0) return 0;
+  if (!queued.length) return 0;
   for (const task of queued) injectDependencyArtifacts(sw, task);
-
-  if (typeof internals.runQueued === "function") {
-    await guard.run(sw, async () => {
-      await internals.runQueued!(sw.swarm_id);
-    });
-    return queued.length;
-  }
-
-  let executed = 0;
-  for (const task of queued) {
-    const team = sw.teams[task.team_id];
-    const agent = team?.specialists.find((s) => s.agent_id === task.agent_id);
-    if (!team || !agent) continue;
-    await guard.run(sw, async () => {
-      await executeQueuedTask(coordinator, internals, sw, task, agent);
-    });
-    executed += 1;
-  }
-  return executed;
-}
-
-async function executeQueuedTask(
-  coordinator: SwarmCoordinator,
-  internals: CoordinatorInternals,
-  sw: SwarmRecord,
-  record: TaskRecord,
-  agent: AgentInstance
-): Promise<void> {
-  const budget = internals.budgets.get(sw.swarm_id);
-  if (!budget) throw new Error(`No budget tracker for swarm "${sw.swarm_id}".`);
-  const team = sw.teams[record.team_id];
-  const snap = budget.snapshot(sw.config);
-
-  if (record.spec.optional && snap.freeze_95_triggered) {
-    record.status = "frozen_budget";
-    record.updated_at = new Date().toISOString();
-    internals.addIssue(sw, "warning", team.team_id, `Optional task ${record.task_id} frozen due to >=95% budget usage.`);
-    internals.checkpoint(sw);
-    return;
-  }
-
-  const relevantContracts = Object.values(sw.blackboard.contracts).filter(
-    (c) => c.from_team === team.team_id || c.to_team === team.team_id
-  );
-  const assembled = assembleSpecialistPrompt({
-    agent,
-    teamName: team.name,
-    missionOneLiner: sw.request,
-    task: record.spec,
-    conventions: sw.blackboard.style_guide,
-    outOfScope: team.does_not_own,
-    relevantContracts,
-    priorFeedback: record.reviews.flatMap((r) => r.feedback),
-  });
-
-  record.prompt_used = `${assembled.system}\n\n---\n\n${assembled.user}`;
-  record.status = "running";
-  agent.status = "working";
-  record.updated_at = new Date().toISOString();
-
-  try {
-    const result = await coordinator.pipeline.execute({
-      swarm_id: sw.swarm_id,
-      config: sw.config,
-      limits: sw.limits,
-      budget,
-      agent,
-      task_id: record.task_id,
-      task_model_override: record.spec.model,
-      optional_work: record.spec.optional,
-      requirements: {
-        private_only: Boolean(record.spec.private || sw.config.privacy?.default_private),
-        needs_vision: Boolean(record.spec.requires_vision || record.spec.attachments?.length),
-      },
-      request: {
-        system: assembled.system,
-        messages: [{ role: "user", content: [{ type: "text", text: assembled.user }] }],
-        response_format: { type: "json", schema: record.spec.output_schema ?? SPECIALIST_ENVELOPE_SCHEMA },
-      },
-      callbacks: {
-        onEvent: (type, payload) => internals.emit(sw, type, payload),
-        onLog: (entry) => sw.call_logs.push(entry),
-        onFallback: (info) =>
-          internals.logDecision(sw, "router", "routing", `Fallback ${info.from} -> ${info.to} on ${info.task_id ?? info.agent_id}`, `Reason: ${info.reason}`),
-        onBudgetThreshold: (level, bSnap) =>
-          internals.addIssue(
-            sw,
-            level === 95 ? "error" : "warning",
-            "budget",
-            level === 95 ? "Budget reached >=95%: optional work frozen." : "Budget reached >=80%: monitor remaining spend.",
-            `tokens=${bSnap.total_tokens}/${bSnap.token_budget_total}, cost=${bSnap.total_cost}/${bSnap.cost_ceiling}`
-          ),
-        toolExecutor: async (call) => {
-          if (call.name === "swarm_message") {
-            return coordinator.sendMessage({
-              swarm_id: sw.swarm_id,
-              from: agent.agent_id,
-              to: String(call.input.to ?? "lead"),
-              body: String(call.input.body ?? ""),
-              subject: call.input.subject ? String(call.input.subject) : undefined,
-            });
-          }
-          return { ok: false, error: `Tool "${call.name}" is not allowed for specialist ${agent.agent_id}.` };
-        },
-      },
-    });
-
-    const env = (result.parsed_json ?? {
-      status: "complete",
-      deliverable: { text: result.response.text },
-      assumptions: [],
-      needs: [],
-      self_check: { passed: true, notes: "" },
-    }) as TaskRecord["envelope"];
-
-    record.resolved_alias = result.produced_by.alias;
-    record.produced_by = result.produced_by;
-    recordAuthor(sw.config, record, result.produced_by);
-    record.envelope = env;
-    record.raw_text = redactSecrets(result.response.text);
-    record.error = undefined;
-    if (env && env.status === "blocked") {
-      record.status = "blocked";
-      agent.status = "blocked";
-      internals.addIssue(sw, "blocker", agent.agent_id, `Task ${record.task_id} blocked`, `Needs: ${(env.needs ?? []).join("; ")}`);
-    } else {
-      record.status = "awaiting_review";
-      agent.status = "idle";
-    }
-    record.updated_at = new Date().toISOString();
-  } catch (e) {
-    if (e instanceof SwarmAdapterError && e.code === "budget_exceeded") throw e;
-    if (e instanceof AutonomyLimitError) throw e;
-    const msg = redactSecrets((e as Error).message);
-    record.status = "failed";
-    record.error = { code: "unknown", message: msg, retryable: false };
-    agent.status = "failed";
-    record.updated_at = new Date().toISOString();
-    internals.addIssue(sw, "error", agent.agent_id, `Task ${record.task_id} failed`, msg);
-  }
-  internals.checkpoint(sw);
+  await guard.run(sw, () => coordinator.runQueued(sw.swarm_id));
+  return queued.length;
 }
 
 // ---------------------------------------------------------------------------

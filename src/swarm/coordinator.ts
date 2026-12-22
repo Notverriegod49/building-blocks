@@ -1,3 +1,4 @@
+import { announce, instructions, lateChanges, publish, receive, updateTool, validateUpdates } from "./communication.js";
 import { canReview, reviewPolicy, recordAuthor, reviewEvidence, verifyAcceptedReview } from "./review.js";
 import type { ProducedBy } from "../types.js";
 import { deliveryState } from "./partial.js";
@@ -111,6 +112,9 @@ export function isInterruptedTask(task: TaskRecord): boolean {
 }
 
 export class SwarmCoordinator {
+  /** Set by an autonomous run, which can pay for an answer. Host-driven runs have none. */
+  readonly questionHandlers = new WeakMap<SwarmRecord, (asker: TaskRecord) => void>();
+  private readonly mailIndex = new WeakMap<SwarmRecord, { cursor: number; inboxes: Map<string, SwarmMessage[]> }>();
   public readonly profiles: ProfileRegistry;
   public readonly adapters: AdapterRegistry;
   public readonly router: ModelRouter;
@@ -1030,7 +1034,7 @@ export class SwarmCoordinator {
         assigned_model: leadAssigned,
       });
 
-      const leadPrompt = assembleTeamLeadPrompt({
+      const leadOptions = {
         domain: plan.domain,
         missionSummary: sw.request,
         team: state,
@@ -1038,7 +1042,8 @@ export class SwarmCoordinator {
         maxReviewRounds: sw.limits.max_review_rounds,
         styleGuide: sw.blackboard.style_guide,
         leadPersona: tmpl?.lead_persona,
-      });
+      };
+      const leadPrompt = assembleTeamLeadPrompt(leadOptions);
 
       state.lead = {
         agent_id: `${pt.team_id}_lead`,
@@ -1052,6 +1057,7 @@ export class SwarmCoordinator {
         resolved_alias: leadAlias,
         tool_allowlist: ["swarm_dispatch", "swarm_review", "swarm_message", "swarm_contract_update", "swarm_status"],
         system_prompt: leadPrompt,
+        review_prompt: assembleTeamLeadPrompt({ ...leadOptions, reviewOnly: true }),
         status: "idle",
       };
 
@@ -1328,7 +1334,7 @@ export class SwarmCoordinator {
     for (const depId of task.spec.depends_on ?? []) {
       const dep = sw.tasks[depId];
       const art = sw.artifacts?.[depId];
-      if (dep?.status === "accepted" && art) {
+      if (dep?.status === "accepted" && art && (!dep.spec.private || task.spec.private || sw.config.privacy?.default_private)) {
         out.push({
           task_id: depId,
           role_id: dep.specialist_role,
@@ -1350,7 +1356,19 @@ export class SwarmCoordinator {
     const sw = this.getSwarm(swarmId);
     this.assertOpen(sw);
     const out: SwarmMessage[] = [];
-    for (const m of sw.blackboard.messages) {
+    // Host mail is append-only. Index new arrivals once, including on resume.
+    const index = this.mailIndex.get(sw) ?? { cursor: 0, inboxes: new Map<string, SwarmMessage[]>() };
+    this.mailIndex.set(sw, index);
+    while (index.cursor < sw.blackboard.messages.length) {
+      const m = sw.blackboard.messages[index.cursor++];
+      if (m.consumed_by) continue;
+      const inbox = index.inboxes.get(m.to) ?? [];
+      inbox.push(m);
+      index.inboxes.set(m.to, inbox);
+    }
+    const pending = index.inboxes.get(agentId) ?? [];
+    index.inboxes.delete(agentId);
+    for (const m of pending) {
       if (m.consumed_by) continue;
       if (m.to === agentId) {
         m.consumed_by = agentId;
@@ -1400,6 +1418,8 @@ export class SwarmCoordinator {
     const granted = grantedTools(sw, agent.role_id).filter((tool) => agent.tool_allowlist.includes(tool));
     const tools = toolsForTask(sw, record, granted, this.executionFor(sw));
     if (!tools.required && !previewCaps?.tool_calling) tools.defs = [];
+    announce(sw, record);
+    if (tools.defs.length && sw.limits.communication !== false) tools.defs.push(updateTool);
 
     const assembled = assembleSpecialistPrompt({
       agent,
@@ -1416,6 +1436,17 @@ export class SwarmCoordinator {
       messages,
     });
 
+    const withheld = (record.spec.depends_on ?? []).filter(id => sw.tasks[id]?.status === "accepted" && sw.tasks[id].spec.private &&
+      !record.spec.private && !sw.config.privacy?.default_private);
+    if (withheld.length) {
+      assembled.user += `\n\nPrivate upstream work is not shown: ${withheld.join(", ")}. If you can't do the task without it, say so in needs.`;
+    }
+    if (sw.limits.communication !== false) {
+      // Every attempt starts a new conversation, so it needs earlier updates again.
+      record.update_receipts = [];
+      assembled.system += "\n" + instructions;
+      assembled.user += receive(sw, record);
+    }
     record.prompt_used = `${assembled.system}\n\n---\n\n${assembled.user}`;
     record.resolved_alias = previewAlias;
     record.execution_attempts = (record.execution_attempts ?? 0) + 1;
@@ -1487,6 +1518,7 @@ export class SwarmCoordinator {
               `tokens=${bSnap.total_tokens}/${bSnap.token_budget_total}, cost=${bSnap.total_cost}/${bSnap.cost_ceiling}`
             );
           },
+          peerDigest: () => receive(sw, record),
           toolExecutor: (call) => this.executeTool(sw, record, agent, tools, call),
         },
       });
@@ -1503,8 +1535,16 @@ export class SwarmCoordinator {
       record.resolved_alias = result.produced_by.alias;
       record.produced_by = result.produced_by;
       recordAuthor(sw.config, record, result.produced_by);
-      record.envelope = env;
-      record.raw_text = redactSecrets(result.response.text);
+      const { updates, ...clean } = env;
+      if (updates !== undefined && sw.limits.communication !== false) {
+        if (!Array.isArray(updates)) this.emit(sw, "update_dropped", { task_id: record.task_id, error: "Expected array" });
+        else {
+          for (const update of updates.slice(0, 64)) this.sendUpdate(sw, record, update);
+          if (updates.length > 64) this.emit(sw, "update_dropped", { task_id: record.task_id, error: "Update overflow" });
+        }
+      }
+      record.envelope = clean;
+      record.raw_text = redactSecrets(updates === undefined ? result.response.text : JSON.stringify(clean));
       record.error = undefined;
       record.completed_at = nowIso();
 
@@ -1534,13 +1574,43 @@ export class SwarmCoordinator {
     this.checkpoint(sw);
   }
 
+  private sendUpdate(sw: SwarmRecord, task: TaskRecord, raw: unknown) {
+    const result = publish(sw, task, raw);
+    if ("error" in result) this.emit(sw, "update_dropped", { task_id: task.task_id, error: result.error });
+    if ("id" in result && sw.updates?.at(-1)?.kind === "interface_change") {
+      // One issue per team. A change can affect every task of a linked team.
+      const affected = new Map<string, string[]>();
+      for (const target of Object.values(sw.tasks)) {
+        if (target.status === "accepted" && lateChanges(sw, target).some(u => u.id === result.id))
+          affected.set(target.team_id, [...(affected.get(target.team_id) ?? []), target.task_id]);
+      }
+      const secret = task.spec.private || sw.config.privacy?.default_private;
+      for (const [team, ids] of affected) {
+        const more = ids.length > 10 ? ` and ${ids.length - 10} more` : "";
+        this.addIssue(sw, "warning", team, `Check accepted work against interface update ${result.id} from ${task.task_id}: ${ids.slice(0, 10).join(", ")}${more}.` +
+          (secret ? "" : ` The specialist wrote: ${JSON.stringify(sw.updates.at(-1)!.body.slice(0, 200))}`));
+      }
+    }
+    if ("id" in result && sw.updates?.at(-1)?.kind === "question") this.questionHandlers.get(sw)?.(task);
+    return result;
+  }
+
   /**
    * Run one specialist tool call. A refusal or failure is returned to the model
    * as data, so it can correct itself without failing the whole attempt.
    */
   private async executeTool(sw: SwarmRecord, task: TaskRecord, agent: AgentInstance, tools: TaskTools, call: ToolCall): Promise<unknown> {
+    if (call.name === "peer_update" && tools.defs.some(d => d.name === call.name)) {
+      const result = this.sendUpdate(sw, task, call.input);
+      this.checkpoint(sw);
+      return result;
+    }
     if (call.name === "swarm_message") {
+      if (call.input?.to !== undefined && !["lead", `${task.team_id}_lead`].includes(String(call.input.to)))
+        return { ok:false, error:"Use peer_update for peers or contact your lead." };
+      if (task.spec.private && !sw.config.privacy?.default_private) return { ok: false, error: "Private task" };
       const args = call.input;
+      if (typeof args?.body !== "string" || !args.body.trim()) return { ok: false, error: "Expected message body" };
       return this.sendMessage({
         swarm_id: sw.swarm_id,
         from: agent.agent_id,
@@ -1714,6 +1784,8 @@ export class SwarmCoordinator {
 
     if (params.verdict === "accept") {
       this.transition(sw, task, "accepted");
+      if (sw.limits.communication !== false && lateChanges(sw, task).length)
+        this.addIssue(sw, "warning", task.team_id, `Check task ${task.task_id} for interface changes missed during review.`);
       // A prior blocked envelope is resolved only by acceptance of that exact
       // task. Unrelated blockers (including those from the same agent) remain.
       for (const issue of sw.blackboard.issues) {
@@ -2909,6 +2981,7 @@ export class SwarmCoordinator {
       }
     }
     for (const task of Object.values(tasks)) assignedSpecialist(sw.teams[task.team_id], task);
+    validateUpdates(sw);
     sw.schema_version = CHECKPOINT_SCHEMA_VERSION;
     sw.artifacts = sw.artifacts ?? {};
     sw.events = sw.events ?? [];
