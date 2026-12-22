@@ -258,7 +258,11 @@ export interface PrivacyConfig {
   default_private?: boolean;
 }
 
+export type GatePolicy = "executable" | "executable_or_human";
+
 export interface SwarmConfig {
+  minimum_gate_trust?: GatePolicy;
+  partial_delivery?: boolean;
   models: Record<string, ModelEntry>;
   model_bindings: ModelBindings;
   global_default?: string;

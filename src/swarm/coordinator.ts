@@ -1,6 +1,6 @@
 import { planIssues, planSchema } from "./plan-schema.js";
 import crypto from "node:crypto";
-import { indexGateResults } from "./gates.js";
+import { indexGateResults, trustProblems } from "./gates.js";
 import fs from "node:fs";
 import path from "node:path";
 import type {
@@ -392,6 +392,8 @@ export class SwarmCoordinator {
     constraints?: SwarmRecord["constraints"];
     reference_material?: string[];
     skip_validation_pings?: boolean;
+    minimum_gate_trust?: SwarmConfig["minimum_gate_trust"];
+    partial_delivery?: boolean;
     checkpoint_path?: string;
     message_policy?: ExternalMessagePolicy;
     execution?: { workspace: string; allow?: Record<string, string[]>; required_gates?: AcceptanceGate[] };
@@ -406,8 +408,13 @@ export class SwarmCoordinator {
     warnings: string[];
     limits: SwarmLimits;
   }> {
+    if (input.minimum_gate_trust !== undefined && !["executable", "executable_or_human"].includes(input.minimum_gate_trust)) {
+      throw new Error("Invalid minimum_gate_trust.");
+    }
     const mergedModels = { ...this.globalModels, ...(input.models ?? {}) };
     const config = normalizeSwarmConfig({
+      minimum_gate_trust: input.minimum_gate_trust,
+      partial_delivery: input.partial_delivery,
       models: mergedModels,
       model_bindings: input.model_bindings,
       specialist_model: input.specialist_model,
@@ -503,6 +510,17 @@ export class SwarmCoordinator {
           `Checkpoint "${checkpointName(safeCheckpointPath)}" already exists; initSwarm will not overwrite a prior run. ` +
             `Use resumeSwarm to recover it or choose a different checkpoint_path.`
         );
+      }
+      // Pin protected paths independently of the editable checkpoint JSON.
+      try {
+        if (config.minimum_gate_trust) {
+          fs.writeFileSync(safeCheckpointPath + ".trust", config.minimum_gate_trust, { flag: "wx", mode: 0o600 });
+        } else if (fs.existsSync(safeCheckpointPath + ".trust")) {
+          throw new Error("Checkpoint path already has a minimum_gate_trust pin.");
+        }
+      } catch (error) {
+        releaseCheckpointLock(safeCheckpointPath, token);
+        throw error;
       }
       cleanupOrphanCheckpointTemps(safeCheckpointPath);
       this.checkpointTokens.set(safeCheckpointPath, token);
@@ -826,6 +844,7 @@ export class SwarmCoordinator {
       if (plan.profile_id !== undefined && plan.profile_id !== profile_id) errors.push("PLAN cannot change profile_id.");
       if (plan.complexity !== complexity) errors.push("PLAN cannot change mission complexity.");
     }
+    errors.push(...trustProblems(sw.config.minimum_gate_trust, plan.gates));
     errors.push(...missingRequiredGates(plan, requirements.gates, autonomous));
     for (const gate of plan.gates) {
       const problem = gate.check && checkProblem(gate.check, sw, this.executionFor(sw));
@@ -2435,6 +2454,7 @@ export class SwarmCoordinator {
       if (incompleteRequired.length > 0) {
         problems.push(`Required team(s) not complete: ${incompleteRequired.join(", ")}. Every non-optional task must be accepted.`);
       }
+      problems.push(...trustProblems(sw.config.minimum_gate_trust, plan.gates, gateEval.results));
       problems.push(...gateEval.failures);
       if (problems.length > 0) {
         sw.phase = "FINAL_GATE";
@@ -2599,6 +2619,7 @@ export class SwarmCoordinator {
       })),
       tasks_summary: { total: tasks.length, by_status: byStatus },
       open_issues: sw.blackboard.issues.filter((i) => i.status === "open"),
+      minimum_gate_trust: sw.config.minimum_gate_trust,
       failure_reason: getAutonomyState(sw)?.failure_reason ?? null,
       checkpoint_path: sw.checkpoint_path ? checkpointName(sw.checkpoint_path) : null,
       budget: this.getBudget(swarmId),
@@ -2631,7 +2652,7 @@ export class SwarmCoordinator {
    * untouched. Orphaned temp writes from crashed writers of this checkpoint
    * are swept after the lock is held. This is not a distributed lock.
    */
-  async resumeSwarm(checkpointPath: string, opts?: { execution?: ExecutionInput }): Promise<SwarmRecord> {
+  async resumeSwarm(checkpointPath: string, opts?: { execution?: ExecutionInput; minimum_gate_trust?: SwarmConfig["minimum_gate_trust"] }): Promise<SwarmRecord> {
     const safePath = resolveSafeCheckpointPath(checkpointPath);
     const previousLock = heldCheckpointLock(safePath);
     let token: string;
@@ -2658,6 +2679,15 @@ export class SwarmCoordinator {
         throw new Error(`Checkpoint "${safePath}" is not valid JSON.`);
       }
       sw = this.validateCheckpoint(parsed, safePath);
+      const pin = fs.existsSync(safePath + ".trust") ? fs.readFileSync(safePath + ".trust", "utf8") : undefined;
+      if (pin !== sw.config.minimum_gate_trust || pin !== opts?.minimum_gate_trust ||
+          (pin !== undefined && !["executable", "executable_or_human"].includes(pin))) {
+        throw new Error("Resume requires the original minimum_gate_trust, matching checkpoint and .trust pin.");
+      }
+      if (pin && sw.blackboard.plan) {
+        const problems = trustProblems(pin, sw.blackboard.plan.gates, sw.final?.status === "delivered" ? sw.final.gate_results : undefined);
+        if (problems.length) throw new Error(problems.join(" "));
+      }
       for (const entry of Object.values(sw.config.models)) {
         const denied = this.adapters.destinationError(entry);
         if (denied) throw new Error(denied);

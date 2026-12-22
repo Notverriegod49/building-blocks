@@ -1,6 +1,6 @@
 import { it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { writeFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MockAdapter, createDefaultAdapterRegistry } from "../src/adapters/index.js";
@@ -217,3 +217,38 @@ for (const action of ["merge", "terminate"] as const) {
     assert.equal(JSON.stringify(sw), snapshot);
   });
 }
+
+it("checks minimum trust in preview, submission and actual merge evidence", async () => {
+  const c = setup();
+  const { swarm_id, suggested_plan } = await c.initSwarm({ ...init, ...options, minimum_gate_trust: "executable_or_human" });
+  const plan = suggested_plan!;
+  assert.match(c.previewPlan(swarm_id, plan).errors.join(), /minimum_gate_trust/);
+  assert.throws(() => c.submitPlan({ ...plan, gates: [] }), /at least one gate/);
+  plan.gates[0].requires_human = true;
+  c.submitPlan(plan);
+  c.spawnTeam(swarm_id);
+  const { task_id } = await c.dispatchTask({ swarm_id, team_id: "copy", specialist_role: "editor", task });
+  await c.reviewTask({ swarm_id, task_id, verdict: "accept" });
+  const gate = c.getSwarm(swarm_id).blackboard.plan!.gates[0];
+  gate.requires_human = false;
+  assert.throws(() => c.mergeSwarm({ swarm_id, gate_results: [pass] }), /minimum_gate_trust/);
+  gate.requires_human = true;
+  assert.equal(c.mergeSwarm({ swarm_id, gate_results: [pass] }).gate_results[0].trust, "human_asserted");
+});
+
+it("requires the caller and original trust pin even if the JSON policy is deleted", async () => {
+  const c = setup();
+  const checkpoint_path = `trust-${crypto.randomUUID()}.json`;
+  const minimum_gate_trust = "executable";
+  const { swarm_id, suggested_plan } = await c.initSwarm({ ...init, ...options, checkpoint_path, minimum_gate_trust });
+  suggested_plan!.gates[0].requires_human = true;
+  assert.throws(() => c.submitPlan(suggested_plan!), /minimum_gate_trust/);
+  await assert.rejects(c.resumeSwarm(checkpoint_path), /minimum_gate_trust/);
+  const sw = await c.resumeSwarm(checkpoint_path, { minimum_gate_trust });
+  assert.equal(sw.swarm_id, swarm_id);
+  const path = sw.checkpoint_path!;
+  const json = JSON.parse(readFileSync(path, "utf8"));
+  delete json.config.minimum_gate_trust;
+  writeFileSync(path, JSON.stringify(json));
+  await assert.rejects(c.resumeSwarm(checkpoint_path), /minimum_gate_trust/);
+});

@@ -159,6 +159,8 @@ export function normalizeSwarmConfig(input: Partial<SwarmConfig> & {
     model_pool: input.model_pool ? [...input.model_pool] : undefined,
     budgets: input.budgets,
     prompt_adapters: input.prompt_adapters,
+    minimum_gate_trust: input.minimum_gate_trust,
+    partial_delivery: input.partial_delivery,
     limits: input.limits,
     privacy: input.privacy,
     debug: input.debug ?? false,

@@ -1,4 +1,4 @@
-import type { AcceptanceGate, FinalDeliverable } from "../types.js";
+import type { AcceptanceGate, FinalDeliverable, GatePolicy } from "../types.js";
 
 type Evidence = FinalDeliverable["gate_results"][number];
 
@@ -33,4 +33,18 @@ export function indexGateResults(
     evidence.set(id, result);
   }
   return evidence;
+}
+
+export function trustProblems(policy: GatePolicy | undefined, gates: AcceptanceGate[], results?: Evidence[]): string[] {
+  if (!policy) return [];
+  if (!gates.length) return [`minimum_gate_trust=${policy} requires at least one gate.`];
+  const problems: string[] = [];
+  for (const gate of gates) {
+    const result = results?.find(r => r.gate_id === gate.gate_id);
+    const executable = gate.check && (!results || (result?.trust === "executable" && result.evidence?.passed));
+    const human = policy === "executable_or_human" && gate.requires_human && !gate.check &&
+      (!results || result?.trust === "human_asserted");
+    if (!executable && !human) problems.push(`Gate "${gate.gate_id}" does not satisfy minimum_gate_trust=${policy}.`);
+  }
+  return problems;
 }

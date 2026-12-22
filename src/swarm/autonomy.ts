@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { indexGateResults } from "./gates.js";
+import { indexGateResults, trustProblems } from "./gates.js";
 import { describeEvidence, freshEvidence } from "./gate-checks.js";
 import type {
   AcceptanceGate,
@@ -114,6 +114,7 @@ export interface AutonomyResult {
   escalations: AutonomyState["escalations"];
   pending_human_gates: AcceptanceGate[];
   gate_results: FinalDeliverable["gate_results"] | null;
+  minimum_gate_trust?: SwarmRecord["config"]["minimum_gate_trust"];
   final: FinalDeliverable | null;
   /** Why the run stopped without delivering. Null when delivered or awaiting a human. */
   failure_reason: string | null;
@@ -589,6 +590,7 @@ async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffin
         limits: sw.limits,
         suggested_plan: plan ?? null,
         requires_meta_prompt: sw.classification.requires_meta_prompt,
+        minimum_gate_trust: sw.config.minimum_gate_trust,
         model_selection: sw.config.model_selection,
         model_catalog: sw.config.model_selection === "assisted" ? buildModelCatalogText(sw.config.models, pool) : undefined,
         mailbox: mailContext(mail.messages),
@@ -1319,7 +1321,7 @@ function evaluateGates(
         continue;
       }
       results.push({ gate_id: gate.gate_id, passed: human.passed, notes: human.notes ?? "Human decision recorded.",
-        trust: "human_asserted", ...(evidence ? { evidence } : {}) });
+        trust: evidence ? "executable" : "human_asserted", ...(evidence ? { evidence } : {}) });
       if (!human.passed) allPassed = false;
       continue;
     }
@@ -1475,6 +1477,8 @@ async function integrationLoop(ctx: RunContext): Promise<void> {
     const pre = deliveryPreconditions(sw, state);
     if (pre.ok) await coordinator.runGateChecks(sw.swarm_id, ctx.abort);
     const gateEval = evaluateGates(sw, state, evidence, ctx.opts.strict_gates);
+    pre.problems.push(...trustProblems(sw.config.minimum_gate_trust, sw.blackboard.plan!.gates, gateEval.results));
+    pre.ok = pre.problems.length === 0;
     state.last_gate_results = gateEval.results;
     if (gateEval.pending.length > 0) {
       state.status = "awaiting_human";
@@ -1579,6 +1583,7 @@ function buildResult(
     escalations: state.escalations,
     pending_human_gates: pendingHumanGates(sw, state),
     gate_results: state.last_gate_results ?? sw.final?.gate_results ?? null,
+    minimum_gate_trust: sw.config.minimum_gate_trust,
     final: sw.final ?? null,
     failure_reason: ["delivered", "awaiting_human", "running"].includes(state.status)
       ? null

@@ -51,7 +51,7 @@ export interface CoordinatorInternals {
     details?: string
   ): void;
   runQueued?(swarmId: string): SwarmRecord | Promise<SwarmRecord>;
-  resumeSwarm?(checkpointPath: string, opts?: { execution?: ExecutionInput }): SwarmRecord | Promise<SwarmRecord>;
+  resumeSwarm?(checkpointPath: string, opts?: { execution?: ExecutionInput; minimum_gate_trust?: SwarmRecord["config"]["minimum_gate_trust"] }): SwarmRecord | Promise<SwarmRecord>;
 }
 
 export function getCoordinatorInternals(coordinator: SwarmCoordinator): CoordinatorInternals {
