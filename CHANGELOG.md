@@ -6,6 +6,8 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ### Added
 
+- Optional [combined review](docs/execution.md#combined-code-review) for autonomous runs, with quote checks, a second opinion on blocking findings, bounded owner corrections and coverage in the result. Added a scripted cross-team benchmark and a separately enabled live comparison.
+
 - [Specialist communication](docs/communication.md) with runtime intents, bounded peer digests, mid-task updates, direct questions, guarded answers and viewer counts. Host sender restrictions and the 22 MCP tools are unchanged.
 - Single and batch reviews omit the assignment roster. The mock benchmark checks input growth at 400 tasks and measures stale imports with communication on and off.
 

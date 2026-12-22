@@ -42,6 +42,7 @@ function fixture(opts: {
   failAlias?: string;
   judge?: (alias: string, prompt: string) => unknown;
   human?: boolean;
+  change?: (alias: string, prompt: string) => unknown;
 } = {}) {
   const { registry } = createDefaultAdapterRegistry();
   const reviews: { alias: string; objectives: string[]; text: string }[] = [];
@@ -49,6 +50,7 @@ function fixture(opts: {
     const part = req.messages[0].content[0];
     const text = part.type === "text" ? part.text : "";
     const reply = (json: Record<string, unknown>) => ({ json, text: JSON.stringify(json), usage: { input_tokens: 100, output_tokens: 100 } });
+    if (text.startsWith("# DECISION REQUEST: CHANGE_REVIEW")) return reply({ findings: opts.change!(entry.alias!, text) });
     if (text.includes("REQUEST: RUBRIC")) return reply({ scores: opts.judge!(entry.alias!, text) });
     if (ctx.tier === "orchestrator") return reply(text.includes("REQUEST: PLAN")
       ? { action: "approve_suggested", rationale: "OK" }
@@ -70,7 +72,7 @@ function fixture(opts: {
   ];
   if (opts.human) configured.acceptance_gates.push({ gate_id: "confirm", owner: "orchestrator", criteria: [], requires_human: true });
   c.profiles.register(configured);
-  const run = (size = 4, extra = {}, max_model_calls = 100) => runAutonomousSwarm(c, { ...options, max_model_calls,
+  const run = (size = 4, extra = {}, max_model_calls = 100) => runAutonomousSwarm(c, { ...options, max_model_calls, ...(opts.change ? { change_review: "full", change_review_passes: ["security"] } : {}),
     init: { ...init, limits: size ? { review_batch_size: size } : {}, ...extra } });
   return { c, run, reviews };
 }
@@ -285,4 +287,36 @@ it("applies the shared call cap to rubric judgments and rejects minimum trust", 
   const refused = await fixture({ judge }).run(4, { minimum_gate_trust: "executable_or_human" });
   assert.match(refused.failure_reason ?? "", /minimum_gate_trust/);
   assert.equal(calls, 0);
+});
+
+it("delivers with a coverage gap when a reviewer never gives a usable answer", async () => {
+  const result = await fixture({ change: () => "bad" }).run(1);
+  assert.equal(result.status, "delivered", result.failure_reason ?? "");
+  assert.equal(result.change_review?.complete, false);
+  assert.match(result.change_review!.skipped[0], /no usable review/);
+});
+
+it("routes change passes privately across families, retries malformed output and resumes after human approval", async () => {
+  const aliases: string[] = [];
+  const { c, run } = fixture({ human: true, change(alias) {
+    aliases.push(alias);
+    return aliases.length < 3 ? "bad" : [];
+  } });
+  const result = await run(1, { review_policy: "different_family", privacy: { default_private: true },
+    checkpoint_path: crypto.randomUUID() + ".json", models: {
+      local: { ...init.models.local, tags: ["private"] }, external: { provider: "mock", model: "external" },
+      second: { provider: "mock", model: "second", tags: ["private"] },
+    } });
+  assert.equal(result.status, "awaiting_human", result.failure_reason ?? "");
+  assert.deepEqual(aliases, ["second", "second", "second", "second"]);
+  const file = crypto.randomUUID() + ".json";
+  const snapshot = readCheckpoint(c.getSwarm(result.swarm_id).checkpoint_path!) as SwarmRecord;
+  snapshot.checkpoint_path = join(process.env.BUILDING_BLOCKS_CHECKPOINT_DIR!, file);
+  writeFileSync(snapshot.checkpoint_path, JSON.stringify(snapshot));
+  const next = fixture({ human: true, change() { aliases.push("repeated"); return []; } });
+  await next.c.resumeSwarm(file, { review_policy: "different_family" });
+  const resumed = await runAutonomousSwarm(next.c, { swarm_id: result.swarm_id, human_gate_results: [{ gate_id: "confirm", passed: true }] });
+  assert.equal(resumed.status, "delivered", resumed.failure_reason ?? "");
+  assert.equal(aliases.length, 4);
+  assert.equal(resumed.change_review?.trust, "model_asserted");
 });

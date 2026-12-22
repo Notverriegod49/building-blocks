@@ -109,7 +109,7 @@ const optional = <T extends "string" | "number" | "boolean">(v: unknown, type: T
 /** Execute one allowed call. Throws on refusal; the caller turns that into a tool result. */
 export async function callTool(
   sw: SwarmRecord, tools: TaskTools, workspace: (() => Workspace) | undefined,
-  name: string, input: Record<string, unknown>, signal: AbortSignal
+  name: string, input: Record<string, unknown>, signal: AbortSignal, trackChanges = false
 ): Promise<ToolOutcome> {
   if (name === "artifact_read" && tools.refs.size) {
     const ref = str(input.artifact_ref, "artifact_ref");
@@ -149,9 +149,21 @@ export async function callTool(
     }
     case "run_command": {
       const command = str(input.name, "name");
-      const result = await ws.exclusive(() => ws.run(command, signal));
+      const changes: Record<string, unknown> = {};
+      const result = await ws.exclusive(async () => {
+        if (!trackChanges) return ws.run(command, signal);
+        const before = new Map<string, string>(), after = new Map<string, string>();
+        const tracked = await ws.snapshot(before).catch(() => undefined);
+        const output = await ws.run(command, signal);
+        if (tracked && !ws.unsafe && await ws.snapshot(after).catch(() => undefined)) {
+          const paths = [...new Set([...before.keys(), ...after.keys()])].filter(p => before.get(p) !== after.get(p));
+          changes.paths = paths.slice(0, 256).map(p => redactSecrets(p));
+          changes.omitted = Math.max(0, paths.length - 256);
+        }
+        return output;
+      });
       return { result: { ...result }, mutated: true,
-        summary: { command, exit_code: result.exit_code, output: result.output.slice(-2000), ...(result.error ? { error: result.error } : {}) } };
+        summary: { command, ...changes, exit_code: result.exit_code, output: result.output.slice(-2000), ...(result.error ? { error: result.error } : {}) } };
     }
     default: throw new Error(`Tool "${name}" is not available.`);
   }

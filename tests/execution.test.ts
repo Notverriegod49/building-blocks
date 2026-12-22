@@ -66,6 +66,7 @@ function setup(t: TestContext, specialist: Specialist, opts: { config?: Executio
     contexts.push({ text, context });
     if (text.includes("REQUEST: PLAN") && opts.plan) return { json: { action: "submit_plan", rationale: "ok", plan: opts.plan(context.suggested_plan) } };
     if (text.includes("REQUEST: PLAN")) return { json: { action: "approve_suggested", rationale: "ok" } };
+    if (text.startsWith("# DECISION REQUEST: CHANGE_REVIEW")) return { json: { findings: [] } };
     if (text.includes("REQUEST: REVIEW")) return { json: { verdict: "accept", feedback: [], rationale: "ok" } };
     if (ctx.tier === "team_lead") return { json: { action: "dispatch_tasks", rationale: "ok", tasks: opts.tasks ?? [
       { specialist_role: "coder", objective: "Fix add", output_spec: "JSON", acceptance: ["fixed"] }] } };
@@ -105,6 +106,27 @@ const fix: Specialist = (req, turn) => {
 };
 
 describe("autonomous work with executable gates", () => {
+  it("reviews actual command edits once and still enforces the executable gate", async t => {
+    const env = setup(t, (_, turn) => turn === 1
+      ? { tool_calls: [use("run_command", { name: "edit" })] } : submit({ claim: "fixed" }));
+    fs.writeFileSync(env.file("AGENTS.md"), "Use named exports");
+    const config = { root: env.root, commands: {
+      edit: { argv: [process.execPath, "-e", "require('fs').writeFileSync('extra.js','// generated')"] },
+      test: { argv: [process.execPath, "check.mjs"] },
+    } };
+    const { coordinator } = createBuildingBlocksServer({ adapters: env.registry, execution: config });
+    coordinator.profiles.register(profile());
+    const run = await runAutonomousSwarm(coordinator, { request: "coding", profile_hint: "coding",
+      complexity: "M", max_integration_rounds: 2, init: env.init, change_review: "team" });
+    assert.equal(run.status, "terminated", run.failure_reason ?? "");
+    assert.equal(run.gate_results?.[0].passed, false);
+    assert.equal(run.change_review?.complete, true);
+    const reviews = env.contexts.filter(c => c.text.startsWith("# DECISION REQUEST: CHANGE_REVIEW"));
+    assert.equal(reviews.length, 1);
+    assert.equal(reviews[0].context.context.files[0].text, "// generated");
+    assert.match(reviews[0].text, /Use named exports/);
+  });
+
   it("reads, edits and tests real files, then delivers on runtime evidence", async (t) => {
     const env = setup(t, fix, { claim: true });
     const run = await env.auto();

@@ -616,6 +616,7 @@ export type AutonomyStatus =
   | "call_cap_reached";
 
 export interface AutonomyState {
+  change_review?: import("./change-review.js").ChangeReview;
   version: 1;
   status: AutonomyStatus;
   integration_rounds: number;

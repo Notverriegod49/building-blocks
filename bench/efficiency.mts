@@ -18,7 +18,7 @@ function moduleSource(id: number) {
 }`).join("\n\n");
 }
 
-export async function measure(count: number, observe?: (coordinator: SwarmCoordinator) => void, review_batch_size = 1, change?: boolean) {
+export async function measure(count: number, observe?: (coordinator: SwarmCoordinator) => void, review_batch_size = 1, change?: boolean, review = false) {
   let stale = 0, dependents = 0;
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "bb-eff-"));
   const previous = process.env.BUILDING_BLOCKS_CHECKPOINT_DIR;
@@ -50,7 +50,8 @@ export async function measure(count: number, observe?: (coordinator: SwarmCoordi
     if (kind.startsWith("REVIEW")) assert(!req.system.includes("# YOUR SPECIALISTS"));
     if (kind === "DECOMPOSE") assert(req.system.includes("# YOUR SPECIALISTS"));
     let json;
-    if (kind === "PLAN") json = { action: "approve_suggested", rationale: "Covers all modules" };
+    if (kind === "CHANGE_REVIEW") json = { findings: [] };
+    else if (kind === "PLAN") json = { action: "approve_suggested", rationale: "Covers all modules" };
     else if (kind === "DECOMPOSE") {
       const size = Math.floor(count / 8) + Number(teams++ < count % 8);
       const tasks = Array.from({ length: size }, (_, i) => {
@@ -101,6 +102,7 @@ export async function measure(count: number, observe?: (coordinator: SwarmCoordi
     };
     const start = performance.now();
     const full = await run({
+      ...(review ? { change_review: "full" } : {}),
       request: "Build a full-stack TypeScript application for validating inventory imports",
       profile_hint: "software_project", complexity: "XL", staffing: { target_teams: 8, target_specialists: count },
       limits: { ...(change === undefined ? {} : {communication:change}), review_batch_size, max_specialists_per_team: Math.max(8, Math.ceil(count / 8)) },
@@ -113,7 +115,7 @@ export async function measure(count: number, observe?: (coordinator: SwarmCoordi
     const data = JSON.parse(full);
     assert.equal(data.status, "delivered", JSON.stringify([data.failure_reason, data.top_issues, data.notes]));
     assert.equal(files, count);
-    if (review_batch_size === 1) assert.equal(data.total_model_calls, count * 2 + 10);
+    if (review_batch_size === 1) assert.equal(data.total_model_calls, count * 2 + 10 + (calls.CHANGE_REVIEW?.calls ?? 0));
     else {
       const ceiling = Array.from({ length: 8 }, (_, i) =>
         Math.ceil((Math.floor(count / 8) + Number(i < count % 8)) / review_batch_size)).reduce((a, b) => a + b);
@@ -129,7 +131,7 @@ export async function measure(count: number, observe?: (coordinator: SwarmCoordi
       assert.equal(dependents,count-8);
       assert.equal(stale,change ? 0 : dependents);
     }
-    return { tasks: count, change, dependents, stale, review_batch_size, calls, input, input_per_task: input / count, total: data.total_model_calls, full: full.length / 4,
+    return { tasks: count, omissions: data.change_review?.omitted, change, dependents, stale, review_batch_size, calls, input, input_per_task: input / count, total: data.total_model_calls, full: full.length / 4,
       summary: summary.length / 4,
       discovery: JSON.stringify(discovery).length / 4, checkpoint, ms };
   } finally {
@@ -146,7 +148,13 @@ export async function measure(count: number, observe?: (coordinator: SwarmCoordi
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   console.log("Approximate tokens (serialized chars / 4), including normalized request schemas. Time covers the full run.");
-  if (process.argv.includes("--change")) {
+  if (process.argv.includes("--review")) {
+    for (const n of [46, 400]) {
+      const result = await measure(n, undefined, 1, undefined, true);
+      assert.equal(result.omissions, 0);
+      console.log(n, result.calls.CHANGE_REVIEW, "omissions", result.omissions, "ms", Math.round(result.ms));
+    }
+  } else if (process.argv.includes("--change")) {
     for (const n of [46,400]) for (const enabled of [false,true]) console.log(JSON.stringify(await measure(n,undefined,1,enabled)));
   } else for (const size of [1, 4]) {
     const small = await measure(46, undefined, size);

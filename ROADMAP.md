@@ -29,7 +29,7 @@ Code comes first. The other built-in profiles stay, but new work is judged by wh
 | [1. Execution](#phase-1-execution) | Specialists can read, write, build and test | 🔨 Core done, isolation and merging later |
 | [2. Verification and trust](#phase-2-verification-and-trust) | Gates rest on evidence, not a model's claim | 🔨 Current phase |
 | [Communication](#communication-at-scale) | Hundreds of agents share context cheaply | C1–C5 implemented, mock tested |
-| [Review](#review-to-pr-ready-code) | The whole change is consistent and ready for a PR | ⏭️ Next focus, per-task review done |
+| [Review](#review-to-pr-ready-code) | The whole change is consistent and ready for a PR | Combined review mock tested. PR assembly remains open. |
 | [Security hardening](#security-hardening) | Safe defaults when content is untrusted | ✅ First round done, threat model later |
 | [Efficiency](#efficiency) | Less context, fewer tokens, fewer disk writes | 🔨 First set done |
 | [3. Adaptive orchestration](#phase-3-adaptive-orchestration) | Swarms replan and recover | 🗓️ Later |
@@ -43,7 +43,7 @@ Done: security hardening, the first efficiency changes, safer failure handling, 
 
 1. **Cheaper context and proactive communication** (C1 to C5), with the benchmark that measures both.
 2. **Isolated workspaces and merging** (1.2, 1.4). Reviewing a whole change needs one combined change to look at.
-3. **Whole-change review and fixes** (R2 to R4), measured on planted defects.
+3. **Measure review quality** (R6) with live models on planted defects.
 4. **PR-ready output** (R5) and **authenticated approvals** (2.3).
 5. **A code migration profile** (6.1) as the first flagship.
 6. **Durable state** (4.1), then the rest of phases 3 and 4, guided by benchmark results.
@@ -139,16 +139,16 @@ Agents should speak up before a problem spreads, not wait to be asked. To keep t
 
 ## Review to PR-ready code
 
-Today a lead reviews each task by itself. Nobody looks at how the pieces fit together, so two teams can solve the same problem in different ways and both pass.
+Autonomous runs can [review accepted work together](docs/execution.md#combined-code-review). Every file is covered up to a documented limit, and gaps are reported. The mock benchmark tests the harness only.
 
 | Item | Status |
 |---|---|
 | R1 Review each task, with a reviewer who isn't the author | ✅ |
-| R2 Review each team's combined work for consistent naming, patterns, error handling and duplicated code | ⏭️ |
-| R3 Review the whole change with separate passes for correctness, security, tests and consistency | ⏭️ |
-| R4 Record each finding with its file, line, severity and evidence, confirm it, send it to the author and check the fix | ⏭️ |
+| R2 Review each team's combined work for consistent naming, patterns, error handling and duplicated code | Mock tested |
+| R3 Review the whole change with separate passes for correctness, security, tests and consistency | Mock tested |
+| R4 Record each finding with its file, line, severity and evidence, confirm it, send it to the author and check the fix | Mock tested |
 | R5 Produce a branch with clean commits, a PR description and the evidence behind it | ⏭️ Needs Git tools (1.1) and merging (1.4) |
-| R6 A benchmark of planted defects, including ones that only show up across teams | ⏭️ Small per-task version built, not yet run on a real model |
+| R6 A benchmark of planted defects, including ones that only show up across teams | Cross-team harness mock tested. Live quality unmeasured. |
 
 Reviewers get the repository's own conventions and the relevant contracts. A clean review never replaces a passing build and test run.
 
