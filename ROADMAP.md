@@ -15,7 +15,7 @@ Building blocks is an MCP server that lets hundreds of agents work together effi
 
 Adding agents only helps if they don't drown in each other's messages and their work fits together. The project has three parts:
 
-1. **[Communication](#communication-at-scale).** Each agent gets what it needs, when it needs it, in as few tokens as possible.
+1. **[Communication](#communication-at-scale).** Agents tell each other what matters as they work, in as few tokens as possible.
 2. **[Review](#review-to-pr-ready-code).** Reviewers check each task, then each team's work, then the whole change, so the result reads as if one careful team wrote it.
 3. **Proof.** Tests and other checks run by the server back up every claim. This is [Phase 2](#phase-2-verification-and-trust).
 
@@ -41,13 +41,12 @@ Code comes first. The other built-in profiles stay, but new work is judged by wh
 
 Done: security hardening, the first efficiency changes, safer failure handling, independent review and incremental checkpoints.
 
-1. **Cheaper context for large swarms** (C1, C2), with the benchmark that measures it.
+1. **Cheaper context and proactive communication** (C1 to C5), with the benchmark that measures both.
 2. **Isolated workspaces and merging** (1.2, 1.4). Reviewing a whole change needs one combined change to look at.
 3. **Whole-change review and fixes** (R2 to R4), measured on planted defects.
-4. **Direct questions between agents** (C3 to C5).
-5. **PR-ready output** (R5) and **authenticated approvals** (2.3).
-6. **A2A support** (C7), then a **code migration profile** (6.1) as the first flagship.
-7. **Durable state** (4.1), then the rest of phases 3 and 4, guided by benchmark results.
+4. **PR-ready output** (R5) and **authenticated approvals** (2.3).
+5. **A code migration profile** (6.1) as the first flagship.
+6. **Durable state** (4.1), then the rest of phases 3 and 4, guided by benchmark results.
 
 ## Principles
 
@@ -122,17 +121,23 @@ Baseline from the mock benchmark with 8 teams, one task per specialist and singl
 
 | Item | Status |
 |---|---|
-| C1 Send each role only the context its current decision needs | ⏭️ |
-| C2 Send short digests with a reference, and let agents read the full artifact when they need it | ⏭️ Truncated artifacts already work this way |
-| C3 Typed messages: question, answer, change notice, blocker, handoff | ⏭️ |
-| C4 Let specialists ask connected teams directly, with limits on hops, volume and waiting time | ⏭️ |
-| C5 Subscribe to the contracts and artifacts you depend on, and get one digest instead of many messages | ⏭️ |
+| C1 Send each role only the context its current decision needs | ⏭️ First |
+| C2 Agents announce what they are working on, and share decisions, interface changes and warnings as they happen | ⏭️ First |
+| C3 The server delivers each update to the agents it affects, including agents in the middle of a task | ⏭️ First |
+| C4 Specialists ask each other questions directly, across teams that share a contract | ⏭️ First |
+| C5 Send one short digest with references instead of many full messages, and let agents read more when they need it | ⏭️ Truncated artifacts already have references |
 | C6 Sub-leads for large teams, and server overhead that grows in line with the work | ⏭️ |
-| C7 [A2A](https://a2a-protocol.org/) support: use outside A2A agents as specialists, and offer a swarm as an A2A agent | 🗓️ |
+| C7 Connect outside agents through the [A2A protocol](https://a2a-protocol.org/) | 🗓️ Optional |
 
-Agents inside one server don't need a network protocol to talk, and A2A's wire format would add tokens. Inside, messages stay compact but should map cleanly to A2A tasks, messages and artifacts. A2A itself is for agents outside the server.
+Agents should speak up before a problem spreads, not wait to be asked. To keep that useful with hundreds of agents:
 
-**Done when** a 400-agent run uses no more than 10% more input tokens per task than a 46-agent run, and agents can settle a cross-team question without a lead relaying it.
+- Updates go only to agents whose work they affect. Nothing goes to everyone by default.
+- Every agent has a message limit, and every inbox has a size limit. Questions have a deadline and can't start endless back-and-forth.
+- Messages are untrusted data. They can't change permissions, gates, budgets or review results.
+- Private work stays private. Its messages never reach a model that isn't allowed to see it.
+- The benchmark reports what communication costs and what it prevents.
+
+**Done when** a 400-agent run uses no more than 10% more input tokens per task than a 46-agent run, agents can settle a cross-team question without a lead relaying it, and an interface change reaches everyone it affects before they finish work based on the old version.
 
 ## Review to PR-ready code
 
