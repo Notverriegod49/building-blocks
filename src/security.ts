@@ -7,16 +7,25 @@ const SECRET_PATTERNS = [
   /(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]+/g,
 ];
 
-// Consume through EOF for an incomplete block. Advance past each match once.
+// An incomplete block loses only the key-like text after its header, so code
+// that merely mentions the header survives. Advance past each match once.
 function redactPem(text: string): string {
   const begin = /-----BEGIN (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY-----/g;
-  let start = 0, result = "";
+  const end = /-----END (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY-----/g;
+  let start = 0, result = "", tail: RegExpExecArray | null | undefined;
   for (let match; (match = begin.exec(text));) {
-    const marker = match[0].replace("BEGIN", "END");
-    const end = text.indexOf(marker, begin.lastIndex);
+    // Search forward once per closing marker, so the whole scan stays linear.
+    if (tail === undefined || (tail && tail.index < begin.lastIndex)) {
+      end.lastIndex = begin.lastIndex;
+      tail = end.exec(text);
+    }
     result += text.slice(start, match.index) + "[REDACTED]";
-    if (end < 0) return result;
-    start = begin.lastIndex = end + marker.length;
+    if (!tail) {
+      const body = /[\w+/=\\\s,:-]*/y;
+      body.lastIndex = begin.lastIndex;
+      body.exec(text);
+      start = begin.lastIndex = body.lastIndex;
+    } else start = begin.lastIndex = end.lastIndex;
   }
   return result + text.slice(start);
 }
@@ -116,6 +125,8 @@ export function redactSecrets(input: string, extraSecrets: string[] = []): strin
 
   out = redactPem(out)
     .replace(/\bBearer\s+[\w.~+/-]+=*/gi, "Bearer [REDACTED]")
+    .replace(/(authorization["']?\s*[:=]\s*["']?Basic\s+)[\w+/=-]+/gi, "$1[REDACTED]")
+    .replace(/(PASSWORD["']?\s*[:=]\s*["']?)[^\s"',]{4,}/g, "$1[REDACTED]")
     .replace(/(:\/\/[^:/@\s]*:)[^/@\s]+@/g, "$1[REDACTED]@")
     .replace(/((?:api[_-]?key|authorization|token|secret|secret_access_key)["']?\s*[:=]\s*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[\w.~+/-]{8,}=*(?![\w.~+/=(\-]))/gi,
       (_, prefix: string) => prefix + '"[REDACTED]"');

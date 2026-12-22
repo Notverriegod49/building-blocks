@@ -13,6 +13,13 @@ it("recognizes credential families and preserves ordinary identifiers", () => {
   }
   const marker = "-----BEGIN " + "RSA PRIVATE KEY-----";
   assert.ok(!redactSecrets([marker, fake, marker.replace("BEGIN", "END")].join("\n")).includes(fake));
+  assert.ok(!redactSecrets(marker + "\n" + fake + "\n" + fake).includes(fake), "incomplete key");
+  const many = redactSecrets((marker + " ").repeat(50_000));
+  assert.ok(!many.includes("BEGIN"), "repeated headers stay cheap");
+  const mention = `if (text.includes("${marker}")) throw new Error("Found a key.");`;
+  assert.equal(redactSecrets(mention), mention.replace(marker, "[REDACTED]"), "code after a header survives");
+  assert.ok(!redactSecrets("Authorization: Basic " + fake).includes(fake));
+  assert.ok(!redactSecrets("DB_PASSWORD=" + fake).includes(fake));
   assert.ok(!redactSecrets(JSON.stringify({ api_key: fake })).includes(fake));
   const normal = "Use a token here. const token = getToken(); 123e4567-e89b-12d3-a456-426614174000 " +
     "abc12345".repeat(5) + " artifact_ref: sha256:" + "f".repeat(64);

@@ -7,7 +7,7 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 ### Changed
 
 - Keep the latest 128 eligible finished swarms per coordinator. Evicted runs without checkpoints lose their detailed history. Save a checkpoint for later access.
-- **Migration.** Check the [numeric ceilings and schema pattern requirements](README.md#limits-and-retention) before initialization or recovery. Rewrite patterns unsupported by RE2JS and use custom profile IDs for tool registration. Commands with more than 1 MiB of output now return an omission notice.
+- **Migration.** Check the [numeric ceilings and schema pattern requirements](README.md#limits-and-retention) before initialization or recovery. Rewrite patterns unsupported by RE2JS and use custom profile IDs for tool registration.
 
 ### Security
 

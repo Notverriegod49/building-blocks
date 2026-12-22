@@ -578,8 +578,10 @@ describe("commands", () => {
     assert.equal(big.output_bytes, 100_003);
     const split = await runCommand(node("process.stdout.write('ghp_' + 'FAKE'.repeat(8) + ' '.repeat(32752))"), tmpdir());
     assert.ok(!split.output.includes("FAKE"));
-    const over = await runCommand(node("process.stdout.write('x'.repeat(1048577))"), tmpdir());
-    assert.match(over.output, /omitted/);
+    const over = await runCommand(node("process.stdout.write('x\\n'.repeat(1000000) + '3 tests failed')"), tmpdir());
+    assert.match(over.output, /3 tests failed$/, "long output keeps its tail");
+    assert.ok(over.output.length <= 32 * 1024);
+    assert.equal(over.output_bytes, 2_000_014);
     assert.ok(big.output.length <= 32 * 1024 && big.output.endsWith("END"));
   });
 

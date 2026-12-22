@@ -105,4 +105,4 @@ Pass the same `execution` settings to `swarm_resume` again. The server doesn't t
 
 ### Output limits
 
-Command results include the last 32 KiB after redaction. If combined stdout and stderr exceed 1 MiB, the server omits the output and reports the original byte count. This keeps capture bounded without exposing a credential split across chunks. Reduce command verbosity when you need the tail. File search redacts before splitting lines, and artifact reads paginate the redacted JSON.
+Command results include the last 32 KiB after redaction. The server keeps about the last 1 MiB in memory while a command runs, and `output_bytes` reports the full size. File search redacts before splitting lines, and artifact reads paginate the redacted JSON.
