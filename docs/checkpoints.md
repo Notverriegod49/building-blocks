@@ -1,27 +1,36 @@
 # Checkpoint storage and recovery
 
-Pass the same relative JSON path to `swarm_resume` that you gave the run, for example `run.json`. The server resolves it inside the checkpoint directory and takes the existing local owner lock before reading. Resume validates the reconstructed swarm, restores accounting and applies the usual interrupted-task consent rules. A rejected resume leaves the files alone and restores any previous local owner.
+Pass the same relative JSON path to `swarm_resume` that you gave the run, for example `run.json`. The server resolves it inside the checkpoint directory and takes the existing local owner lock before reading. Resume validates the reconstructed swarm, restores accounting and applies the usual interrupted-task consent rules. A rejected resume leaves the file alone and restores any previous local owner.
 
-## Moving a checkpoint
+## File format
 
-- Compact and pretty-printed single-file snapshots still load. A new base below 32 KiB stays a standalone snapshot. Final saves and autonomous pauses also publish standalone schema 2 JSON, ready for the viewer.
-- A large active checkpoint uses a schema 3 JSON envelope containing a random generation and a schema 2 state. The matching file is `run.json.journal-<generation>`. An open manual run can still need its journal after all tasks are accepted, until merge or termination.
-- Stop the writer before copying. Keep both files together with the same names and exact bytes. Do not copy the lock. A missing JSON file, missing required journal or mismatched pair prevents recovery. A journal alone cannot restore the swarm. A schema 2 server rejects the envelope because its required fields are nested. The viewer cannot follow journal updates.
-- Treat all files as private project data. Checksums detect damage and ordering errors. They do not authenticate a writer or detect rollback to a valid earlier prefix. Use a trusted, local checkpoint directory.
+A checkpoint is always one file.
 
-## Commit boundaries
+- Small, paused and finished checkpoints are a single JSON object. Older compact and pretty-printed checkpoints still resume.
+- While a run is active and its state is at least 32 KiB, the first line is the full state as JSON. Each later line is one change record: a SHA-256 checksum, then `[sequence, changes]`. A change is `[path, value]` to set or `[path]` to delete.
+- Each checksum covers the previous checksum and the record, starting from the hash of the first line. A record that is damaged, missing, reordered or taken from another file is refused.
 
-Each save builds a detached tree during secret redaction and compares it to the last committed tree. This catches edits to existing entries, including mailbox receipts. The writer needs no mutation notifications. A journal frame contains a 64-character SHA-256 digest, JSON `[sequence, changes]` and a newline. Changes are `[path, value]` for assignment and `[path]` for deletion. Paths are arrays of own keys. Replay rejects prototype traversal.
+You can copy the file at any moment, even mid-run, and resume the copy. Don't copy the `.lock` file. The [viewer](../viewer/README.md) follows a live run by replaying the same records. It checks their structure and order but not the checksums, which the server checks on resume.
 
-1. The header is the SHA-256 hex digest of the exact base bytes plus a newline delimiter. Each frame hashes the previous hex digest followed by the current JSON bytes. Sequence numbers start at one. The writer appends and fsyncs before returning, including before specialist calls. Recovery ignores an unterminated tail and rejects invalid complete frames. After a failed append or successful resume, the next save publishes a fresh base.
-2. Before a frame would grow the journal beyond four times the base size, the writer creates and fsyncs a new generation's header, then writes and fsyncs a temporary base. Both files use exclusive creation with mode 0600. Until atomic rename, the previous pair remains authoritative. Standalone saves skip the new header.
-3. Rename publishes the entire new state. Only then can the writer remove the previous journal. A crash can leave unreferenced generations, which recovery ignores. Directory entries are synced on non-Windows hosts. Windows relies on file fsync and the same local atomic rename behavior as previous snapshots. Process crash tests do not simulate hardware power loss.
+Tools that expect one JSON value can't read a file with change records. That includes older server versions, which refuse it as invalid JSON. Pause or finish the run first, or resume it here.
+
+Treat checkpoints as private project data. Checksums detect damage, not tampering by someone who can write to the directory.
+
+## Crash safety
+
+Every save finishes on disk before the run continues, including the one before each provider call.
+
+1. **Append.** The writer compares the redacted state with the last saved one, appends the changes as one line and fsyncs. A crash can only leave an unfinished last line, which is ignored, so the previous save stands.
+2. **New base.** When the records would exceed four times the size of the first line, the writer puts the full state in a temporary file, fsyncs it and renames it over the checkpoint. A crash leaves either the old file or the new one. Pausing, finishing and the first save after a resume work the same way.
+3. **Doubt.** After a failed write, or if the file was edited, replaced or deleted during the run, the next save writes a new base and never appends.
+
+On Windows, replacing the file fails while another program has it open, so the writer retries for about a second before the save fails. The rename itself relies on the file system as before, because directories can't be fsynced. Tests simulate a crash after every file operation, but not a power failure.
 
 ## Mock benchmark
 
-Run `npm run bench:efficiency -- --large`. Counts include base writes, headers and frames, excluding lock bookkeeping. The ceiling is 140,000 bytes per task. Wall time is illustrative and varies by host.
+Run `npm run bench:efficiency -- --large`. Counts include full states and change records, excluding lock bookkeeping. The ceiling is 140,000 bytes per task. Wall time is illustrative and varies by host.
 
-| Tasks | Previous bytes | Journal bytes | Previous ms | Journal ms |
+| Tasks | Bytes before | Bytes now | ms before | ms now |
 | ---: | ---: | ---: | ---: | ---: |
 | 46 | 89,853,712 | 4,150,687 | 849 | 575 |
 | 400 | 4,317,215,978 | 36,114,303 | 20,023 | 16,241 |

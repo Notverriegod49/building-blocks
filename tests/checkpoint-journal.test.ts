@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { it } from "node:test";
+import { replayCheckpoint } from "../src/swarm/checkpoint-replay.js";
 import { measure } from "../bench/efficiency.mts";
 import { redactData } from "../src/security.js";
 import { readCheckpoint, saveCheckpoint } from "../src/swarm/checkpoint-journal.js";
@@ -12,7 +13,7 @@ import type { SwarmRecord } from "../src/types.js";
 
 const name = () => path.join(process.env.BUILDING_BLOCKS_CHECKPOINT_DIR!, crypto.randomUUID() + ".json");
 const parse = (base: string) => JSON.parse(fs.readFileSync(base, "utf8"));
-const journal = (base: string) => base + ".journal-" + parse(base).generation;
+const view = (base: string) => replayCheckpoint(fs.readFileSync(base, "utf8"));
 function load(base: string) {
   return readCheckpoint(base) as SwarmRecord;
 }
@@ -24,7 +25,7 @@ function fixture() {
     events: [], gate_evidence: {}, tasks: {},
   } as unknown as SwarmRecord;
   saveCheckpoint(base, sw);
-  return { base, sw, file: journal(base) };
+  return { base, sw };
 }
 
 it("replays every transition of the full mock benchmark within the write ceiling", async () => {
@@ -37,7 +38,7 @@ it("replays every transition of the full mock benchmark within the write ceiling
       const base = sw.checkpoint_path!;
       assert.deepEqual(load(base), JSON.parse(JSON.stringify(redactData(sw))));
       saves++;
-      if (parse(base).generation) frames++;
+      if (fs.readFileSync(base, "utf8").trimEnd().includes("\n")) frames++;
       if (sw.final) assert.equal(parse(base).schema_version, 2);
     };
   });
@@ -47,12 +48,13 @@ it("replays every transition of the full mock benchmark within the write ceiling
 });
 
 it("ignores only a torn tail, preserves receipts and evidence, and refuses damaged or missing files", () => {
-  const { sw, base, file } = fixture();
+  const { sw, base } = fixture();
   const initial = load(base);
+  const start = fs.statSync(base).size;
   const message = { body: "hello", consumed_at: "", consumed_by: "" };
   Object.assign(sw.blackboard.messages, [message]);
   saveCheckpoint(base, sw);
-  const first = fs.statSync(file).size;
+  const first = fs.statSync(base).size;
   message.consumed_at = "2026-01-01";
   message.consumed_by = "lead";
   Object.assign(sw.gate_evidence!, { test: { passed: true } });
@@ -60,41 +62,54 @@ it("ignores only a torn tail, preserves receipts and evidence, and refuses damag
   const prior = load(base);
   assert.deepEqual(prior.blackboard.messages, [message]);
   assert.deepEqual(prior.gate_evidence, sw.gate_evidence);
-  const last = fs.statSync(file).size;
+  const last = fs.statSync(base).size;
   sw.blackboard.kv.note = "multi-byte " + String.fromCodePoint(0x1f680) + " token: " + secret;
   delete sw.blackboard.kv.secret;
   saveCheckpoint(base, sw);
-  const bytes = fs.readFileSync(file);
-  assert.ok(!bytes.includes(secret) && !fs.readFileSync(base).includes(secret));
+  const bytes = fs.readFileSync(base);
+  assert.ok(!bytes.includes(secret));
+  assert.deepEqual(view(base), load(base));
   assert.deepEqual(load(base), JSON.parse(JSON.stringify(redactData(sw))));
   for (let i = last; i < bytes.length; i++) {
-    fs.writeFileSync(file, bytes.subarray(0, i));
+    fs.writeFileSync(base, bytes.subarray(0, i));
     assert.deepEqual(load(base), prior);
+    assert.deepEqual(view(base), prior);
   }
-  for (const i of [65, 73, first - 1]) {
-    fs.writeFileSync(file, bytes.subarray(0, i));
+  for (const i of [start, start + 8, first - 1]) {
+    fs.writeFileSync(base, bytes.subarray(0, i));
     assert.deepEqual(load(base), initial);
   }
   bytes[first + 75] ^= 1;
-  fs.writeFileSync(file, bytes);
+  fs.writeFileSync(base, bytes);
   assert.throws(() => load(base), /checksum/);
-  fs.copyFileSync(fixture().file, file);
-  assert.throws(() => load(base), /does not match/);
-  const copy = name();
-  fs.copyFileSync(base, copy);
-  assert.throws(() => load(copy), /required checkpoint journal/);
+  bytes[first + 75] ^= 1;
+  const lines = bytes.toString().split("\n");
+  for (const damaged of [[lines[0], lines[2], lines[3]], [lines[0], lines[2], lines[1]]]) {
+    fs.writeFileSync(base, damaged.join("\n") + "\n");
+    assert.throws(() => load(base), /checksum/);
+    assert.throws(() => view(base), /sequence/);
+  }
+  fs.writeFileSync(base, bytes.toString().replace("aaaa", "bbbb"));
+  assert.throws(() => load(base), /checksum/);
+  const current = JSON.parse(JSON.stringify(redactData(sw)));
+  saveCheckpoint(base, sw);
+  assert.deepEqual(parse(base), current, "an edited file is replaced, never appended to");
+  saveCheckpoint(base, sw);
   fs.unlinkSync(base);
-  assert.throws(() => saveCheckpoint(base, sw), /ENOENT/);
+  saveCheckpoint(base, sw);
+  assert.deepEqual(parse(base), current, "a deleted file is written again");
 });
 
 it("checks sequence and rejects prototype paths even with valid checksums", () => {
-  const { base, file } = fixture();
-  const header = fs.readFileSync(file, "utf8");
+  const { base } = fixture();
+  const header = fs.readFileSync(base, "utf8");
+  const seed = crypto.createHash("sha256").update(header.trim()).digest("hex");
   for (const [seq, key] of [[2, "events"], [1, "__proto__"], [1, "constructor"], [1, "prototype"]]) {
     const body = JSON.stringify([seq, [[[key, "polluted"], true]]]);
-    const digest = crypto.createHash("sha256").update(header.trim() + body).digest("hex");
-    fs.writeFileSync(file, header + digest + body + "\n");
+    const digest = crypto.createHash("sha256").update(seed + body).digest("hex");
+    fs.writeFileSync(base, header + digest + body + "\n");
     assert.throws(() => load(base), /sequence|patch/);
+    assert.throws(() => view(base), /sequence|patch/);
   }
   assert.ok(!Object.hasOwn(Object.prototype, "polluted"));
 });
@@ -102,7 +117,7 @@ it("checks sequence and rejects prototype paths even with valid checksums", () =
 for (const mode of ["append", "compact", "pause"]) {
   it("recovers exactly old or new after each filesystem step during " + mode, () => {
     for (let stop = 1; stop < 30; stop++) {
-      const { base, sw, file } = fixture();
+      const { base, sw } = fixture();
       sw.blackboard.kv.before = true;
       saveCheckpoint(base, sw);
       const before = load(base);
@@ -131,9 +146,7 @@ for (const mode of ["append", "compact", "pause"]) {
       assert.deepEqual(actual, actual.blackboard.kv.after ? after : before);
       if (steps < stop) {
         assert.deepEqual(actual, after);
-        if (mode === "compact") assert.notEqual(journal(base), file);
-        if (mode !== "append") assert.ok(!fs.existsSync(file));
-        if (mode === "pause") assert.equal(parse(base).schema_version, 2);
+        if (mode !== "append") assert.equal(parse(base).schema_version, 2);
         return;
       }
     }
@@ -155,22 +168,28 @@ it("validates after replay, restores a rejected takeover and fences the supersed
   const save = () => (owner as any).checkpoint(sw);
   sw.blackboard.kv.padding = "a".repeat(40000);
   save();
-  const file = journal(base);
   const original = sw.limits.max_teams;
   sw.limits.max_teams = 1e9;
   save();
-  const bad = fs.readFileSync(file);
+  const bad = fs.readFileSync(base);
   await assert.rejects(make().resumeSwarm(base), /max_teams/);
-  assert.deepEqual(fs.readFileSync(file), bad);
+  assert.deepEqual(fs.readFileSync(base), bad);
   sw.limits.max_teams = original;
   save();
+  const copy = name();
+  fs.copyFileSync(base, copy);
+  assert.throws(() => parse(copy), SyntaxError);
+  const resumed = make();
+  await resumed.resumeSwarm(copy);
+  assert.equal(resumed.getSwarm(init.swarm_id).limits.max_teams, original);
+  assert.equal(parse(copy).checkpoint_path, copy);
   await make().resumeSwarm(base);
   assert.throws(save, /single owner/);
-  assert.ok(!fs.existsSync(file));
+  assert.equal(parse(base).schema_version, 2);
 });
 
 it("publishes a fresh base on retry after a partial append fails", () => {
-  const { base, sw, file } = fixture();
+  const { base, sw } = fixture();
   const before = load(base);
   const write = fs.writeFileSync;
   sw.blackboard.kv.test = "incomplete";
@@ -186,6 +205,60 @@ it("publishes a fresh base on retry after a partial append fails", () => {
   assert.deepEqual(load(base), before);
   sw.blackboard.kv.test = "retried";
   saveCheckpoint(base, sw);
-  assert.notEqual(journal(base), file);
+  assert.equal(parse(base).schema_version, 2);
   assert.equal(load(base).blackboard.kv.test, "retried");
+});
+
+it("bounds even unterminated records and reads legacy JSON", () => {
+  const { base, sw } = fixture();
+  fs.appendFileSync(base, "x".repeat(150000));
+  assert.throws(() => load(base), /Oversized/);
+  assert.throws(() => view(base), /Oversized/);
+  for (const indent of [0, 2]) {
+    fs.writeFileSync(base, JSON.stringify(redactData(sw), null, indent));
+    assert.deepEqual(view(base), load(base));
+  }
+});
+
+it("waits for a program that briefly holds the file open, and gives up cleanly", () => {
+  const { base, sw } = fixture();
+  const rename = fs.renameSync;
+  const busy = Object.assign(new Error("in use"), { code: "EPERM" });
+  let failures = 2;
+  try {
+    fs.renameSync = (from, to) => { if (failures-- > 0) throw busy; rename(from, to); };
+    sw.blackboard.kv.autonomy = { status: "awaiting_human" };
+    saveCheckpoint(base, sw);
+    assert.equal(load(base).blackboard.kv.autonomy !== undefined, true);
+    const saved = fs.readFileSync(base);
+    failures = Infinity;
+    sw.blackboard.kv.note = "lost";
+    assert.throws(() => saveCheckpoint(base, sw), /in use/);
+    assert.deepEqual(fs.readFileSync(base), saved);
+  } finally {
+    fs.renameSync = rename;
+  }
+  const prefix = path.basename(base);
+  assert.deepEqual(fs.readdirSync(path.dirname(base)).filter(f => f.startsWith(prefix)), [prefix]);
+});
+
+const windows = process.platform === "win32" && "Windows can't replace a file that is held open";
+it("leaves one file and never appends to a reader's old handle after compaction", { skip: windows }, () => {
+  const { base, sw } = fixture();
+  const old = fs.openSync(base, "r");
+  const prior = fs.readFileSync(base);
+  try {
+    sw.blackboard.kv.large = "x".repeat(150000);
+    saveCheckpoint(base, sw);
+    sw.blackboard.kv.note = "new";
+    saveCheckpoint(base, sw);
+    assert.deepEqual(fs.readFileSync(old), prior);
+    assert.equal(load(base).blackboard.kv.note, "new");
+    sw.blackboard.kv.autonomy = { status: "awaiting_human" };
+    saveCheckpoint(base, sw);
+    const prefix = path.basename(base);
+    assert.deepEqual(fs.readdirSync(path.dirname(base)).filter(f => f.startsWith(prefix)), [prefix]);
+  } finally {
+    fs.closeSync(old);
+  }
 });

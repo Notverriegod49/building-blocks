@@ -199,7 +199,7 @@ describe("Crash recovery: real process kill mid-execution", () => {
 
       // The barrier guarantees the exact crash window on disk.
       const raw = fs.readFileSync(cpPath, "utf-8");
-      assert.equal(JSON.parse(raw).schema_version, 3);
+      assert.ok(raw.trimEnd().includes("\n"));
       const cp = readCheckpoint(cpPath) as SwarmRecord;
       assert.equal(cp.swarm_id, barrier.swarm_id);
       assert.equal(cp.tasks[UPSTREAM_ID].status, "accepted");

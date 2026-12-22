@@ -6,7 +6,7 @@
 // afterwards (system_prompt / prompt_used); all telemetry fields are verbatim.
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { resolve, dirname } from "node:path";
-import { readFileSync, writeFileSync, copyFileSync } from "node:fs";
+import { writeFileSync, copyFileSync } from "node:fs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../..");
@@ -16,8 +16,10 @@ const { createBuildingBlocksServer } = await load("server");
 const { MockAdapter } = await load("adapters/mock");
 const { createDefaultAdapterRegistry } = await load("adapters/index");
 
+const { readCheckpoint } = await load("swarm/checkpoint-journal");
+
 function trim(file) {
-  const run = JSON.parse(readFileSync(resolve(here, file), "utf8"));
+  const run = readCheckpoint(resolve(here, file));
   // Keep fixtures free of absolute local paths.
   if (run.checkpoint_path) run.checkpoint_path = run.checkpoint_path.split(/[\\/]/).pop();
   if (run.orchestrator) delete run.orchestrator.system_prompt;
@@ -229,7 +231,7 @@ async function setup(checkpoint, holdFirst = false) {
 // writes settle, then scrub absolute local paths from every generated fixture.
 await new Promise((r) => setTimeout(r, 100));
 for (const file of ["checkpoint-run.json", "checkpoint-executing.json", "checkpoint-healthy.json"]) {
-  const run = JSON.parse(readFileSync(resolve(here, file), "utf8"));
+  const run = readCheckpoint(resolve(here, file));
   if (run.checkpoint_path) run.checkpoint_path = run.checkpoint_path.split(/[\\/]/).pop();
   writeFileSync(resolve(here, file), JSON.stringify(run, null, 2));
 }

@@ -12,7 +12,8 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ### Efficiency
 
-- Large active checkpoints now use a generation-bound journal. Every save still waits for fsync. Keep the JSON and journal together for recovery. Pauses and final saves publish a standalone schema 2 snapshot. See [storage and compatibility](docs/checkpoints.md).
+- Checkpoints of large active runs now append only what changed, to the same file. Every save still reaches the disk before the run continues. Older server versions can't read a checkpoint copied mid-run. See [checkpoint storage](docs/checkpoints.md).
+- On Windows, a save no longer fails because another program, such as the viewer, briefly has the checkpoint open.
 
 - Added optional summary results for foreground autonomous runs, merges and termination, with links to available deliveries. Added `swarm_log` for filtered event pages.
 - Compacted model context JSON and checkpoint files. Existing checkpoints remain readable. Added a mock benchmark via `npm run bench:efficiency`.

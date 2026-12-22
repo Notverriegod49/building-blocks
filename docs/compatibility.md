@@ -15,7 +15,7 @@ Clients should ignore result fields they don't recognize. Error text and the wor
 
 **Deprecation.** A tool or field scheduled for removal is marked deprecated in its description and the changelog for at least one minor release first.
 
-**Checkpoints.** A release reads checkpoints written by earlier releases with the same major version. It refuses unsupported newer versions. [Journaled checkpoints](checkpoints.md) use a schema 3 envelope while active. A schema 2 server rejects the envelope because it lacks the required top-level swarm fields. Paused and finished snapshots remain schema 2.
+**Checkpoints.** A release reads checkpoints written by earlier releases with the same major version. It refuses unsupported newer versions. A checkpoint copied from an [active run](checkpoints.md) can hold change records, which older versions refuse as invalid JSON. Paused and finished checkpoints are plain JSON.
 
 **Provider destinations.** Registration, initialization and checkpoint recovery enforce the running server's credential approvals, even when validation pings are disabled. Before resuming an older run with a custom provider, [approve its origin and key name](../README.md#approve-a-custom-provider).
 

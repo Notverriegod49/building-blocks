@@ -27,7 +27,7 @@ export async function measure(count: number, observe?: (coordinator: SwarmCoordi
   const filesWritten = new Set<number>();
   fs.openSync = (file, flags, mode) => {
     const fd = open(file, flags, mode);
-    if (/^run\.json\.(tmp-|journal-)/.test(path.basename(String(file)))) filesWritten.add(fd);
+    if (/^run\.json($|\.tmp-)/.test(path.basename(String(file)))) filesWritten.add(fd);
     return fd;
   };
   fs.writeFileSync = (file, data, options) => {
@@ -101,6 +101,7 @@ export async function measure(count: number, observe?: (coordinator: SwarmCoordi
     const summary = await run({ swarm_id: data.swarm_id, result_mode: "summary" });
     assert.equal(JSON.parse(summary).has_final, true);
     assert.ok(checkpoint.bytes < count * 140_000, `Excessive checkpoint writes: ${checkpoint.bytes} bytes`);
+    assert.deepEqual(fs.readdirSync(root).sort(), ["run.json", "run.json.lock"]);
     return { tasks: count, calls, total: data.total_model_calls, full: full.length / 4,
       summary: summary.length / 4,
       discovery: JSON.stringify(discovery).length / 4, checkpoint, ms };
