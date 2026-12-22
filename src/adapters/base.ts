@@ -153,6 +153,7 @@ export async function httpJsonPost(
   try {
     const res = await fetch(url, {
       method: "POST",
+      redirect: "error",
       headers: {
         "content-type": "application/json",
         ...headers,
@@ -283,6 +284,12 @@ export class AdapterRegistry {
 
   get(providerId: string): ProviderAdapter | undefined {
     return this.adapters.get(providerId);
+  }
+
+  destinationError(entry: ModelEntry): string | null {
+    const policy = this.get(entry.provider)?.policy;
+    if (policy) return policy.check(entry);
+    return entry.api_key_env ? "This adapter does not support api_key_env." : null;
   }
 
   has(providerId: string): boolean {

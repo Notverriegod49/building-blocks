@@ -9,7 +9,7 @@ import type {
   ValidationResult,
 } from "../types.js";
 import { SwarmAdapterError } from "../types.js";
-import { readApiKey } from "../security.js";
+import { ProviderPolicy } from "./policy.js";
 import { CONSERVATIVE_CAPABILITIES, mapHttpError, mergeCapabilities } from "./base.js";
 import { runOpenAiChatCompletion } from "./openai.js";
 
@@ -20,6 +20,8 @@ import { runOpenAiChatCompletion } from "./openai.js";
 export class OpenAiCompatibleAdapter implements ProviderAdapter {
   readonly id = "openai_compatible";
 
+  constructor(readonly policy = new ProviderPolicy()) {}
+
   async validate(entry: ModelEntry): Promise<ValidationResult> {
     if (!entry.base_url) {
       return { ok: false, error: "openai_compatible entry requires 'base_url' (e.g. http://localhost:11434/v1)." };
@@ -27,7 +29,7 @@ export class OpenAiCompatibleAdapter implements ProviderAdapter {
     if (!entry.model) {
       return { ok: false, error: "openai_compatible entry requires 'model'." };
     }
-    return { ok: true };
+    return this.policy.validate({ ...entry, provider: this.id });
   }
 
   capabilities(entry: ModelEntry): Capabilities {
@@ -49,8 +51,8 @@ export class OpenAiCompatibleAdapter implements ProviderAdapter {
         retryable: false,
       });
     }
-    const key = entry.api_key_env ? readApiKey(entry.api_key_env) : undefined;
-    return runOpenAiChatCompletion(this.id, entry.base_url, key, req, entry, ctx, this.capabilities(entry));
+    const { key, baseUrl } = await this.policy.request({ ...entry, provider: this.id });
+    return runOpenAiChatCompletion(this.id, baseUrl, key, req, entry, ctx, this.capabilities(entry));
   }
 
   mapError(err: unknown): NormalizedError {

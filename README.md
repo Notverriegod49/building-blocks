@@ -253,6 +253,24 @@ Pass `--config <path>` or set `BUILDING_BLOCKS_CONFIG` to a JSON file containing
 node dist/index.js --config ./swarm.config.json
 ```
 
+#### Approve a custom provider
+
+Each credential is bound to an origin (scheme, host and port). The built-in pairs are `OPENAI_API_KEY` with `https://api.openai.com`, `ANTHROPIC_API_KEY` with `https://api.anthropic.com` and `GOOGLE_API_KEY` with `https://generativelanguage.googleapis.com`.
+
+Each provider in the operator config under `models` (or `swarm.models`) approves its origin and effective key name, including native defaults. To allow tools to supply custom models without preloading aliases, add a top-level `credentials` list to the same file and restart the server.
+
+```json
+{
+  "credentials": [
+    { "env": "MY_KEY", "origin": "https://llm.example.com" }
+  ]
+}
+```
+
+Set `MY_KEY` in the server environment. A tool can then use `"api_key_env": "MY_KEY"` with `"base_url": "https://llm.example.com/v1"`. Approval covers **all paths** on that origin. Keep this file outside writable workspaces. Tool arguments, skipped validation and checkpoints cannot grant access. Embedders can pass `credentials` and `initialModels` to `createBuildingBlocksServer`.
+
+Keyed requests require HTTPS except for operator-approved loopback pairs. Keyless `openai_compatible` services on loopback work without setup. For keyless private services, preload a model with that origin. The built-in metadata blocklist still applies. Provider requests never follow redirects.
+
 ---
 
 ## MCP Setup
@@ -709,6 +727,8 @@ Normalized error codes: `rate_limit`, `timeout`, `server_error`, `auth_error`, `
 ---
 
 ## Limitations
+
+- For unapproved keyless destinations outside loopback, the server rejects internal address literals and checks DNS answers before sending to a hostname. The HTTP client resolves the name separately, so DNS rebinding remains possible. Use network egress rules to isolate internal services. Public keyless endpoints and loopback services can still receive task data.
 
 - **In-memory state & explicit resume**: Swarms live in server memory. A checkpoint (automatic for new autonomous runs, or set with `checkpoint_path`) writes atomic, redacted JSON state after each phase and before provider calls, and `swarm_resume` restores a run from that file. Accepted work is preserved; a task caught mid-execution is marked failed-interrupted (its outcome is unknown) and is never re-run automatically — continuing pauses for diagnostics until you pass `retry_interrupted: true`, which retries under the same task ID, bounded at 3 provider executions per task. There is still no automatic reload on server restart — call `swarm_resume` yourself.
 - **Bounded execution**. Foreground runs can time out at the client. Background jobs remain tied to the server session. Reasoning stops at configured round and call caps. A blocked specialist can receive limited lead clarification, but missing human input or unresolved dependencies can still prevent delivery.

@@ -1,3 +1,4 @@
+import { ProviderPolicy } from "../src/adapters/policy.js";
 /**
  * Structured-output conformance tests (bridge judge round 3, Evidence A).
  *
@@ -32,6 +33,10 @@ import type {
 const REAL_FETCH = globalThis.fetch;
 const TEST_KEY = "sk-sotest-0123456789abcdef0123456789";
 const FAKE_BASE = "http://127.0.0.1:9/v1";
+function fakePolicy(origin = new URL(FAKE_BASE).origin) {
+  return new ProviderPolicy({}, ["SO_OPENAI_KEY", "SO_GOOGLE_KEY", "SO_ANTHROPIC_KEY"].map(env => ({ env, origin })));
+}
+
 const SUBMIT_TOOL = "__submit_structured_output";
 
 const ENVELOPE = {
@@ -139,7 +144,7 @@ describe("Structured output: strategy ladder selection with wire evidence", () =
       usage: { prompt_tokens: 10, completion_tokens: 5 },
       model: "gpt-test",
     });
-    const env = makeEnv([new OpenAiAdapter()], {
+    const env = makeEnv([new OpenAiAdapter(fakePolicy())], {
       m: { provider: "openai", model: "gpt-test", api_key_env: "SO_OPENAI_KEY", base_url: FAKE_BASE, capabilities: { structured_output: "json_mode" } },
     });
     const res = await exec(env, { request: jsonRequest() });
@@ -157,7 +162,7 @@ describe("Structured output: strategy ladder selection with wire evidence", () =
       choices: [{ message: { content: '{"answer":42}' }, finish_reason: "stop" }],
       usage: { prompt_tokens: 10, completion_tokens: 5 },
     });
-    const env = makeEnv([new OpenAiAdapter()], {
+    const env = makeEnv([new OpenAiAdapter(fakePolicy())], {
       m: {
         provider: "openai", model: "gpt-test", api_key_env: "SO_OPENAI_KEY", base_url: FAKE_BASE,
         capabilities: { structured_output: "json_mode", tool_calling: false },
@@ -185,7 +190,7 @@ describe("Structured output: strategy ladder selection with wire evidence", () =
       choices: [{ message: { content: '{"answer":42}' }, finish_reason: "stop" }],
       usage: { prompt_tokens: 10, completion_tokens: 5 },
     });
-    const oaEnv = makeEnv([new OpenAiAdapter()], {
+    const oaEnv = makeEnv([new OpenAiAdapter(fakePolicy())], {
       m: { provider: "openai", model: "gpt-test", api_key_env: "SO_OPENAI_KEY", base_url: FAKE_BASE },
     });
     const oaRes = await exec(oaEnv, { request: jsonRequest(ANSWER_SCHEMA) });
@@ -200,7 +205,7 @@ describe("Structured output: strategy ladder selection with wire evidence", () =
       candidates: [{ content: { parts: [{ text: '{"answer":42}' }] }, finishReason: "STOP" }],
       usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 },
     });
-    const gEnv = makeEnv([new GoogleAdapter()], {
+    const gEnv = makeEnv([new GoogleAdapter(fakePolicy())], {
       m: { provider: "google", model: "gemini-test", api_key_env: "SO_GOOGLE_KEY", base_url: FAKE_BASE },
     });
     const gRes = await exec(gEnv, { request: jsonRequest(ANSWER_SCHEMA) });
@@ -223,7 +228,7 @@ describe("Structured output: strategy ladder selection with wire evidence", () =
       stop_reason: "tool_use",
       usage: { input_tokens: 10, output_tokens: 5 },
     });
-    const aEnv = makeEnv([new AnthropicAdapter()], {
+    const aEnv = makeEnv([new AnthropicAdapter(fakePolicy())], {
       m: { provider: "anthropic", model: "claude-test", api_key_env: "SO_ANTHROPIC_KEY", base_url: FAKE_BASE },
     });
     const aRes = await exec(aEnv, { callbacks });
@@ -239,7 +244,7 @@ describe("Structured output: strategy ladder selection with wire evidence", () =
       candidates: [{ content: { parts: [{ functionCall: { name: SUBMIT_TOOL, args: ENVELOPE } }] }, finishReason: "STOP" }],
       usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 },
     });
-    const gEnv = makeEnv([new GoogleAdapter()], {
+    const gEnv = makeEnv([new GoogleAdapter(fakePolicy())], {
       m: { provider: "google", model: "gemini-test", api_key_env: "SO_GOOGLE_KEY", base_url: FAKE_BASE, capabilities: { structured_output: "tool_forced" } },
     });
     const gRes = await exec(gEnv, { callbacks });
@@ -261,7 +266,7 @@ describe("Structured output: strategy ladder selection with wire evidence", () =
       ],
       usage: { prompt_tokens: 10, completion_tokens: 5 },
     });
-    const oEnv = makeEnv([new OpenAiAdapter()], {
+    const oEnv = makeEnv([new OpenAiAdapter(fakePolicy())], {
       m: { provider: "openai", model: "gpt-test", api_key_env: "SO_OPENAI_KEY", base_url: FAKE_BASE, capabilities: { structured_output: "none" } },
     });
     const oRes = await exec(oEnv, { callbacks });
@@ -300,7 +305,7 @@ describe("Structured output: strategy ladder selection with wire evidence", () =
     }) as typeof fetch;
 
     const executed: Array<{ name: string; input: Record<string, unknown> }> = [];
-    const env = makeEnv([new AnthropicAdapter()], {
+    const env = makeEnv([new AnthropicAdapter(fakePolicy())], {
       m: { provider: "anthropic", model: "claude-test", api_key_env: "SO_ANTHROPIC_KEY", base_url: FAKE_BASE },
     });
     const logs: CallLogEntry[] = [];

@@ -191,6 +191,7 @@ export interface ValidationResult {
 }
 
 export interface ProviderAdapter {
+  readonly policy?: import("./adapters/policy.js").ProviderPolicy;
   readonly id: string;
   validate(entry: ModelEntry): Promise<ValidationResult>;
   capabilities(entry: ModelEntry): Capabilities;

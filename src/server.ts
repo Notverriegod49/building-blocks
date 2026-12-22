@@ -1,6 +1,6 @@
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { createDefaultAdapterRegistry, type AdapterRegistry, type McpSamplingBridge } from "./adapters/index.js";
+import { scopeAdapters, ProviderPolicy, type Credential, createDefaultAdapterRegistry, type AdapterRegistry, type McpSamplingBridge } from "./adapters/index.js";
 import { MEDIEVAL_KNIGHT_EXAMPLE } from "./profiles/examples.js";
 import { ProfileRegistry } from "./profiles/registry.js";
 import { SwarmCoordinator, defaultCheckpoint, parseBroadcastAddress, resolveSafeCheckpointPath } from "./swarm/coordinator.js";
@@ -130,6 +130,7 @@ export interface CreateServerOptions {
   requireUserMessages?: boolean;
   adapters?: AdapterRegistry;
   profiles?: ProfileRegistry;
+  credentials?: Credential[];
   initialModels?: Record<string, ModelEntry>;
   samplingBridge?: McpSamplingBridge;
 }
@@ -168,9 +169,12 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
   };
 
   const { registry: defaultRegistry, inheritAdapter } = createDefaultAdapterRegistry(
-    opts.samplingBridge ?? defaultBridge
+    opts.samplingBridge ?? defaultBridge,
+    new ProviderPolicy(opts.initialModels, opts.credentials)
   );
-  const adapters = opts.adapters ?? defaultRegistry;
+  const adapters = opts.adapters && (opts.initialModels || opts.credentials)
+    ? scopeAdapters(opts.adapters, defaultRegistry)
+    : opts.adapters ?? defaultRegistry;
   const coordinator = new SwarmCoordinator({
     adapters,
     inheritAdapter,

@@ -10,7 +10,7 @@ import type {
   ValidationResult,
 } from "../types.js";
 import { SwarmAdapterError } from "../types.js";
-import { readApiKey } from "../security.js";
+import { ProviderPolicy } from "./policy.js";
 import {
   contentToPlainText,
   effectiveMaxOutputTokens,
@@ -39,12 +39,11 @@ const DEFAULT_GOOGLE_CAPS: Capabilities = {
 export class GoogleAdapter implements ProviderAdapter {
   readonly id = "google";
 
+  constructor(readonly policy = new ProviderPolicy()) {}
+
   async validate(entry: ModelEntry): Promise<ValidationResult> {
     if (!entry.model) return { ok: false, error: "Google model entry requires a 'model' field." };
-    const envName = entry.api_key_env ?? "GOOGLE_API_KEY";
-    const key = readApiKey(envName);
-    if (!key) return { ok: false, error: `Missing environment variable ${envName}` };
-    return { ok: true };
+    return this.policy.validate({ ...entry, provider: this.id });
   }
 
   capabilities(entry: ModelEntry): Capabilities {
@@ -52,17 +51,7 @@ export class GoogleAdapter implements ProviderAdapter {
   }
 
   async complete(req: NormalizedRequest, entry: ModelEntry, ctx: CallContext): Promise<NormalizedResponse> {
-    const envName = entry.api_key_env ?? "GOOGLE_API_KEY";
-    const key = readApiKey(envName);
-    if (!key) {
-      throw new SwarmAdapterError({
-        code: "auth_error",
-        message: `Missing environment variable ${envName}`,
-        retryable: false,
-      });
-    }
-
-    const baseUrl = (entry.base_url ?? "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, "");
+    const { key, baseUrl } = await this.policy.request({ ...entry, provider: this.id });
     const started = Date.now();
     const caps = this.capabilities(entry);
 

@@ -1,3 +1,4 @@
+import { ProviderPolicy } from "../src/adapters/policy.js";
 /**
  * Provider-boundary hardening tests. Fully offline: HTTP-level providers run
  * against a stubbed global fetch (fake transport), host sampling against a fake
@@ -36,6 +37,10 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const REAL_FETCH = globalThis.fetch;
 const TEST_KEY = "sk-pbtest-0123456789abcdef0123456789";
 const FAKE_BASE = "http://127.0.0.1:9/v1";
+function fakePolicy(origin = new URL(FAKE_BASE).origin) {
+  return new ProviderPolicy({}, ["PB_OPENAI_KEY", "PB_GOOGLE_KEY", "PB_ANTHROPIC_KEY"].map(env => ({ env, origin })));
+}
+
 
 // ~1601 estimated input tokens (system "s" + 6400 chars).
 const BIG_TEXT = "x".repeat(6400);
@@ -169,7 +174,7 @@ describe("Provider boundaries: explicit wire output caps (fake HTTP transport)",
   it("openai clamps oversized entry params to the capability cap and always sends max_tokens", async () => {
     process.env.PB_OPENAI_KEY = TEST_KEY;
     const captured = stubFetch(() => jsonResponse(OPENAI_OK));
-    const adapter = new OpenAiAdapter();
+    const adapter = new OpenAiAdapter(fakePolicy());
 
     await adapter.complete(textRequest("hi"), openaiEntry({ params: { max_tokens: 100000 } }), makeCtx());
     assert.equal(captured[0].body.max_tokens, 16384);
@@ -195,7 +200,7 @@ describe("Provider boundaries: explicit wire output caps (fake HTTP transport)",
   it("anthropic clamps max_tokens to the capability cap", async () => {
     process.env.PB_ANTHROPIC_KEY = TEST_KEY;
     const captured = stubFetch(() => jsonResponse(ANTHROPIC_OK));
-    const adapter = new AnthropicAdapter();
+    const adapter = new AnthropicAdapter(fakePolicy());
 
     await adapter.complete(textRequest("hi"), anthropicEntry({ params: { max_tokens: 100000 } }), makeCtx());
     assert.equal(captured[0].body.max_tokens, 8192);
@@ -210,7 +215,7 @@ describe("Provider boundaries: explicit wire output caps (fake HTTP transport)",
   it("google always sends a clamped maxOutputTokens", async () => {
     process.env.PB_GOOGLE_KEY = TEST_KEY;
     const captured = stubFetch(() => jsonResponse(GOOGLE_OK));
-    const adapter = new GoogleAdapter();
+    const adapter = new GoogleAdapter(fakePolicy());
 
     await adapter.complete(textRequest("hi"), googleEntry({ params: { max_tokens: 100000 } }), makeCtx());
     const gen0 = captured[0].body.generationConfig as Record<string, unknown>;
@@ -276,7 +281,7 @@ describe("Provider boundaries: reservation-derived caps through the pipeline", (
       jsonResponse({ ...OPENAI_OK, usage: { prompt_tokens: 1600, completion_tokens: 300 } })
     );
     const env = makePipeEnv({
-      adapters: [new OpenAiAdapter()],
+      adapters: [new OpenAiAdapter(fakePolicy())],
       models: { m: openaiEntry({ params: { max_tokens: 16000 } }) },
       budgets: { token_budget_total: 2000 },
     });
@@ -297,7 +302,7 @@ describe("Provider boundaries: reservation-derived caps through the pipeline", (
       jsonResponse({ ...OPENAI_OK, usage: { prompt_tokens: 1600, completion_tokens: 300 } })
     );
     const env = makePipeEnv({
-      adapters: [new OpenAiAdapter()],
+      adapters: [new OpenAiAdapter(fakePolicy())],
       models: { m: openaiEntry({ params: { max_tokens: 16000 } }) },
       budgets: { cost_ceiling: 2.5, cost_units: { m: { in: 1, out: 2 } } },
     });
@@ -545,7 +550,7 @@ describe("Provider boundaries: usage omissions and overhead", () => {
         usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 50, thoughtsTokenCount: 25 },
       })
     );
-    const res = await new GoogleAdapter().complete(textRequest("hi"), googleEntry(), makeCtx());
+    const res = await new GoogleAdapter(fakePolicy()).complete(textRequest("hi"), googleEntry(), makeCtx());
     assert.equal(res.usage.input_tokens, 100);
     assert.equal(res.usage.output_tokens, 75);
   });
@@ -588,7 +593,7 @@ describe("Provider boundaries: cancellation and timeouts", () => {
         sig.addEventListener("abort", () => reject(sig.reason ?? new Error("Aborted")), { once: true });
       });
     });
-    const env = makePipeEnv({ adapters: [new OpenAiAdapter()], models: { m: openaiEntry() } });
+    const env = makePipeEnv({ adapters: [new OpenAiAdapter(fakePolicy())], models: { m: openaiEntry() } });
 
     const controller = new AbortController();
     const inflight = exec(env, { abort: controller.signal });
@@ -628,7 +633,7 @@ describe("Provider boundaries: cancellation and timeouts", () => {
       await sleep(30);
       return jsonResponse(OPENAI_OK);
     });
-    const res = await new OpenAiAdapter().complete(textRequest("hi"), openaiEntry(), makeCtx({ timeout_ms: Number.NaN }));
+    const res = await new OpenAiAdapter(fakePolicy()).complete(textRequest("hi"), openaiEntry(), makeCtx({ timeout_ms: Number.NaN }));
     assert.equal(res.text, "ok");
   });
 
@@ -643,7 +648,7 @@ describe("Provider boundaries: cancellation and timeouts", () => {
         })
     );
     await assert.rejects(
-      () => new OpenAiAdapter().complete(textRequest("hi"), openaiEntry(), makeCtx({ timeout_ms: 50 })),
+      () => new OpenAiAdapter(fakePolicy()).complete(textRequest("hi"), openaiEntry(), makeCtx({ timeout_ms: 50 })),
       (e: unknown) => e instanceof SwarmAdapterError && e.code === "timeout" && e.retryable === true
     );
   });
@@ -652,7 +657,7 @@ describe("Provider boundaries: cancellation and timeouts", () => {
 describe("Provider boundaries: error normalization and privacy across fallback", () => {
   it("normalizes HTTP status classes (429/401/400-context/503) with retry-after", async () => {
     process.env.PB_OPENAI_KEY = TEST_KEY;
-    const adapter = new OpenAiAdapter();
+    const adapter = new OpenAiAdapter(fakePolicy());
 
     stubFetch(() => jsonResponse({ error: { message: "slow down" } }, 429, { "retry-after": "2" }));
     await assert.rejects(
@@ -694,7 +699,7 @@ describe("Provider boundaries: error normalization and privacy across fallback",
     process.env.PB_OPENAI_KEY = TEST_KEY;
     stubFetch(() => Promise.reject(new TypeError("fetch failed")));
     await assert.rejects(
-      () => new OpenAiAdapter().complete(textRequest("hi"), openaiEntry(), makeCtx()),
+      () => new OpenAiAdapter(fakePolicy()).complete(textRequest("hi"), openaiEntry(), makeCtx()),
       (e: unknown) => e instanceof SwarmAdapterError && e.code === "server_error" && e.retryable === true
     );
   });
@@ -706,19 +711,19 @@ describe("Provider boundaries: error normalization and privacy across fallback",
 
     stubFetch(() => jsonResponse({ choices: [{ message: { content: "" }, finish_reason: "content_filter" }], model: "x" }));
     await assert.rejects(
-      () => new OpenAiAdapter().complete(textRequest("hi"), openaiEntry(), makeCtx()),
+      () => new OpenAiAdapter(fakePolicy()).complete(textRequest("hi"), openaiEntry(), makeCtx()),
       (e: unknown) => e instanceof SwarmAdapterError && e.code === "content_filtered" && e.retryable === false
     );
 
     stubFetch(() => jsonResponse({ content: [], stop_reason: "refusal", model: "x" }));
     await assert.rejects(
-      () => new AnthropicAdapter().complete(textRequest("hi"), anthropicEntry(), makeCtx()),
+      () => new AnthropicAdapter(fakePolicy()).complete(textRequest("hi"), anthropicEntry(), makeCtx()),
       (e: unknown) => e instanceof SwarmAdapterError && e.code === "content_filtered"
     );
 
     stubFetch(() => jsonResponse({ candidates: [{ content: { parts: [] }, finishReason: "SAFETY" }] }));
     await assert.rejects(
-      () => new GoogleAdapter().complete(textRequest("hi"), googleEntry(), makeCtx()),
+      () => new GoogleAdapter(fakePolicy()).complete(textRequest("hi"), googleEntry(), makeCtx()),
       (e: unknown) => e instanceof SwarmAdapterError && e.code === "content_filtered"
     );
 
@@ -726,7 +731,7 @@ describe("Provider boundaries: error normalization and privacy across fallback",
     stubFetch(() => jsonResponse({ choices: [{ message: { content: "" }, finish_reason: "content_filter" }], model: "x" }));
     const cheap = new MockAdapter("cheap", async () => ({ text: "ok", usage: { input_tokens: 10, output_tokens: 5 } }));
     const env = makePipeEnv({
-      adapters: [new OpenAiAdapter(), cheap],
+      adapters: [new OpenAiAdapter(fakePolicy()), cheap],
       models: { blocked: openaiEntry(), cheap: { provider: "cheap", model: "c" } },
       fallbacks: { blocked: ["cheap"] },
     });
@@ -743,7 +748,7 @@ describe("Provider boundaries: error normalization and privacy across fallback",
     const untagged = new MockAdapter("untagged", async () => ({ text: "ok", usage: { input_tokens: 10, output_tokens: 5 } }));
     const local = new MockAdapter("mock", async () => ({ text: "ok", usage: { input_tokens: 100, output_tokens: 50 } }));
     const env = makePipeEnv({
-      adapters: [new OpenAiAdapter(), untagged, local],
+      adapters: [new OpenAiAdapter(fakePolicy()), untagged, local],
       models: {
         cloud: openaiEntry({ tags: ["private"] }),
         untagged: { provider: "untagged", model: "u", tags: ["general"] },
