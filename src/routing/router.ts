@@ -67,7 +67,7 @@ export class NoCapableModelError extends Error {
 
 export const SWARM_CEILINGS = {
   max_teams: 128, max_specialists_per_team: 128, max_concurrent_specialists: 256,
-  max_review_rounds: 100, token_budget_total: 100_000_000,
+  review_batch_size: 4, max_review_rounds: 100, token_budget_total: 100_000_000,
   timeout_seconds_per_task: 86_400, max_tool_iterations: 256,
 };
 

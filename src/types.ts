@@ -249,6 +249,7 @@ export interface SwarmLimits {
   max_teams: number;
   max_specialists_per_team: number;
   max_concurrent_specialists: number;
+  review_batch_size?: number;
   max_review_rounds: number;
   token_budget_total: number;
   timeout_seconds_per_task: number;
