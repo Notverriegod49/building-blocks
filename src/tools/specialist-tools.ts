@@ -74,7 +74,10 @@ export interface TaskTools {
 
 /** Tools for one task. Artifact access is limited to references its inputs name. */
 export function toolsForTask(sw: SwarmRecord, task: TaskRecord, granted: string[], runtime?: ExecutionRuntime): TaskTools {
-  const refs = new Set((JSON.stringify(task.spec.inputs ?? {}).match(/sha256:[0-9a-f]{64}/g) ?? []).filter((ref) => findArtifact(sw, ref)));
+  const refs = new Set((JSON.stringify(task.spec.inputs ?? {}).match(/sha256:[0-9a-f]{64}/g) ?? []).filter((ref) => {
+    const artifact = findArtifact(sw, ref);
+    return artifact && (!sw.tasks[artifact.task_id]?.spec.private || task.spec.private || sw.config.privacy?.default_private);
+  }));
   const defs = granted.map((name) => {
     if (name !== "run_command" || !runtime) return WORKSPACE_TOOLS[name];
     const names = Object.keys(runtime.commands);

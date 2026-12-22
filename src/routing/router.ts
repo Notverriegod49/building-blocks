@@ -66,6 +66,7 @@ export class NoCapableModelError extends Error {
 }
 
 export const SWARM_CEILINGS = {
+  messages_per_agent: 64, message_chars: 4096, digest_chars: 8192, answer_calls: 128, question_seconds: 300,
   max_teams: 128, max_specialists_per_team: 128, max_concurrent_specialists: 256,
   review_batch_size: 4, max_review_rounds: 100, token_budget_total: 100_000_000,
   timeout_seconds_per_task: 86_400, max_tool_iterations: 256,
@@ -79,6 +80,8 @@ export function limitErrors(limits: unknown, ceilings: Record<string, number> = 
   if (limits === undefined) return [];
   if (!limits || typeof limits !== "object" || Array.isArray(limits)) return ["limits must be an object."];
   const errors: string[] = [];
+  if (ceilings === SWARM_CEILINGS && "communication" in limits && typeof limits.communication !== "boolean")
+    errors.push("limits.communication must be a boolean.");
   for (const [key, cap] of Object.entries(ceilings)) {
     if (!Object.hasOwn(limits, key)) continue;
     const value = (limits as Record<string, number>)[key];

@@ -331,6 +331,7 @@ export function derive(run, { simulated = false } = {}) {
       versions: artifacts.map((a) => ({ task_id: a.task_id, artifact_id: a.artifact_id, version: a.version })),
     },
     messages: {
+      updates: run.updates || [],
       total: messages.length,
       consumed,
       byChannel,

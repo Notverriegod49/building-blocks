@@ -35,7 +35,7 @@ const request = "Edit the article using UK spelling.";
 const task = { specialist_role: "editor", objective: "Draft article", acceptance: ["Reviewed"], output_spec: "JSON" };
 const evidence = [{ gate_id: "quality", passed: true, notes: "Reviewed" }];
 
-function setup(mode: "recover" | "same" | "changing" | "invalid" | "manual") {
+function setup(mode: "questions" | "recover" | "same" | "changing" | "invalid" | "manual") {
   const { registry } = createDefaultAdapterRegistry();
   let runs = 0;
   const mock = new MockAdapter("mock", async (req, _entry, ctx) => {
@@ -49,12 +49,24 @@ function setup(mode: "recover" | "same" | "changing" | "invalid" | "manual") {
     if (ctx.tier === "team_lead") {
       if (text.includes("REQUEST: REVIEW")) return reply({ verdict: "accept", feedback: [], rationale: "OK" });
       const context = JSON.parse(text.split("# CONTEXT (JSON)\n")[1]);
+      if (mode === "questions") return reply({ action:"dispatch_tasks", rationale:"Two editors",tasks:[
+        { ...task, agent_id:context.specialists[0].agent_id },
+        { ...task, agent_id:context.specialists[1].agent_id, objective:"Ask editor",depends_on_local:[0] }
+      ]});
       if (!context.blocked_tasks) return reply({ action: "dispatch_tasks", tasks: [
         task, { ...task, objective: "Publish draft", depends_on_local: [0] },
       ], rationale: "Draft then publish" });
       const { task_id } = context.blocked_tasks[0];
       return reply({ action: "resolve_blocked", resolution: { task_id: mode === "invalid" ? "foreign" : task_id,
         guidance: "The brief specifies UK spelling" }, rationale: "Answer from the brief" });
+    }
+    if (mode === "questions") {
+      if (req.system.startsWith("Answer briefly")) return {text:"UK spelling"};
+      return reply({status:"complete", deliverable:{style:"UK spelling"}, assumptions:[],needs:[],
+        self_check:{passed:true,notes:""},updates:text.includes("Ask editor") ? [
+          {kind:"question",to:"copy_editor_1",body:"Which spelling?"},
+          {kind:"interface_change",to:"copy_editor_1",body:"Changed naming"},
+          {kind:"bogus",body:"bad"}] : []});
     }
     runs++;
     const blocked = mode !== "manual" && (runs === 1 || mode !== "recover");
@@ -80,6 +92,19 @@ async function scenario(mode: Parameters<typeof setup>[0], max_model_calls = 100
   const calls = mock.calls.filter((c) => c.ctx.tier === "specialist");
   return { sw, calls, result, saved, mock };
 }
+
+it("answers from finished work under the guard and flags accepted interfaces", async () => {
+  const {sw,result,saved,mock} = await scenario("questions");
+  assert.equal(result.status,"delivered");
+  assert.equal(saved.answer_calls,1);
+  const answers=mock.calls.filter(c=>c.req.system.startsWith("Answer briefly"));
+  assert.equal(answers.length,1);
+  assert.match(JSON.stringify(answers[0].req.messages),/UK spelling/);
+  assert.equal(sw.updates?.find(u=>u.kind==="answer")?.body,"UK spelling");
+  assert(sw.events.some(e=>e.type==="update_dropped"));
+  assert(sw.blackboard.issues.some(i=>i.status==="open" && i.summary.includes("interface update")));
+  assert(mock.calls.some(c=>c.ctx.tier==="team_lead" && JSON.stringify(c.req.messages).includes("untrusted_peer_data")));
+});
 
 it("lead clarification reuses the task, reviews it and unlocks local dependencies", async () => {
   const { sw, calls, result, saved, mock } = await scenario("recover");

@@ -277,6 +277,20 @@ describe("tool grants", () => {
     await assert.rejects(env.manual({ workspace: "." }), /overlaps/);
   });
 
+  it("delivers newly arrived interface changes between tool turns", async t => {
+    let received = "";
+    const env = setup(t, (req, turn, id) => {
+      if (turn === 1) return { tool_calls: [use("peer_update", {kind:"interface_change",body:"signature " + id})] };
+      received += JSON.stringify(req.messages.at(-1));
+      return submit();
+    });
+    const {dispatch,sw} = await env.manual({workspace:"app"});
+    const tasks = await Promise.all([1,2].map(i => dispatch({inputs:{files:["add.mjs"]}},i)));
+    assert.equal(tasks.filter(t=>t.status === "awaiting_review").length,2);
+    assert.equal(sw.updates?.filter(u=>u.kind==="interface_change").length,2);
+    assert.match(received,/signature task_/);
+  });
+
   it("defaults to read-only and refuses tools at run time, whatever the model asks for", async (t) => {
     const seen: Array<Record<string, any>> = [];
     const env = setup(t, (req, turn) => {
@@ -291,7 +305,7 @@ describe("tool grants", () => {
     assert.equal(fs.existsSync(env.file("x.txt")), false);
     assert.equal(sw.workspace_revision, 0);
     const offered = env.mock.calls.find((c) => c.ctx.tier === "specialist")!.req.tools!.map((x) => x.name);
-    assert.deepEqual(offered, ["fs_list", "fs_read", "fs_search", "swarm_message", SUBMIT]);
+    assert.deepEqual(offered, ["fs_list", "fs_read", "fs_search", "swarm_message", "peer_update", SUBMIT]);
   });
 
   it("lets a profile narrow the grant but never widen it", async (t) => {
