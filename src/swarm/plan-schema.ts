@@ -35,7 +35,7 @@ export const planSchema = z.strictObject({
   })),
   integration_order: strings,
   gates: z.array(z.strictObject({
-    gate_id: id, owner: z.enum(["orchestrator", "team_lead"]), criteria: strings,
+    gate_id: id, teams: z.array(id).min(1).optional(), owner: z.enum(["orchestrator", "team_lead"]), criteria: strings,
     requires_human: z.boolean().optional(),
     phase: z.enum(["INIT", "CLASSIFY", "PLAN", "CONTRACT", "SPAWN", "EXECUTE", "REVIEW",
       "INTEGRATE", "FINAL_GATE", "DELIVER", "TERMINATED"]).optional(),

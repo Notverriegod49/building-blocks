@@ -30,7 +30,7 @@ The goal is a swarm engine whose agents can do real work, prove that it works, a
 1. **Security hardening.** Fixes ship before features that widen what agents can do.
 2. **Low-risk efficiency changes** and a repeatable benchmark: summary results, compact JSON, paged logs.
 3. **Safer failure handling** (2.4) and a minimum trust policy (2.1).
-4. **Independent review** (2.2), designed together with batched reviews because both change the review step.
+4. **Independent review** (2.2) ✅. Review batching and comparison helpers remain open.
 5. **Authenticated approvals and identity** (2.3).
 6. **Incremental checkpoints** ✅. Consider reusing the change records for durable state (4.1).
 7. **Isolated workspaces and merging** (1.2, 1.4), then a **code migration profile** (6.1) as the first flagship.
@@ -81,13 +81,13 @@ Configured commands currently run with your user's permissions and are not sandb
 | 2.1 Test-suite gates with parsed results and thresholds | ⏭️ |
 | 2.1 Rubric gates judged by a model, always labelled as lower trust | ⏭️ |
 | 2.1 Minimum trust policy, such as "every deliverable needs an executable gate" | ✅ |
-| 2.2 Enforce that a reviewer isn't the author, optionally from another model family | ⏭️ |
+| 2.2 Enforce that a reviewer isn't the author, optionally from another model family | ✅ |
 | 2.2 Helpers that compare old and new behaviour on the same inputs | ⏭️ |
 | 2.3 Human approvals tied to an authenticated approver | ⏭️ |
 | 2.3 Signed identity for each agent | ⏭️ |
 | 2.4 Bounded repair and retry for malformed output. Disallowed actions still fail closed | ✅ |
-| 2.4 Partial delivery: ship verified teams' work and mark what is missing | ✅ Any failed or unchecked gate still withholds every team |
-| 2.4 Gates scoped to a team, so one failed gate withholds only the work it covers | ⏭️ |
+| 2.4 Partial delivery: ship verified teams' work and mark what is missing | ✅ |
+| 2.4 Gates scoped to a team, so one failed gate withholds only the work it covers | ✅ |
 
 **Done when** no gate passes on a model's word alone if the swarm could check it, and every pass can be audited.
 

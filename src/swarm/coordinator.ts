@@ -1,3 +1,5 @@
+import { canReview, reviewPolicy, recordAuthor, reviewEvidence, verifyAcceptedReview } from "./review.js";
+import type { ProducedBy } from "../types.js";
 import { deliveryState } from "./partial.js";
 import { ForbiddenDecision, InvalidDecision } from "../decision-errors.js";
 import { planIssues, planSchema } from "./plan-schema.js";
@@ -372,6 +374,7 @@ export class SwarmCoordinator {
     specialist_model?: {
       provider: string;
       model: string;
+      family?: string;
       api_key_env?: string | null;
       base_url?: string;
       temperature?: number;
@@ -395,6 +398,7 @@ export class SwarmCoordinator {
     constraints?: SwarmRecord["constraints"];
     reference_material?: string[];
     skip_validation_pings?: boolean;
+    review_policy?: SwarmConfig["review_policy"];
     minimum_gate_trust?: SwarmConfig["minimum_gate_trust"];
     partial_delivery?: boolean;
     checkpoint_path?: string;
@@ -416,6 +420,7 @@ export class SwarmCoordinator {
     }
     const mergedModels = { ...this.globalModels, ...(input.models ?? {}) };
     const config = normalizeSwarmConfig({
+      review_policy: input.review_policy,
       minimum_gate_trust: input.minimum_gate_trust,
       partial_delivery: input.partial_delivery,
       models: mergedModels,
@@ -452,6 +457,12 @@ export class SwarmCoordinator {
 
     // Run 7-point validation checklist and report ALL failures together
     const { errors, warnings } = await this.router.validateConfig(config);
+    if (config.review_policy !== undefined && !["different_agent", "different_family"].includes(config.review_policy)) {
+      errors.push("Invalid review_policy.");
+    }
+    if (config.review_policy === "different_family" && !canReview(config, this.router)) {
+      errors.push("No eligible independent reviewer. Configure two known model families and permit a different_family reviewer.");
+    }
     if (errors.length > 0) {
       throw new Error(`swarm_init validation failed (${errors.length} issue(s)):\n- ${errors.join("\n- ")}`);
     }
@@ -1479,6 +1490,7 @@ export class SwarmCoordinator {
 
       record.resolved_alias = result.produced_by.alias;
       record.produced_by = result.produced_by;
+      recordAuthor(sw.config, record, result.produced_by);
       record.envelope = env;
       record.raw_text = redactSecrets(result.response.text);
       record.error = undefined;
@@ -1646,7 +1658,7 @@ export class SwarmCoordinator {
     feedback?: string[];
     reviewer?: string;
     auto_redispatch?: boolean;
-  }): Promise<{
+  }, runtime?: ProducedBy): Promise<{
     task: TaskRecord;
     escalated: boolean;
     message: string;
@@ -1672,14 +1684,16 @@ export class SwarmCoordinator {
       throw new Error(`Task ${task.task_id} has no reviewable deliverable.`);
     }
 
+    const evidence = reviewEvidence(sw.config, task, (params.reviewer ?? `${team.team_id}_lead`).trim(), runtime);
     task.review_rounds += 1;
     task.reviews.push({
       round: task.review_rounds,
-      reviewer: params.reviewer ?? `${team.team_id}_lead`,
+      ...evidence,
       verdict: params.verdict,
       feedback: params.feedback ?? [],
       timestamp: nowIso(),
     });
+    this.emit(sw, "review_recorded", { task_id: task.task_id, round: task.review_rounds, verdict: params.verdict, ...evidence });
     sw.phase = "REVIEW";
 
     let escalated = false;
@@ -2640,6 +2654,12 @@ export class SwarmCoordinator {
         task_count: t.tasks.length,
       })),
       tasks_summary: { total: tasks.length, by_status: byStatus },
+      // Counts only. The review_recorded events hold the details.
+      reviews: {
+        total: tasks.reduce((n, t) => n + t.reviews.length, 0),
+        independent: tasks.reduce((n, t) => n + t.reviews.filter(r => r.independent).length, 0),
+        different_family: tasks.reduce((n, t) => n + t.reviews.filter(r => r.different_family).length, 0),
+      },
       open_issues: sw.blackboard.issues.filter((i) => i.status === "open"),
       delivered: delivery.delivered,
       partial: delivery.partial,
@@ -2648,6 +2668,7 @@ export class SwarmCoordinator {
         missing: delivery.partial_delivery.missing,
       },
       decision_retries: getAutonomyState(sw)?.decision_retries ?? 0,
+      review_policy: reviewPolicy(sw.config.review_policy),
       minimum_gate_trust: sw.config.minimum_gate_trust,
       failure_reason: getAutonomyState(sw)?.failure_reason ?? null,
       checkpoint_path: sw.checkpoint_path ? checkpointName(sw.checkpoint_path) : null,
@@ -2681,7 +2702,7 @@ export class SwarmCoordinator {
    * untouched. Orphaned temp writes from crashed writers of this checkpoint
    * are swept after the lock is held. This is not a distributed lock.
    */
-  async resumeSwarm(checkpointPath: string, opts?: { execution?: ExecutionInput; minimum_gate_trust?: SwarmConfig["minimum_gate_trust"] }): Promise<SwarmRecord> {
+  async resumeSwarm(checkpointPath: string, opts?: { execution?: ExecutionInput; review_policy?: SwarmConfig["review_policy"]; minimum_gate_trust?: SwarmConfig["minimum_gate_trust"] }): Promise<SwarmRecord> {
     const safePath = resolveSafeCheckpointPath(checkpointPath);
     const previousLock = heldCheckpointLock(safePath);
     let token: string;
@@ -2698,6 +2719,9 @@ export class SwarmCoordinator {
       sw = this.validateCheckpoint(readCheckpoint(safePath), safePath);
       // A caller that relies on the policy names it on every resume, so an
       // edited or missing policy in the file can't weaken it unnoticed.
+      const saved = reviewPolicy(sw.config.review_policy), given = reviewPolicy(opts?.review_policy);
+      if (saved !== given) throw new Error(`review_policy does not match the checkpoint. It has ${saved}, resume was given ${given}. Pass the policy the run started with.`);
+      for (const task of Object.values(sw.tasks)) verifyAcceptedReview(sw.config, task);
       const policy = sw.config.minimum_gate_trust;
       if (policy !== opts?.minimum_gate_trust) {
         throw new Error(`minimum_gate_trust does not match the checkpoint. It has ${policy ?? "none"}, resume was given ${opts?.minimum_gate_trust ?? "none"}. Pass the policy the run started with.`);
@@ -2852,6 +2876,7 @@ export class SwarmCoordinator {
     }
     if (sw.blackboard.plan) {
       const errors = rosterErrors(sw.blackboard.plan);
+      errors.push(...missingRequiredGates(sw.blackboard.plan, sw.plan_requirements?.gates ?? [], this.isAutonomousSwarm(sw)));
       if (errors.length) throw new Error(`Invalid checkpoint roster: ${errors.join(" ")}`);
     }
     const agents = new Set<string>();
@@ -3161,8 +3186,9 @@ function assignedSpecialist(team: SwarmRecord["teams"][string] | undefined, task
  */
 function missingRequiredGates(plan: SwarmPlan, required: AcceptanceGate[], autonomous: boolean): string[] {
   return required.filter((gate) => {
-    if (!autonomous && !gate.check) return false;
     const proposed = plan.gates.find((g) => g.gate_id === gate.gate_id);
+    if (proposed?.teams && (!gate.teams || gate.teams.some(id => !proposed.teams!.includes(id)))) return true;
+    if (!autonomous && !gate.check && !gate.teams) return false;
     return !proposed || proposed.owner !== gate.owner || proposed.phase !== gate.phase ||
       (gate.requires_human && !proposed.requires_human) ||
       (gate.check && !isDeepStrictEqual(proposed.check, gate.check)) ||
@@ -3172,6 +3198,16 @@ function missingRequiredGates(plan: SwarmPlan, required: AcceptanceGate[], auton
 
 function rosterErrors(plan: SwarmPlan): string[] {
   const errors: string[] = [];
+  const ids = new Set(plan.teams.map(t => t.team_id));
+  for (const gate of plan.gates) {
+    if (gate.teams !== undefined && (!Array.isArray(gate.teams) || !gate.teams.length)) {
+      errors.push(`Gate "${gate.gate_id}" must name at least one team or omit teams.`);
+      continue;
+    }
+    for (const id of gate.teams ?? []) {
+      if (!ids.has(id)) errors.push(`Gate "${gate.gate_id}" references unknown team "${id}".`);
+    }
+  }
   const firstIds = new Set<string>();
   for (const team of plan.teams) {
     for (const group of team.specialists) {

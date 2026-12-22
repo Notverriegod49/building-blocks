@@ -87,6 +87,23 @@ Each entry in `gate_results` has a `trust` value:
 
 A passing check proves only what the command tests. Specialists with `fs_write` can edit the tests too, so review the diff.
 
+### Team scope
+
+A gate may include `"teams": ["api", "web"]`. Use a nonempty list of planned team IDs or omit it for swarm-wide coverage. The owner tier is independent of scope. A plan may widen a required scope, including by omitting the list. It cannot remove a covered team or turn a global requirement into a scoped one.
+
+Full delivery still requires all gates. With `partial_delivery: true`, failed, pending or unverified gates withhold their covered teams. Exclusion propagates through task dependencies, artifact references and contracts. Scope controls delivery only. Checks still run in the shared workspace, and evidence freshness still depends on the whole work fingerprint.
+
+## Independent review
+
+Set `review_policy` at initialization or on a new autonomous run. Repeat the original value on `swarm_resume`, or omit it for the default. A continuation cannot change it.
+
+- `different_agent` (default) excludes the current specialist and every agent recorded as producing an envelope for this task, including earlier revisions and handoffs. A new task ID starts a separate history. The server cannot infer undeclared copying. Manual `swarm_review` checks the supplied ID (defaulting to the team lead) but cannot authenticate it.
+- `different_family` also requires a runtime review outside every recorded author family. Use autonomous execution for the review. The lead keeps its agent ID. The router tries its eligible binding and fallbacks, then other eligible configured aliases. In assisted mode those aliases must be in the approved pool and fit the per-call planning estimate under the ceiling. Private work requires private tags. The ordinary call guard and budget reservations still apply. An impossible configuration fails initialization. If no eligible route remains during review, the run pauses with `awaiting_human` and the task stays unaccepted. Continue after a transient outage or start a new run if configuration needs to change.
+
+For OpenAI, Anthropic and Google, the family is the provider name, so `gpt-5` and `o3` are both `openai`. The model that actually ran counts, including after a fallback. Inherited and OpenAI-compatible routes need an explicit `family` on the model entry, because the server can't see which model is behind them. Use the same label for the same vendor everywhere, for example `"family": "openai"` for a gateway that serves OpenAI models. Aliases of one provider/model share overrides. Conflicting overrides make the family unknown. Unknown families cannot establish separation. These labels rely on configuration and cannot attest to the backend behind a gateway.
+
+`swarm_status.reviews` counts all, independent and different-family reviews. For the reviewer, model and family of each one, call `swarm_log` with `event_type: "review_recorded"`. `independent` records runtime agent separation. `different_family` records the additional family check. Host assertions and legacy reviews without provenance get no independence credit. A strict checkpoint with missing accepted-work evidence is refused.
+
 ## Minimum gate trust
 
 Pass `minimum_gate_trust` to `swarm_init` or a new `swarm_run_autonomous` to require at least one gate and apply a rule to every planned gate, including gates inherited from the profile.

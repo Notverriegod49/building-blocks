@@ -6,6 +6,8 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ### Added
 
+- Author checks across task versions, review provenance in status and optional `review_policy: "different_family"` for autonomous reviews. Manual reviewer identities are caller assertions.
+- Optional gate `teams` for partial delivery. Failed or unverified scoped gates exclude covered teams and downstream work.
 - Optional `minimum_gate_trust` for planning, delivery and resume. Resuming needs the same policy again.
 - Optional `partial_delivery` with verified artifacts, per-team exclusions and a resumable pause at the integration round limit.
 - Up to two guarded corrections per autonomous decision, with checkpointed attempts and retry events. Requests for tools, permissions, budgets or another team's specialists stop the run immediately.

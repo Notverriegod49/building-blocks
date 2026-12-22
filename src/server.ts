@@ -36,8 +36,11 @@ function errorResult(err: unknown) {
   return { isError: true, content: [{ type: "text" as const, text: JSON.stringify({ error: msg }, null, 2) }] };
 }
 
+const FamilySchema = z.string().trim().min(1).optional();
+const ReviewPolicySchema = z.enum(["different_agent", "different_family"]).optional();
 const ModelEntrySchema = z.object({
   provider: z.string(),
+  family: FamilySchema,
   model: z.string().optional(),
   api_key_env: z.string().nullable().optional(),
   base_url: z.string().optional(),
@@ -131,7 +134,7 @@ const ExecutionSchema = z
     allow: z.record(z.string(), z.array(z.string())).optional()
       .describe('Tools by role_id, with "*" as the default: fs_list, fs_read, fs_search, fs_write, run_command. Omit for read-only access.'),
     required_gates: z.array(z.strictObject({
-      gate_id: z.string(), owner: z.enum(["orchestrator", "team_lead"]).default("orchestrator"), criteria: z.array(z.string()),
+      gate_id: z.string(), teams: z.array(z.string().min(1)).min(1).optional(), owner: z.enum(["orchestrator", "team_lead"]).default("orchestrator"), criteria: z.array(z.string()),
       requires_human: z.boolean().optional(), check: gateCheckSchema,
     })).optional().describe("Executable gates that every plan for this swarm must keep"),
   })
@@ -216,6 +219,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
         specialist_model: z
           .object({
             provider: z.string(),
+            family: FamilySchema,
             model: z.string(),
             api_key_env: z.string().nullable().optional(),
             base_url: z.string().optional(),
@@ -273,6 +277,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
           .optional()
           .describe("External swarm_message sender policy: host_asserted (default) allows the host to relay agent messages (marked host_asserted); user_only restricts external senders to from=user. Autonomous runs always refuse external agent impersonation."),
         partial_delivery: z.boolean().optional().describe("Include verified teams on early stop."),
+        review_policy: ReviewPolicySchema,
         minimum_gate_trust: TrustSchema,
         execution: ExecutionSchema.optional(),
       },
@@ -584,6 +589,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
       inputSchema: {
         alias: z.string().min(1),
         provider: z.string().min(1),
+        family: FamilySchema,
         model: z.string().optional(),
         api_key_env: z.string().nullable().optional(),
         base_url: z.string().optional(),
@@ -669,6 +675,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
         specialist_model: z
           .object({
             provider: z.string(),
+            family: FamilySchema,
             model: z.string(),
             api_key_env: z.string().nullable().optional(),
             base_url: z.string().optional(),
@@ -720,6 +727,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
           .optional()
           .describe("External swarm_message sender policy (same as swarm_init). Autonomous runs always refuse external agent impersonation regardless."),
         partial_delivery: z.boolean().optional().describe("Include verified teams on early stop."),
+        review_policy: ReviewPolicySchema,
         minimum_gate_trust: TrustSchema,
         execution: ExecutionSchema.optional(),
         staffing: z
@@ -769,6 +777,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
           checkpoint_path: args.checkpoint_path ?? automatic.path,
           message_policy: args.message_policy,
           partial_delivery: args.partial_delivery,
+          review_policy: args.review_policy,
           minimum_gate_trust: args.minimum_gate_trust,
           execution: args.execution,
         };
@@ -893,6 +902,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
         "Resume a swarm from a checkpoint file (written via checkpoint_path). Requires coordinator.resumeSwarm from the runtime workstream. Continue autonomous execution afterwards with swarm_run_autonomous { swarm_id }. Returns only non-sensitive summary fields.",
       inputSchema: {
         checkpoint_path: z.string().describe("Path to the checkpoint JSON (must stay inside the configured checkpoint directory)."),
+        review_policy: ReviewPolicySchema,
         minimum_gate_trust: TrustSchema,
         execution: ExecutionSchema.optional().describe("Needed again if the swarm used a workspace. The grants stored in the checkpoint file are never trusted."),
       },
@@ -906,7 +916,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
           );
         }
         const safePath = resolveSafeCheckpointPath(args.checkpoint_path);
-        const record = await internals.resumeSwarm(safePath, { execution: args.execution, minimum_gate_trust: args.minimum_gate_trust });
+        const record = await internals.resumeSwarm(safePath, { execution: args.execution, review_policy: args.review_policy, minimum_gate_trust: args.minimum_gate_trust });
         const locked = coordinator.executionLocked(record);
         return jsonText({
           swarm_id: record.swarm_id,

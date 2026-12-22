@@ -1,3 +1,6 @@
+import { NoCapableModelError } from "../routing/router.js";
+import { checkReviewer, reviewPolicy, reviewAliases, ReviewUnavailable } from "./review.js";
+import type { ProducedBy } from "../types.js";
 import { deliveryState, type PartialDelivery } from "./partial.js";
 import { ForbiddenDecision, InvalidDecision } from "../decision-errors.js";
 import crypto from "node:crypto";
@@ -334,6 +337,9 @@ export async function runAutonomousSwarm(
 
   if (opts.swarm_id) {
     sw = coordinator.getSwarm(opts.swarm_id);
+    if (opts.init?.review_policy !== undefined && opts.init.review_policy !== reviewPolicy(sw.config.review_policy)) {
+      throw new Error("Cannot change review_policy on continuation.");
+    }
     if (opts.init?.minimum_gate_trust !== undefined && opts.init.minimum_gate_trust !== sw.config.minimum_gate_trust) {
       throw new Error("Cannot change minimum_gate_trust on continuation.");
     }
@@ -426,7 +432,7 @@ async function driveRun(
     await joinBranches(
       Object.keys(sw.teams).map((teamId) =>
         runLeadLoop(ctx, teamId, !!unassignedRework(state, teamId)).catch((e) => {
-          if (e instanceof AutonomyLimitError) throw e;
+          if (e instanceof ReviewUnavailable || e instanceof AutonomyLimitError) throw e;
           if (e instanceof SwarmAdapterError && e.code === "budget_exceeded") throw e;
           const msg = redactSecrets((e as Error).message);
           sw.teams[teamId].status = "stalled";
@@ -444,7 +450,10 @@ async function driveRun(
     if (!sw.final && !pauseForRework(ctx)) await integrationLoop(ctx);
   } catch (e) {
     if (!(e instanceof AdmissionCancelled)) await internals.waitForPump(sw.swarm_id);
-    if (e instanceof AutonomyLimitError && e.kind === "call_cap") {
+    if (e instanceof ReviewUnavailable) {
+      state.status = "awaiting_human";
+      state.notes.push(e.message);
+    } else if (e instanceof AutonomyLimitError && e.kind === "call_cap") {
       state.status = "call_cap_reached";
       terminateWithEvidence(ctx, e.message, e.message);
     } else if (e instanceof SwarmAdapterError && e.code === "budget_exceeded") {
@@ -478,7 +487,7 @@ async function driveRun(
 // ---------------------------------------------------------------------------
 
 const AUTHORITY_FIELDS = new Set(["tools", "allowed_tools", "allow", "permissions", "execution", "required_gates",
-  "budget", "budgets", "limits", "minimum_gate_trust", "human_gate_results", "privacy", "models", "model_bindings"]);
+  "budget", "budgets", "limits", "review_policy", "minimum_gate_trust", "human_gate_results", "privacy", "models", "model_bindings"]);
 
 // A request for authority ends the run, even beside an ordinary mistake. Any
 // other unknown field is a shape error that the agent can correct.
@@ -498,9 +507,14 @@ function inspectFields(value: unknown, schema: JSONSchema): void {
 
 const MAX_DECISION_ATTEMPTS = 3;
 
+interface ReviewCall {
+  task: TaskRecord;
+  result?: ProducedBy;
+}
+
 async function reasoningCall<T>(
   ctx: RunContext, agent: AgentInstance, userText: string, schema: JSONSchema,
-  validate: (decision: T) => void, taskId = ""
+  validate: (decision: T) => void, taskId = "", review?: ReviewCall
 ): Promise<T> {
   const { sw, state, internals } = ctx;
   const kind = schema === ORCHESTRATOR_PLAN_SCHEMA ? "PLAN" : schema === LEAD_TASKS_SCHEMA ? "DECOMPOSE"
@@ -551,12 +565,16 @@ async function reasoningCall<T>(
         }
         pending.count++;
         saveAutonomyState(sw, state, internals);
-        return oneDecision<T>(ctx, agent, prompt, schema, inspect, pending.count > 1);
+        return oneDecision<T>(ctx, agent, prompt, schema, inspect, pending.count > 1, review);
       });
       validate(decision);
       delete attempts[key];
       return decision;
     } catch (error) {
+      if (review && sw.config.review_policy === "different_family" && error instanceof NoCapableModelError) {
+        pending.count--;
+        throw new ReviewUnavailable(`No eligible independent reviewer for ${taskId}. Check families, privacy, pool, cost and fallback availability.`);
+      }
       if (error instanceof AutonomyLimitError || error instanceof SwarmAdapterError || error instanceof AdmissionCancelled) {
         if (pending.count > 1) error.message = `After ${pending.count} decision attempts: ${error.message}`;
         throw error;
@@ -574,7 +592,7 @@ async function reasoningCall<T>(
 
 async function oneDecision<T>(
   ctx: RunContext, agent: AgentInstance, userText: string, schema: JSONSchema, inspectDecision: (candidate: unknown) => void,
-  fallbackOnInvalid: boolean
+  fallbackOnInvalid: boolean, review?: ReviewCall
 ): Promise<T> {
   const { sw, internals, coordinator } = ctx;
   const budget = internals.budgets.get(sw.swarm_id);
@@ -584,13 +602,21 @@ async function oneDecision<T>(
     config: sw.config,
     limits: sw.limits,
     budget,
-    agent: { agent_id: agent.agent_id, tier: agent.tier, team_id: agent.team_id, role_id: agent.role_id },
+    agent: {
+      agent_id: agent.agent_id, tier: agent.tier, team_id: agent.team_id, role_id: agent.role_id,
+      assigned_model: review && sw.config.review_policy === "different_family" ? agent.assigned_model : undefined,
+    },
     request: {
       system: `${agent.system_prompt}${AUTONOMY_ADDENDUM}`,
       messages: [{ role: "user", content: [{ type: "text", text: userText }] }],
       response_format: { type: "json", schema },
     },
-    requirements: { needs_structured_output: true },
+    requirements: {
+      needs_structured_output: true,
+      private_only: review?.task.spec.private,
+      review_aliases: review && sw.config.review_policy === "different_family"
+        ? reviewAliases(sw.config, coordinator.router, review.task) : undefined,
+    },
     callbacks: {
       inspectDecision,
       fallbackOnInvalid,
@@ -614,6 +640,7 @@ async function oneDecision<T>(
         ),
     },
   });
+  if (review) review.result = result.produced_by;
   return result.parsed_json as T;
 }
 
@@ -1319,6 +1346,8 @@ async function reviewAndDrain(ctx: RunContext, teamId: string): Promise<void> {
           let rounds = 0;
           while (task.status === "awaiting_review" && rounds <= sw.limits.max_review_rounds) {
             rounds += 1;
+            checkReviewer(task, lead.agent_id);
+            const review: ReviewCall = { task };
             const decision = await reasoningCall<LeadReviewDecision>(
               ctx,
               lead,
@@ -1344,7 +1373,7 @@ async function reviewAndDrain(ctx: RunContext, teamId: string): Promise<void> {
                     .map(({ tool, ok, detail }) => ({ tool, ok, ...detail })) } : {}),
                 }
               ),
-              LEAD_REVIEW_SCHEMA, () => {}, task.task_id
+              LEAD_REVIEW_SCHEMA, () => {}, task.task_id, review
             );
             ctx.internals.emit(sw, "autonomy_lead_review", {
               team_id: teamId,
@@ -1360,7 +1389,7 @@ async function reviewAndDrain(ctx: RunContext, teamId: string): Promise<void> {
                 feedback: decision.feedback,
                 reviewer: lead.agent_id,
                 auto_redispatch: decision.verdict === "revise",
-              })
+              }, review.result)
             );
             if (res.escalated) {
               const reason = `Task ${task.task_id} escalated after review: ${res.message}`;
@@ -1579,7 +1608,7 @@ async function integrationLoop(ctx: RunContext): Promise<void> {
       await joinBranches(
         targets.map((r) =>
           runLeadLoop(ctx, r.team_id, true).catch((e) => {
-            if (e instanceof AutonomyLimitError) throw e;
+            if (e instanceof ReviewUnavailable || e instanceof AutonomyLimitError) throw e;
             if (e instanceof SwarmAdapterError && e.code === "budget_exceeded") throw e;
             internals.addIssue(sw, "error", r.team_id, `Rework lead loop failed`, redactSecrets((e as Error).message));
             throw e;

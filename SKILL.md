@@ -177,6 +177,8 @@ Never invent human decisions. A failed human decision keeps the gate failed; the
 
 ### Verification and corrections
 
+- Never use a current or prior task author as reviewer. Manual reviewer IDs are assertions. For independent model review, start an autonomous run with `review_policy: "different_family"`, configure distinct families, and repeat the policy on resume. Check the counts in `swarm_status.reviews` and any pause notes. Never replace a missing independent review with manual approval.
+- Gate `teams` lists covered team IDs. Omit it for global coverage. Preserve required scopes. A failing or pending gate also excludes downstream teams from partial results.
 - Set `minimum_gate_trust` on a new run when every gate must be `executable` or `executable_or_human`. Repeat the same value on resume.
 - For `partial_delivery: true`, present only the verified teams in `partial_delivery.teams`. Label the result partial and list `partial_delivery.missing` with reasons. Only `delivered: true` means full delivery. If integration rounds ran out, the run pauses and can continue with a higher round limit.
 - The runtime corrects malformed decisions up to twice. Check `decision_retries` and `failure_reason` before starting another run.
