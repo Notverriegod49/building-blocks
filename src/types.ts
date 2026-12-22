@@ -314,8 +314,23 @@ export interface TeamTemplate {
  * A check the runtime performs itself. Its result decides the gate, whatever a
  * model claims. Commands are operator-configured names, never command lines.
  */
+export interface SuiteReport {
+  path: string;
+  format: "junit" | "json";
+  min_passed: number;
+  max_failures?: number;
+  max_skipped?: number;
+}
+
+export interface SuiteCounts {
+  passed: number;
+  failures: number;
+  skipped: number;
+  failing_tests: string[];
+}
+
 export type GateCheck =
-  | { type: "command"; command: string }
+  | { type: "command"; command: string; report?: SuiteReport }
   | { type: "file"; path: string; contains?: string; json?: boolean };
 
 export interface GateEvidence {
@@ -324,6 +339,7 @@ export interface GateEvidence {
   passed: boolean;
   summary: string;
   exit_code?: number | null;
+  suite?: SuiteCounts;
   output_excerpt?: string;
   /** Hash of the checked file. */
   sha256?: string;

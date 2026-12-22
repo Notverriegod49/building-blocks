@@ -636,6 +636,14 @@ export class SwarmCoordinator {
     const ids = new Set(trusted.map((g) => g.gate_id));
     // Requirements found only in the checkpoint can add restrictions, never remove one.
     const stored = (sw.plan_requirements?.gates ?? []).filter((g) => !ids.has(g.gate_id));
+    if (this.isAutonomousSwarm(sw)) {
+      for (const gate of [...stored, ...(sw.blackboard.plan?.gates ?? [])]) {
+        if (gate.check?.type === "command" && gate.check.report &&
+            !trusted.some(g => g.gate_id === gate.gate_id && isDeepStrictEqual(g.check, gate.check))) {
+          throw new Error(`Resume requires approval of the suite check for "${gate.gate_id}".`);
+        }
+      }
+    }
     sw.plan_requirements = { ...sw.plan_requirements, gates: structuredClone([...trusted, ...stored]) };
     if (sw.blackboard.plan) {
       const errors = missingRequiredGates(sw.blackboard.plan, trusted, this.isAutonomousSwarm(sw));
@@ -853,6 +861,10 @@ export class SwarmCoordinator {
     errors.push(...trustProblems(sw.config.minimum_gate_trust, plan.gates));
     errors.push(...missingRequiredGates(plan, requirements.gates, autonomous));
     for (const gate of plan.gates) {
+      if (autonomous && gate.check?.type === "command" &&
+          !requirements.gates.some(g => g.gate_id === gate.gate_id && isDeepStrictEqual(g.check, gate.check))) {
+        forbidden.push(`Gate "${gate.gate_id}" requests an unapproved command or report.`);
+      }
       const problem = gate.check && checkProblem(gate.check, sw, this.executionFor(sw));
       if (problem) forbidden.push(`Gate "${gate.gate_id}": ${problem}.`);
     }

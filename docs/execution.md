@@ -153,3 +153,19 @@ Pass the same `execution` settings to `swarm_resume` again. The server doesn't t
 ### Output limits
 
 Command results include the last 32 KiB after redaction. The server keeps about the last 1 MiB in memory while a command runs, and `output_bytes` reports the full size. File search redacts before splitting lines, and artifact reads paginate the redacted JSON.
+
+### Suite reports
+
+Add this gate to `execution.required_gates`. The operator config must define the command. Autonomous plans must preserve its ID and check exactly.
+
+```json
+{"gate_id":"suite","owner":"orchestrator","criteria":["Regression tests"],
+ "check":{"type":"command","command":"test","report":{"path":"results.xml","format":"junit","min_passed":10,"max_skipped":2}}}
+```
+
+The command must exit successfully. Counts and thresholds are nonnegative integers. Failures default to a maximum of zero, skipped tests have no default ceiling. Zero total tests always fails. Evidence includes counts and up to five redacted failure names (160 characters each).
+
+- `junit` counts named testcase elements under testsuite, including nested suites. A failure or error counts as one failure. Use skipped for a skip. Suite totals are ignored. The streaming saxes parser checks XML nesting and syntax without a hand-written XML grammar. This restricted dialect rejects DTDs and all ampersands, even escaped references.
+- `json` accepts `{"passed":10,"failures":1,"skipped":0,"failing_tests":["example"]}`. Only the names are optional. These disjoint counts are easy to emit from a wrapper without depending on a specific test framework.
+
+Write a regular UTF-8 file inside the workspace (2 MiB limit) on each invocation. A missing file or unchanged modification time fails closed, including on coarse clocks. Keep output deterministic when combining commands because workspace changes trigger repeat passes. Use a trusted runner and exclusive workspace. Modification times detect leftover files but cannot defend against another writer or a command that touches a cached report.

@@ -4,8 +4,14 @@ const id = z.string().trim().min(1);
 const strings = z.array(z.string());
 const dictionary = z.record(z.string(), z.unknown());
 
+const count = z.int().nonnegative();
+export const reportSchema = z.strictObject({
+  path: id, format: z.enum(["junit", "json"]), min_passed: count,
+  max_failures: count.optional(), max_skipped: count.optional(),
+});
+
 export const gateCheckSchema = z.discriminatedUnion("type", [
-  z.strictObject({ type: z.literal("command"), command: id }),
+  z.strictObject({ type: z.literal("command"), command: id, report: reportSchema.optional() }),
   z.strictObject({ type: z.literal("file"), path: id, contains: z.string().min(1).optional(), json: z.boolean().optional() }),
 ]);
 

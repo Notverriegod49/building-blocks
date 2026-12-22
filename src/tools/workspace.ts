@@ -136,6 +136,10 @@ export class Workspace {
     return { path: this.display(target), sha256: sha256(data), bytes: data.length, ...page(redactSecrets(text), offset, limit) };
   }
 
+  reportVersion(input: string) {
+    return fs.statSync(this.resolve(input), { bigint: true, throwIfNoEntry: false })?.mtimeNs;
+  }
+
   /** Contents for a gate check, without redaction or paging. */
   readForCheck(input: string) {
     const { data, text } = this.load(input);

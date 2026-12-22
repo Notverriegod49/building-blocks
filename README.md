@@ -385,6 +385,8 @@ The default session allows 4 concurrent background runs, 32 pending and 128 reta
 
 A partial result has `partial: true` and `delivered: false`. Both flags are false when nothing qualifies. Only `delivered: true` means full delivery. With this option, integration round exhaustion pauses the run. Continue with a higher `max_integration_rounds` after addressing missing work. Explicit termination, failures and hard budget stops remain final. Without this option, termination retains the original diagnostic results.
 
+**Test reports.** A required command gate can check [JUnit XML or JSON counts](docs/execution.md#suite-reports) as well as the exit code.
+
 **Minimum gate trust.** Set `minimum_gate_trust` to `executable` or `executable_or_human` at initialization. Every gate must qualify and the plan must have at least one. Repeat the policy on `swarm_resume`. See [gate policy and recovery](docs/execution.md#minimum-gate-trust).
 
 **Automatic checkpoints.** New autonomous runs save their state to `auto-<time>-<id>.json` in the checkpoint directory. The result includes the name as `checkpoint_path`. These files contain project data and the server never deletes them, so remove old ones yourself. If the directory isn't writable, the run continues without a checkpoint and says so in `notes`.
