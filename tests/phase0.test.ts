@@ -166,7 +166,11 @@ describe("automatic checkpoints", () => {
     const run = await call("swarm_run_autonomous", base);
     assert.match(run.checkpoint_path, /^auto-\d{8}T\d{6}-[0-9a-f]{8}\.json$/);
     assert.deepEqual(files(dir), [run.checkpoint_path]);
-    assert.equal(JSON.parse(readFileSync(join(dir, run.checkpoint_path), "utf8")).swarm_id, run.swarm_id);
+    const file = join(dir, run.checkpoint_path);
+    const compact = readFileSync(file, "utf8");
+    assert.equal(JSON.parse(compact).swarm_id, run.swarm_id);
+    assert.equal(compact, JSON.stringify(JSON.parse(compact)));
+    writeFileSync(file, JSON.stringify(JSON.parse(compact), null, 2));
     const resumed = await call("swarm_resume", { checkpoint_path: run.checkpoint_path });
     assert.equal(resumed.swarm_id, run.swarm_id);
   });

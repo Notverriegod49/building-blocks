@@ -515,7 +515,7 @@ function decisionUserText(marker: string, instructions: string[], context: unkno
     ...instructions,
     "",
     "# CONTEXT (JSON)",
-    JSON.stringify(context, null, 2),
+    JSON.stringify(context),
   ].join("\n");
 }
 

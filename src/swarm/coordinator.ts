@@ -2959,7 +2959,7 @@ export class SwarmCoordinator {
     this.assertCheckpointOwnership(safePath);
     const dir = path.dirname(safePath);
     fs.mkdirSync(dir, { recursive: true });
-    const serialized = redactSecrets(JSON.stringify(sw, null, 2));
+    const serialized = redactSecrets(JSON.stringify(sw));
     const tmpPath = `${safePath}.tmp-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
     const fd = fs.openSync(tmpPath, "w", 0o600);
     try {
