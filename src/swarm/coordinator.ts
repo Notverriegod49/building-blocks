@@ -2535,6 +2535,25 @@ export class SwarmCoordinator {
     return partial;
   }
 
+  /** Absolute event offsets remain valid when new events arrive between polls. */
+  eventPage(swarmId: string, cursor: number, limit: number, eventType?: string) {
+    const log = this.getSwarm(swarmId).events;
+    if (!Number.isSafeInteger(cursor) || cursor < 0 || cursor > log.length ||
+        !Number.isInteger(limit) || limit < 1 || limit > 100) {
+      throw new Error("Invalid event cursor or page size");
+    }
+    const events = [];
+    while (cursor < log.length) {
+      const event = log[cursor];
+      if (!eventType || event.type === eventType) {
+        if (events.length === limit) break;
+        events.push(event);
+      }
+      cursor++;
+    }
+    return { events, next_cursor: cursor, has_more: cursor < log.length };
+  }
+
   getStatus(swarmId: string): Record<string, unknown> {
     const sw = this.getSwarm(swarmId);
     const tracker = this.budgets.get(swarmId)!;

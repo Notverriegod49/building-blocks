@@ -4,6 +4,11 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ## Unreleased
 
+### Efficiency
+
+- Added optional summary results for foreground autonomous runs, merges and termination, with links to available deliveries. Added `swarm_log` for filtered event pages.
+- Compacted model context JSON and checkpoint files. Existing checkpoints remain readable. Added a mock benchmark via `npm run bench:efficiency`.
+
 ### Security
 
 - Bound provider credentials to approved origins, blocked unapproved internal keyless destinations and disabled provider redirects. Tool calls and edited checkpoints could previously direct server environment values to arbitrary endpoints.

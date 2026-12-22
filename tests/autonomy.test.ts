@@ -270,6 +270,12 @@ describe("Autonomous orchestration (one host request)", () => {
       const final = data.final as { status: string; team_deliverables: unknown[]; gate_results: Array<{ passed: boolean }> };
       assert.equal(final.status, "delivered");
       assert.equal(final.team_deliverables.length, 10);
+      const summary = await client.callTool({
+        name: "swarm_run_autonomous", arguments: { swarm_id: swarmId, result_mode: "summary" },
+      });
+      assert.equal(toolJson(summary).has_final, true);
+      assert.equal(toolJson(summary).total_model_calls, data.total_model_calls);
+      assert.ok((summary.content as { text: string }[])[0].text.length < 10000);
       assert.ok(final.gate_results.length >= 3);
       assert.ok(final.gate_results.every((g) => g.passed));
 

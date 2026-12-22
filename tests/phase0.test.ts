@@ -80,6 +80,73 @@ async function env(t: TestContext, opts: { tasks?: number; pin?: number; gate?: 
 
 const files = (dir: string) => readdirSync(dir).filter((f) => f.endsWith(".json"));
 
+describe("compact host results", () => {
+  it("keeps decision fields, resolves the final and pages matching events without gaps", async (t) => {
+    const { call, client } = await env(t, { tasks: 3 });
+    const run = await call("swarm_run_autonomous", { ...base, result_mode: "summary" });
+    const { swarm_id } = run;
+    assert.equal(run.status, "delivered");
+    assert.equal(run.total_model_calls, 9);
+    assert.equal(run.has_final, true);
+    assert.equal("final" in run, false);
+    assert.ok(JSON.stringify(run, null, 2).length < 6000);
+    assert.equal(run.final_uri, `swarm://${swarm_id}/final`);
+    const read = async (uri: string) => JSON.parse(((await client.readResource({ uri })).contents[0] as { text: string }).text);
+    const full = await call("swarm_run_autonomous", { swarm_id, result_mode: "full" });
+    assert.deepEqual(await read(run.final_uri), full.final);
+    for (const key of ["failure_reason", "top_issues", "open_issues", "gate_results", "budget", "pending_human_gates",
+      "escalations", "checkpoint_path", "total_model_calls"]) {
+      assert.ok(key in run);
+      assert.deepEqual(run[key], full[key]);
+    }
+    const { events } = await read(`swarm://${swarm_id}/log`);
+    const repeated = events.find((e: { type: string }, i: number) =>
+      events.slice(i + 1).some((other: { type: string }) => e.type === other.type));
+    assert.ok(repeated);
+    for (const event_type of [undefined, repeated.type, "unknown"]) {
+      let cursor = 0;
+      const seen = [];
+      for (;;) {
+        const page = await call("swarm_log", { swarm_id, cursor, limit: 2, event_type });
+        assert.ok(page.events.length <= 2);
+        seen.push(...page.events);
+        if (!page.has_more) break;
+        assert.ok(page.next_cursor > cursor);
+        cursor = page.next_cursor;
+      }
+      assert.deepEqual(seen, events.filter((e: { type: string }) => !event_type || e.type === event_type));
+    }
+    for (const args of [{ cursor: events.length + 1 }, { limit: 101 }, { limit: 0 }]) {
+      assert.ok((await client.callTool({ name: "swarm_log", arguments: { swarm_id, ...args } })).isError);
+    }
+  });
+
+  it("links to manual termination results without inlining artifacts", async (t) => {
+    const { call, client } = await env(t);
+    const { swarm_id } = await call("swarm_init", base);
+    const partial = await call("swarm_terminate", { swarm_id, result_mode: "summary" });
+    assert.equal(partial.status, "partial_terminated");
+    assert.equal("team_deliverables" in partial, false);
+    const resource = await client.readResource({ uri: partial.final_uri });
+    assert.deepEqual(JSON.parse((resource.contents[0] as { text: string }).text).usage, partial.usage);
+  });
+
+  it("reports no final when paused and keeps partial results accessible after a cap", async (t) => {
+    const { call, client } = await env(t, { integrate: { action: "escalate_human", rationale: "Check" } });
+    const paused = await call("swarm_run_autonomous", { ...base, result_mode: "summary" });
+    assert.equal(paused.status, "awaiting_human");
+    assert.equal(paused.has_final, false);
+    assert.equal(paused.final_uri, null);
+    assert.match(paused.notes.join(" "), /escalated to human: Check/);
+    const capped = await call("swarm_run_autonomous", { ...base, result_mode: "summary", max_model_calls: 1 });
+    assert.equal(capped.status, "call_cap_reached");
+    assert.ok(capped.failure_reason);
+    assert.equal(capped.has_final, true);
+    const resource = await client.readResource({ uri: capped.final_uri });
+    assert.equal(JSON.parse((resource.contents[0] as { text: string }).text).status, "partial_terminated");
+  });
+});
+
 describe("autonomous assignment", () => {
   it("spreads a wave larger than the roster instead of piling overflow on one agent", async (t) => {
     const { call, coordinator } = await env(t, { tasks: 6 });

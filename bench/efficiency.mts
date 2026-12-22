@@ -86,9 +86,12 @@ async function measure(count: number) {
     const data = JSON.parse(full);
     assert.equal(data.status, "delivered", JSON.stringify([data.failure_reason, data.top_issues, data.notes]));
     assert.equal(files, count);
+    assert.equal(data.total_model_calls, count * 2 + 10);
+    assert.ok(checkpoint.writes > 0);
     const summary = await run({ swarm_id: data.swarm_id, result_mode: "summary" });
+    assert.equal(JSON.parse(summary).has_final, true);
     console.log(JSON.stringify({ tasks: count, calls, total: data.total_model_calls, full: full.length / 4,
-      summary: JSON.parse(summary).has_final ? summary.length / 4 : "unsupported",
+      summary: summary.length / 4,
       discovery: JSON.stringify(discovery).length / 4, checkpoint, ms }));
   } finally {
     fs.renameSync = rename;

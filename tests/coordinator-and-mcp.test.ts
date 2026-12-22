@@ -8,7 +8,7 @@ import { createBuildingBlocksServer } from "../src/server.js";
 import { MEDIEVAL_KNIGHT_EXAMPLE } from "../src/profiles/examples.js";
 
 describe("SwarmCoordinator & MCP Server End-to-End", () => {
-  it("exposes all 21 tools, resources, prompts, and runs a full medieval knight swarm lifecycle", async () => {
+  it("exposes all 22 tools, resources, prompts, and runs a full medieval knight swarm lifecycle", async () => {
     const { registry } = createDefaultAdapterRegistry();
     registry.register(new MockAdapter("mock"));
 
@@ -18,16 +18,16 @@ describe("SwarmCoordinator & MCP Server End-to-End", () => {
 
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
 
-    // 1. Verify all 21 tools (15 core + validate_plan + runtime additions: run_queued, resume, run_autonomous, job_status, job_cancel)
+    // 1. Verify all 22 tools (15 core + validate_plan + runtime additions: run_queued, resume, run_autonomous, log, job_status, job_cancel)
     const toolsRes = await client.listTools();
     const toolNames = toolsRes.tools.map((t) => t.name).sort();
-    assert.equal(toolNames.length, 21, `Expected 21 tools, got: ${toolNames.join(", ")}`);
+    assert.equal(toolNames.length, 22, `Expected 22 tools, got: ${toolNames.join(", ")}`);
     for (const expected of [
       "swarm_init", "swarm_plan", "swarm_spawn_team", "swarm_dispatch", "swarm_status",
       "swarm_review", "swarm_message", "swarm_contract_update", "swarm_merge",
       "swarm_list_profiles", "swarm_register_profile", "swarm_list_models",
       "swarm_register_model", "swarm_set_binding", "swarm_terminate",
-      "swarm_run_queued", "swarm_resume", "swarm_run_autonomous", "swarm_job_status", "swarm_job_cancel",
+      "swarm_run_queued", "swarm_resume", "swarm_run_autonomous", "swarm_log", "swarm_job_status", "swarm_job_cancel",
     ]) {
       assert.ok(toolNames.includes(expected), `Missing tool: ${expected}`);
     }
@@ -234,6 +234,7 @@ describe("SwarmCoordinator & MCP Server End-to-End", () => {
     const mergeCall = await client.callTool({
       name: "swarm_merge",
       arguments: {
+        result_mode: "summary",
         swarm_id: swarmId,
         gate_results: [
           { gate_id: "gate_concept_lock", passed: true },
@@ -242,7 +243,11 @@ describe("SwarmCoordinator & MCP Server End-to-End", () => {
       },
     });
     assert.ok(!mergeCall.isError);
-    const finalRead = await client.readResource({ uri: `swarm://${swarmId}/final` });
+    const merged = JSON.parse((mergeCall.content as { text: string }[])[0].text);
+    assert.equal(merged.has_final, true);
+    assert.equal("team_deliverables" in merged, false);
+    assert.equal(merged.final_uri, `swarm://${swarmId}/final`);
+    const finalRead = await client.readResource({ uri: merged.final_uri });
     const finalData = JSON.parse((finalRead.contents[0] as { text: string }).text);
     assert.equal(finalData.status, "delivered");
     assert.equal(finalData.team_deliverables.length, 10);
