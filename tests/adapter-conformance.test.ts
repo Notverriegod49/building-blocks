@@ -270,6 +270,25 @@ describe("Adapter conformance: tool-call block parsing (stubbed transport)", () 
     assert.deepEqual(res.tool_calls, [{ id: "gfc_0", name: "lookup", input: {} }]);
   });
 
+  it("google returns thought signatures with their calls, sets the thinking level and hides thinking summaries", async () => {
+    process.env.AC_GOOGLE_KEY = TEST_KEY;
+    const captured = stubFetch(() => jsonResponse({ candidates: [{ finishReason: "STOP", content: { parts: [
+      { text: "private plan", thought: true }, { functionCall: { name: "lookup", args: {} }, thoughtSignature: "sig-1" }] } }] }));
+    const adapter = new GoogleAdapter(fakePolicy());
+    const entry = googleEntry({ params: { thinking_level: "medium" } });
+    const res = await adapter.complete(textRequest("hi"), entry, makeCtx());
+    assert.equal(res.text, "");
+    assert.equal(res.tool_calls[0].signature, "sig-1");
+    const [call] = res.tool_calls;
+    await adapter.complete({ system: "s", messages: [
+      { role: "assistant", content: [{ type: "tool_use", ...call }] },
+      { role: "tool", tool_call_id: call.id, content: [{ type: "text", text: "42" }] },
+    ] }, entry, makeCtx());
+    assert.deepEqual(captured[1].body.generationConfig.thinkingConfig, { thinkingLevel: "medium" });
+    assert.equal(captured[1].body.contents[0].parts[0].thoughtSignature, "sig-1");
+    assert.match(fakePolicy().validate({ ...entry, provider: "openai" }).error!, /only with the google provider/);
+  });
+
   it("google maps tool results by function NAME recovered from history, not the synthesized call id", async () => {
     process.env.AC_GOOGLE_KEY = TEST_KEY;
     const captured = stubFetch(() => jsonResponse(GOOGLE_OK));

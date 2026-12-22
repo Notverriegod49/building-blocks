@@ -55,7 +55,8 @@ export const REFUTE: JSONSchema = {
   properties: { confirmed: { type: "array", items: { type: "integer", minimum: 0, maximum: 7 } } },
 };
 
-const identity = (f: Finding) => JSON.stringify([f.file, f.line, f.evidence.trim()]);
+// One line can have several defects. Repeating one costs little, losing one hides it.
+const identity = (f: Finding) => JSON.stringify([f.file, f.line, f.claim.trim().toLowerCase()]);
 function unique(rows: Finding[]) {
   const result = new Map<string, Finding>();
   const rank = { minor: 0, major: 1, blocker: 2 };

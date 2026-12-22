@@ -148,7 +148,7 @@ Autonomous runs can [review accepted work together](docs/execution.md#combined-c
 | R3 Review the whole change with separate passes for correctness, security, tests and consistency | Mock tested |
 | R4 Record each finding with its file, line, severity and evidence, confirm it, send it to the author and check the fix | Mock tested |
 | R5 Produce a branch with clean commits, a PR description and the evidence behind it | ⏭️ Needs Git tools (1.1) and merging (1.4) |
-| R6 A benchmark of planted defects, including ones that only show up across teams | Cross-team harness mock tested. Live quality unmeasured. |
+| R6 A benchmark of planted defects, including ones that only show up across teams | Cross-team harness mock tested. One small live run, larger changes unmeasured. |
 
 Reviewers get the repository's own conventions and the relevant contracts. A clean review never replaces a passing build and test run.
 

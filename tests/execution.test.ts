@@ -302,7 +302,8 @@ describe("tool grants", () => {
   it("delivers newly arrived interface changes between tool turns", async t => {
     let received = "";
     const env = setup(t, (req, turn, id) => {
-      if (turn === 1) return { tool_calls: [use("peer_update", {kind:"interface_change",body:"signature " + id})] };
+      if (turn === 1) return { tool_calls: [{ ...use("peer_update", {kind:"interface_change",body:"signature " + id}), signature: "opaque" }] };
+      assert.match(JSON.stringify(req.messages), /"signature":"opaque"/);
       received += JSON.stringify(req.messages.at(-1));
       return submit();
     });

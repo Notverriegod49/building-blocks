@@ -1,6 +1,6 @@
 /** Only REVIEW requests reach the selected provider. Each arm has its own smoke caps. */
 import { pathToFileURL } from "node:url";
-import { CAPS, configuredProviders, PROFILE } from "./provider-smoke.js";
+import { capped, CAPS, configuredProviders, PROFILE } from "./provider-smoke.js";
 import { createDefaultAdapterRegistry, MockAdapter } from "../src/adapters/index.js";
 import { createBuildingBlocksServer } from "../src/server.js";
 import { runAutonomousSwarm } from "../src/swarm/autonomy.js";
@@ -57,9 +57,9 @@ export async function compareReviews(entry: ModelEntry, mock?: ProviderAdapter) 
       max_model_calls: CAPS.max_model_calls, max_lead_rounds: 1, max_integration_rounds: 1,
       init: {
         skip_validation_pings: true, limits: { review_batch_size: size, max_review_rounds: 1 },
-        models: { fixture: { provider: "fixture", model: "fixture" }, reviewer: { ...entry, params: { max_tokens: CAPS.max_output_tokens } } },
+        models: { fixture: { provider: "fixture", model: "fixture" }, reviewer: capped(entry, 0).entry },
         model_bindings: { tiers: { specialist: "fixture", orchestrator: "fixture", team_lead: "reviewer" } },
-        budgets: { token_budget_total: CAPS.token_budget_total },
+        budgets: { token_budget_total: capped(entry, CAPS.token_budget_total).budget },
       },
     });
     const tasks = Object.values(coordinator.getSwarm(result.swarm_id).tasks);

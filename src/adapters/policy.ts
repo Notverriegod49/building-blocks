@@ -108,6 +108,9 @@ export class ProviderPolicy {
   validate(entry: ModelEntry): ValidationResult {
     const error = this.check(entry);
     if (error) return { ok: false, error };
+    if (entry.params?.thinking_level && entry.provider !== "google") {
+      return { ok: false, error: "params.thinking_level works only with the google provider." };
+    }
     const { env } = endpoint(entry);
     return env && !readApiKey(env) ? { ok: false, error: missing(env) } : { ok: true };
   }

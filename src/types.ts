@@ -36,6 +36,8 @@ export interface ModelParams {
   max_tokens?: number;
   top_p?: number;
   stop?: string[];
+  /** Google models only. Thinking is billed as output and counts towards max_tokens. */
+  thinking_level?: "minimal" | "low" | "medium" | "high" | "xhigh";
 }
 
 export interface RateLimits {
@@ -117,7 +119,7 @@ export interface ToolDef {
 export type Content =
   | { type: "text"; text: string }
   | { type: "image"; media_type: string; data_base64: string }
-  | { type: "tool_use"; id: string; name: string; input: Record<string, unknown> };
+  | { type: "tool_use"; id: string; name: string; input: Record<string, unknown>; signature?: string };
 
 export type Message =
   | { role: "user"; content: Content[] }
@@ -153,6 +155,8 @@ export interface ToolCall {
   id: string;
   name: string;
   input: Record<string, unknown>;
+  /** Opaque provider data that must be sent back with this call on the next turn. */
+  signature?: string;
 }
 
 export interface NormalizedResponse {

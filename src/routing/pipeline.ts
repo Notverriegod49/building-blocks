@@ -1358,6 +1358,7 @@ export class CallPipeline {
             id: tc.id,
             name: tc.name,
             input: tc.input,
+            ...(tc.signature ? { signature: tc.signature } : {}),
           })),
         ],
       });
