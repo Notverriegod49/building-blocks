@@ -41,6 +41,13 @@ export class ProfileRegistry {
     return found ? structuredClone(found) : undefined;
   }
 
+  registerCustom(profile: RoleProfile) {
+    if (BUILTIN_PROFILES.some((p) => p.profile_id === profile.profile_id)) {
+      throw new Error("Cannot replace a built-in profile. Choose a custom profile_id.");
+    }
+    return this.register(profile);
+  }
+
   register(profile: RoleProfile): { replaced: boolean; profile: RoleProfile } {
     if (!profile.profile_id || !/^[a-z0-9_-]+$/i.test(profile.profile_id)) {
       throw new Error(`Invalid profile_id "${profile.profile_id}". Use alphanumeric, underscore, or hyphen.`);

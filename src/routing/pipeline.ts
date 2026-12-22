@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { RE2JS } from "re2js";
 import AjvModule from "ajv";
 import type {
   BudgetConfig,
@@ -38,7 +39,47 @@ interface AjvInstance {
   compile(schema: object): AjvValidateFn;
 }
 
-const ajv = new AjvCtor({ allErrors: true, strict: false });
+// Ajv calls this factory for both pattern and patternProperties. Never fall
+// back to native backtracking, even when a schema arrives via a local $ref.
+function safePattern(source: string) {
+  if (typeof source !== "string" || source.length > 1024) {
+    throw new Error("Schema pattern must be a string of at most 1024 characters.");
+  }
+  try {
+    return RE2JS.compile(source);
+  } catch (e) {
+    throw new Error("Unsupported schema pattern (RE2 syntax required): " + (e as Error).message);
+  }
+}
+
+const ajv = new AjvCtor({ allErrors: true, strict: false, code: { regExp: safePattern } });
+
+// Check even unused definitions and always-valid patternProperties, which
+// Ajv can skip during compilation. Ignore examples and literal enum values.
+export function checkSchemaPatterns(schema: unknown): void {
+  if (!schema || typeof schema !== "object") return;
+  for (const [key, value] of Object.entries(schema)) {
+    if (key === "pattern") safePattern(value);
+    else if (["properties", "patternProperties", "definitions", "$defs", "dependencies", "dependentSchemas"].includes(key)) {
+      for (const [name, child] of Object.entries(value ?? {})) {
+        if (key === "patternProperties") safePattern(name);
+        checkSchemaPatterns(child);
+      }
+    } else if (["additionalProperties", "additionalItems", "items", "prefixItems", "contains", "propertyNames",
+      "allOf", "anyOf", "oneOf", "not", "if", "then", "else", "unevaluatedProperties", "unevaluatedItems"].includes(key)) {
+      if (Array.isArray(value)) value.forEach(checkSchemaPatterns);
+      else checkSchemaPatterns(value);
+    }
+  }
+}
+
+export function checkEmbeddedSchemas(value: unknown): void {
+  if (!value || typeof value !== "object") return;
+  for (const [key, child] of Object.entries(value)) {
+    if (key === "output_schema") checkSchemaPatterns(child);
+    else checkEmbeddedSchemas(child);
+  }
+}
 
 export const DEFAULT_RETRY_POLICY: RetryPolicy = {
   max_attempts_per_model: 2,
@@ -92,6 +133,8 @@ class Semaphore {
     });
   }
 
+  get idle(): boolean { return this.active === 0; }
+
   release(): void {
     const next = this.queue.shift();
     if (next) {
@@ -112,7 +155,7 @@ export class ConcurrencyScheduler {
     fn: () => Promise<T>,
     opts?: { abort?: AbortSignal }
   ): Promise<T> {
-    const acquired: Semaphore[] = [];
+    const acquired: [string, Semaphore][] = [];
     // Sort keys to prevent deadlock; dedupe repeated keys.
     const sorted = [...keysAndCaps]
       .filter((k) => typeof k.max === "number" && k.max > 0)
@@ -123,6 +166,7 @@ export class ConcurrencyScheduler {
       for (const item of sorted) {
         if (seen.has(item.key)) continue;
         seen.add(item.key);
+        if (opts?.abort?.aborted) throw abortedError("Aborted before acquiring a concurrency slot.");
         let sem = this.locks.get(item.key);
         if (!sem) {
           // First use fixes the capacity for this key's lifetime.
@@ -130,12 +174,13 @@ export class ConcurrencyScheduler {
           this.locks.set(item.key, sem);
         }
         await sem.acquire(opts?.abort);
-        acquired.push(sem);
+        acquired.push([item.key, sem]);
       }
       return await fn();
     } finally {
-      for (const sem of acquired.reverse()) {
+      for (const [key, sem] of acquired.reverse()) {
         sem.release();
+        if (sem.idle) this.locks.delete(key);
       }
     }
   }
@@ -817,6 +862,7 @@ export class CallPipeline {
     abort?: AbortSignal;
     callbacks?: PipelineCallbacks;
   }): Promise<PipelineResult> {
+    checkSchemaPatterns(opts.request.response_format?.schema);
     const { config, limits, budget, agent, callbacks } = opts;
     const retryPolicy: RetryPolicy = { ...DEFAULT_RETRY_POLICY, ...(config.retry ?? {}) };
     const traceId = `tr_${crypto.randomUUID().slice(0, 8)}`;

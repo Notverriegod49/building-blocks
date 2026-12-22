@@ -12,7 +12,7 @@ describe("SwarmCoordinator & MCP Server End-to-End", () => {
     const { registry } = createDefaultAdapterRegistry();
     registry.register(new MockAdapter("mock"));
 
-    const { server } = createBuildingBlocksServer({ adapters: registry });
+    const { server, coordinator } = createBuildingBlocksServer({ adapters: registry });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: "test-client", version: "1.0.0" }, { capabilities: {} });
 
@@ -43,6 +43,12 @@ describe("SwarmCoordinator & MCP Server End-to-End", () => {
     const profilesRead = await client.readResource({ uri: "swarm://profiles" });
     const profiles = JSON.parse((profilesRead.contents[0] as { text: string }).text) as Array<{ profile_id: string }>;
     assert.equal(profiles.length, 7);
+    const builtin = coordinator.profiles.get(profiles[0].profile_id)!;
+    const denied = await client.callTool({ name: "swarm_register_profile", arguments: {
+      profile: { ...builtin, acceptance_gates: [] },
+    } });
+    assert.equal(denied.isError, true);
+    assert.deepEqual(coordinator.profiles.get(builtin.profile_id), builtin);
 
     const exampleRead = await client.readResource({ uri: "swarm://examples/medieval_knight" });
     const example = JSON.parse((exampleRead.contents[0] as { text: string }).text);

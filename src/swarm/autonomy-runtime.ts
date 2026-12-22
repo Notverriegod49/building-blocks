@@ -16,7 +16,7 @@ import type {
 import { SwarmAdapterError } from "../types.js";
 import type { BudgetTracker } from "../routing/pipeline.js";
 import { SPECIALIST_ENVELOPE_SCHEMA, assembleSpecialistPrompt } from "../prompts/assembler.js";
-import { redactSecrets } from "../security.js";
+import { redactData, redactSecrets } from "../security.js";
 import { artifactRef } from "../tools/specialist-tools.js";
 import type { SwarmCoordinator } from "./coordinator.js";
 
@@ -361,7 +361,7 @@ export function mailContext(messages: SwarmMessage[]): Array<Record<string, unkn
     from: m.from,
     channel: m.channel,
     subject: m.subject ?? null,
-    body: m.body.slice(0, 600),
+    body: redactSecrets(m.body).slice(0, 600),
   }));
 }
 
@@ -375,8 +375,9 @@ const MAX_ARTIFACT_CHARS = 2000;
 
 /** Long deliverables become a preview plus a reference that artifact_read can resolve. */
 export function boundedDeliverable(value: unknown): unknown {
-  const text = JSON.stringify(value ?? null);
-  if (text.length <= MAX_ARTIFACT_CHARS) return value;
+  const safe = redactData(value);
+  const text = JSON.stringify(safe ?? null);
+  if (text.length <= MAX_ARTIFACT_CHARS) return safe;
   return { truncated: true, preview: text.slice(0, MAX_ARTIFACT_CHARS), total_chars: text.length, artifact_ref: artifactRef(value) };
 }
 
@@ -400,7 +401,7 @@ export function collectUpstreamArtifacts(
     if (accepted.length === 0) continue;
     out[from] = accepted.map((t) => ({
       task_id: t.task_id,
-      objective: t.spec.objective.slice(0, 200),
+      objective: redactSecrets(t.spec.objective).slice(0, 200),
       deliverable: boundedDeliverable(t.envelope!.deliverable),
     }));
     total += accepted.length;
@@ -417,7 +418,7 @@ export function injectDependencyArtifacts(sw: SwarmRecord, task: TaskRecord): vo
     const dep = sw.tasks[depId];
     if (dep?.status === "accepted" && dep.envelope) {
       upstream[depId] = {
-        objective: dep.spec.objective.slice(0, 200),
+        objective: redactSecrets(dep.spec.objective).slice(0, 200),
         deliverable: boundedDeliverable(dep.envelope.deliverable),
       };
     }

@@ -1,3 +1,4 @@
+import { redactSecrets } from "../security.js";
 import type {
   CallContext,
   Capabilities,
@@ -99,7 +100,7 @@ export class MockAdapter implements ProviderAdapter {
 
     // Default behavior: echo valid specialist envelope
     const lastUser = [...req.messages].reverse().find((m) => m.role === "user");
-    const promptSummary = lastUser ? contentToPlainText(lastUser.content).slice(0, 120) : "";
+    const promptSummary = lastUser ? redactSecrets(contentToPlainText(lastUser.content)).slice(0, 120) : "";
     const envelope = {
       status: "complete",
       deliverable: {
