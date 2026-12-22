@@ -660,8 +660,8 @@ async function oneDecision<T>(
   const budget = internals.budgets.get(sw.swarm_id);
   if (!budget) throw new Error(`No budget tracker for swarm "${sw.swarm_id}".`);
   const request = decisionRequest(agent, userText, schema);
-  if ((schema === FINDINGS || schema === REFUTE) && JSON.stringify(request).length > 48000) {
-    throw new ForbiddenDecision("Combined review exceeds 48000 serialized characters.");
+  if ((schema === FINDINGS || schema === REFUTE) && JSON.stringify(request).length > 56000) {
+    throw new ForbiddenDecision("Combined review exceeds 56000 serialized characters.");
   }
   const result = await coordinator.pipeline.execute({
     swarm_id: sw.swarm_id,

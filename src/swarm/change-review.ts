@@ -37,6 +37,7 @@ export function report(state: ChangeReview) {
     minor: state.findings.filter(f => f.severity === "minor").slice(0, 6) };
 }
 
+const FILE_BUDGET = 24_000;
 const field = (maxLength: number) => ({ type: "string", minLength: 1, maxLength });
 const fields = { file: field(300), line: { type: "integer", minimum: 1 },
   severity: { type: "string", enum: ["blocker", "major", "minor"] },
@@ -89,12 +90,15 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
     if (state.skipped.length < 20) state.skipped.push(redactSecrets(reason).slice(0, 340));
   }
   const files: Source[] = [];
+  const names = new Set<string>();
   const history = new Map<string, TaskRecord[]>();
   function add(file: Source) {
-    if (file.text.length > 20000) skip("Oversized file: " + file.file);
+    names.add(file.file);
+    if (file.text.length > FILE_BUDGET) skip("Oversized file: " + file.file);
     else files.push(file);
   }
   const tasks = Object.values(sw.tasks).filter(t => t.status === "accepted");
+  if (!tasks.length) skip("No accepted work");
   const conventions: Record<string, string> = {};
   if (ws) {
     await ws.exclusive(() => {
@@ -140,7 +144,7 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
       history.set(current.task_id, authors);
       const data = redactData(current.envelope?.deliverable) as { path?: string; source?: string };
       const path = typeof data?.path === "string" ? data.path : "";
-      const file = path && !files.some(f => f.file === path) && !path.startsWith("deliverable/") ? path : "deliverable/" + task.task_id;
+      const file = path && !names.has(path) && !path.startsWith("deliverable/") ? path : "deliverable/" + task.task_id;
       const sourceOnly = typeof data?.source === "string" && Object.keys(data).every(k => k === "source" || k === "path");
       const text = typeof data === "string" ? data : sourceOnly ? data.source! : JSON.stringify(data ?? null);
       add({ file, task_id: current.task_id, team: task.team_id, text });
@@ -219,8 +223,8 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
     let batch: Source[] = [], size = 0;
     for (const file of list) {
       const cost = JSON.stringify(file).length + 1;
-      if (cost > 20000 || file.file.length > 300) { skip(pass + " oversized " + file.file); continue; }
-      if (size + cost > 20000) {
+      if (cost > FILE_BUDGET || file.file.length > 300) { skip(pass + " oversized " + file.file); continue; }
+      if (size + cost > FILE_BUDGET) {
         await review(pass, batch);
         remaining--;
         batch = [];

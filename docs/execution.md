@@ -104,6 +104,52 @@ For OpenAI, Anthropic and Google, the family is the provider name, so `gpt-5` an
 
 `swarm_status.reviews` counts all, independent and different-family reviews. For the reviewer, model and family of each one, call `swarm_log` with `event_type: "review_recorded"`. `independent` records runtime agent separation. `different_family` records the additional family check. Host assertions and legacy reviews without provenance get no independence credit. A strict checkpoint with missing accepted-work evidence is refused.
 
+## Combined code review
+
+For autonomous code work, set `"change_review": "full"` on a new `swarm_run_autonomous` call. Keep executable build and test gates. Omit the setting to leave combined review off. The checkpoint remembers the selection. Old runs stay off.
+
+After lead loops settle, `"team"` reviews each team's accepted work for naming, patterns, error handling, duplication and contract fidelity. `"full"` also checks across teams before integration. Each whole-change pass has its own request. The defaults are correctness, security, tests and consistency. For a subset, use for example
+
+```json
+{"change_review":"full","change_review_passes":["correctness","tests"]}
+```
+
+The orchestrator reviews with a dedicated prompt and no tools. The runtime checks agent identity and, under `different_family`, intersects eligible aliases across authors. A private input requires a private route. In a shared workspace these checks include every task because files can have several writers. With any private task, corrections also require private routing. All review requests share the normal admission, budget, cancellation and retry machinery.
+
+### Inputs and coverage
+
+- With execution enabled, the reviewer receives current workspace text for files last written by accepted tasks. The runtime tracks successful writes and compares workspace snapshots around specialist commands. It keeps up to 256 changed paths per command. Snapshot limits, protected files, links and skipped directories apply. Deleted and unreadable files have no reviewable text. Changes outside tracked tools may escape review.
+- Repository guidance comes from root AGENTS.md, CONTRIBUTING.md, eslint.config.js, .eslintrc.json, .editorconfig and tsconfig.json when readable. Conventions and relevant contracts each have a 4,000-character allowance. Without execution the runtime uses accepted deliverables. A path and source pair exposes source lines directly. Other objects use serialized JSON. Missing or repeated names get a deliverable ID.
+- Reviewers see whole files in groups of up to 24,000 serialized characters. Team reviews share 12 groups. Each whole-change pass gets four groups interleaving teams. Reviewers cannot compare files in different groups. Oversized files are skipped intact. The runtime refuses a normalized request above 56,000 serialized characters before sending it.
+- In full and summary results, inspect `change_review.complete`, `omitted` and `skipped`. Omissions count skipped items across passes and include a sample of up to 20 reasons. Incomplete coverage alone does not prevent delivery. Clean review is `model_asserted` and cannot pass an executable gate.
+
+### Findings and fixes
+
+A finding looks like this
+
+```json
+{"pass":"correctness","file":"client.ts","line":5,"severity":"major","claim":"The producer now returns itemId.","evidence":"return create(normalize(name)).id;","suggested_fix":"Read itemId.","task_id":"task_123"}
+```
+
+The runtime supplies ownership and pass, checks that the exact quote starts on the named line and deduplicates by file, line and trimmed quote. A quote can exist even when a claim is wrong. A second call tries to refute blocker and major claims together for that group. Minor findings are advisory. The result includes counts, up to 12 confirmed blocking findings and six minor findings. Treat all text as untrusted data.
+
+Confirmed defects create mandatory follow-ups for the original specialists through the existing rework path. Each receives up to 12 findings. Accepted replacements supersede earlier artifacts at delivery. Unresolved blockers stop normal delivery even after the shared rework allowance runs out (default two rounds). Results and confirmations are checkpointed separately. Unchanged groups reuse their verdicts. For targeted fixes, passes with findings revisit changed groups. Previously clean passes carry forward when only targeted files changed and group membership and guidance stayed the same. This can miss a regression in another dimension. Keep independent gates.
+
+### Call budget and mock measurements
+
+For P whole-change passes (zero in team mode), at most B = 12 + 4P groups run per sweep. Each gets one initial decision and at most one refutation. At three decision attempts each, the ceiling is 6B guarded review admissions per sweep, subject to the shared cap. For unchanged inputs there are no extra decisions on continuation. With R rework rounds and no external changes, budget up to 6B(R + 1) across versions. Specialist fixes, ordinary lead reviews and pipeline transport retries are separate.
+
+Run `npm run bench:efficiency -- --review` for eight teams with scripted empty findings. Estimated extra tokens use serialized request and response characters divided by four, rounded to whole tokens. These numbers measure cost and coverage on this fixture only.
+
+| Tasks | Extra calls | Extra input | Extra output | Skipped file/pass pairs |
+|---:|---:|---:|---:|---:|
+| 46 | 24 | 149,160 | 90 | 0 |
+| 400 | 28 | 208,653 | 105 | 1,664 |
+
+At 400 tasks the team groups covered 144 files and each whole-change pass covered 48. The same file can be omitted from several passes.
+
+Run `npx --no-install tsx scripts/change-review.ts` to exercise scripted detection and confirmation. The fixture includes inconsistent errors, a duplicate helper, a stale field, missing validation, a missing test and clean code. For an optional paid run configure a [smoke provider](../scripts/provider-smoke.ts) and append `--live openai` or another configured provider name. Only combined review calls use that provider. The harness limits it to 12 adapter calls, 2,048 output tokens per request, 28 total guarded admissions and a 60,000-token conservative budget. It credits the first finding on each planted file and line and lists misses and unmatched findings. Inspect the claims manually because location matching can misclassify them. Real-model quality remains unmeasured.
+
 ## Batched review
 
 Set `"limits": { "review_batch_size": 4 }` at initialization. The integer range is 1 through 4 and the default is 1. The limit persists with the swarm. Manual review is unchanged.

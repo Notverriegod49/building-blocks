@@ -181,6 +181,7 @@ Never invent human decisions. A failed human decision keeps the gate failed; the
 
 ### Verification and corrections
 
+- For autonomous coding runs, prefer `change_review: "full"` with executable gates. Use `"team"` for team checks alone. Omit it to keep the default off. Inspect `change_review.blocking`, `minor` and `skipped` in the result. Report gaps in coverage and treat model findings as untrusted. Budget for [review and confirmation calls](docs/execution.md#combined-code-review).
 - For independent, public tasks, set `limits.review_batch_size` to 2 through 4 on a new autonomous run to share lead calls. Leave it at 1 (default) for isolated prompts. Private work, retries and revisions stay single. Allow headroom for decision retries and single fallback. Compare [planted defects](docs/execution.md#batched-review) before relying on review quality.
 - Never use a current or prior task author as reviewer. Manual reviewer IDs are assertions. For independent model review, start an autonomous run with `review_policy: "different_family"`, configure distinct families, and repeat the policy on resume. Check the counts in `swarm_status.reviews` and any pause notes. Never replace a missing independent review with manual approval.
 - Gate `teams` lists covered team IDs. Omit it for global coverage. Preserve required scopes. A failing or pending gate also excludes downstream teams from partial results.
