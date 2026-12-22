@@ -1,3 +1,4 @@
+import { ForbiddenDecision, InvalidDecision } from "../decision-errors.js";
 import crypto from "node:crypto";
 import { RE2JS } from "re2js";
 import AjvModule from "ajv";
@@ -766,6 +767,10 @@ export class BudgetTracker {
 export type ToolExecutor = (call: ToolCall) => Promise<unknown>;
 
 export interface PipelineCallbacks {
+  /** Autonomous decisions own repair so every correction is admitted and checkpointed. */
+  inspectDecision?: (candidate: unknown) => void;
+  /** Try the next model instead of returning a malformed decision for repair. */
+  fallbackOnInvalid?: boolean;
   onEvent?: (type: string, payload: Record<string, unknown>) => void;
   onLog?: (entry: CallLogEntry) => void;
   onFallback?: (info: { from: string; to: string; reason: string; agent_id: string; task_id?: string }) => void;
@@ -781,6 +786,7 @@ export interface PipelineResult {
 }
 
 interface AttemptAccounting {
+  decisionUsage?: Pick<AttemptOutcome, "usage" | "cost">;
   budget: BudgetTracker;
   config: SwarmConfig;
   alias: string;
@@ -925,6 +931,7 @@ export class CallPipeline {
         let firstAlias: string | null = null;
         let firstCostTier: number | null = null;
         let lastError: NormalizedError | null = null;
+        let invalidDecision: InvalidDecision | null = null;
 
         while (true) {
           if (abortSignal.aborted) throw abortedError();
@@ -932,6 +939,7 @@ export class CallPipeline {
           try {
             resolution = this.router.resolve(config, agent, opts.task_model_override, reqs, excluded);
           } catch (e) {
+            if (e instanceof NoCapableModelError && invalidDecision) throw invalidDecision;
             if (e instanceof NoCapableModelError && lastError) {
               throw new SwarmAdapterError({
                 code: lastError.code,
@@ -1098,12 +1106,15 @@ export class CallPipeline {
                 },
               };
             } catch (err) {
-              const norm = err instanceof SwarmAdapterError ? err : adapter.mapError(err);
+              const decisionFailure = err instanceof ForbiddenDecision || err instanceof InvalidDecision;
+              const norm = decisionFailure
+                ? new SwarmAdapterError({ code: "output_malformed", message: "Decision rejected.", retryable: false })
+                : err instanceof SwarmAdapterError ? err : adapter.mapError(err);
               lastError = norm;
 
               // Failed attempts release their reservation inside the call
               // wrapper; record the error itself with zero usage.
-              budget.record(config, alias, agent.tier, agent.team_id, { input_tokens: 0, output_tokens: 0 }, true, isFallback);
+              if (!decisionFailure) budget.record(config, alias, agent.tier, agent.team_id, { input_tokens: 0, output_tokens: 0 }, true, isFallback);
 
               callbacks?.onLog?.({
                 trace_id: traceId,
@@ -1117,7 +1128,7 @@ export class CallPipeline {
                 model_used: entry.model ?? "unknown",
                 attempt,
                 fallback_from: isFallback ? firstAlias : null,
-                usage: { input_tokens: 0, output_tokens: 0 },
+                usage: accounting.decisionUsage?.usage ?? { input_tokens: 0, output_tokens: 0 },
                 latency_ms: 0,
                 stop_reason: "error",
                 error: {
@@ -1126,10 +1137,17 @@ export class CallPipeline {
                   retryable: norm.retryable,
                   provider_status: norm.provider_status,
                 },
-                cost_units: 0,
+                cost_units: accounting.decisionUsage?.cost ?? 0,
                 timestamp: new Date().toISOString(),
               });
 
+              if (err instanceof InvalidDecision && callbacks?.fallbackOnInvalid) {
+                invalidDecision = err;
+                switchToNext = true;
+                break;
+              }
+              if (decisionFailure) throw err;
+              invalidDecision = null;
               if (norm.code === "rate_limit") {
                 callbacks?.onEvent?.("rate_limit_hit", { alias, provider: entry.provider, attempt });
               }
@@ -1365,6 +1383,14 @@ export class CallPipeline {
     // Extract & validate JSON; repair once on the same model if malformed
     const extractAndCheck = (resp: NormalizedResponse): { ok: true; data: unknown } | { ok: false; err: string } => {
       let candidate: unknown = undefined;
+      if (callbacks?.inspectDecision && resp.tool_calls.some(tc => tc.name !== SUBMIT_TOOL)) {
+        // None were offered, so nothing ran.
+        throw new InvalidDecision("No tools are available. Return the decision only.", "schema");
+      }
+      if (callbacks?.inspectDecision && resp.tool_calls.length > 1) {
+        for (const call of resp.tool_calls) callbacks.inspectDecision(call.input);
+        throw new InvalidDecision("Submit exactly one decision.", "batch");
+      }
       if (strategy === "tool_submit" && resp.tool_calls.some((tc) => tc.name !== SUBMIT_TOOL)) {
         return { ok: false, err: `Call only ${SUBMIT_TOOL}. The other tool calls did not run.` };
       }
@@ -1395,6 +1421,7 @@ export class CallPipeline {
         }
       }
       if (schema) {
+        callbacks?.inspectDecision?.(candidate);
         // A parsed integration request for rework may lack valid targets.
         // Correct those fields without letting repair authorize delivery.
         const action = (candidate as { action?: unknown } | null)?.action;
@@ -1414,6 +1441,9 @@ export class CallPipeline {
       return { ok: true, data: candidate };
     };
 
+    if (callbacks?.inspectDecision) {
+      acct.decisionUsage = { usage: aggregateUsage(totals), cost: totals.cost };
+    }
     const firstCheck = extractAndCheck(response);
     if (firstCheck.ok) {
       // Execute `actions` array convention if model lacks tool calling
@@ -1437,6 +1467,7 @@ export class CallPipeline {
       };
     }
 
+    if (callbacks?.inspectDecision) throw new InvalidDecision(firstCheck.err, "schema");
     // Re-prompt once on the same model with the exact parse/validation error
     const repairReq = structuredClone(req);
     if (strategy === "tool_submit") repairReq.tool_choice = { name: SUBMIT_TOOL };

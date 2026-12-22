@@ -124,6 +124,7 @@ const PlanInput = z.object({
   adaptation_notes: z.array(z.string()).optional(),
 });
 
+const TrustSchema = z.enum(["executable", "executable_or_human"]).optional().describe("Required for every gate. Repeat on resume.");
 const ExecutionSchema = z
   .object({
     workspace: z.string().describe("Existing directory, relative to the operator's execution root"),
@@ -271,6 +272,8 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
           .enum(["host_asserted", "user_only"])
           .optional()
           .describe("External swarm_message sender policy: host_asserted (default) allows the host to relay agent messages (marked host_asserted); user_only restricts external senders to from=user. Autonomous runs always refuse external agent impersonation."),
+        partial_delivery: z.boolean().optional().describe("Include verified teams on early stop."),
+        minimum_gate_trust: TrustSchema,
         execution: ExecutionSchema.optional(),
       },
     },
@@ -716,6 +719,8 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
           .enum(["host_asserted", "user_only"])
           .optional()
           .describe("External swarm_message sender policy (same as swarm_init). Autonomous runs always refuse external agent impersonation regardless."),
+        partial_delivery: z.boolean().optional().describe("Include verified teams on early stop."),
+        minimum_gate_trust: TrustSchema,
         execution: ExecutionSchema.optional(),
         staffing: z
           .object({
@@ -763,6 +768,8 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
           skip_validation_pings: args.skip_validation_pings,
           checkpoint_path: args.checkpoint_path ?? automatic.path,
           message_policy: args.message_policy,
+          partial_delivery: args.partial_delivery,
+          minimum_gate_trust: args.minimum_gate_trust,
           execution: args.execution,
         };
         // Explicit recovery opt-in, forwarded only when the caller sets it.
@@ -886,6 +893,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
         "Resume a swarm from a checkpoint file (written via checkpoint_path). Requires coordinator.resumeSwarm from the runtime workstream. Continue autonomous execution afterwards with swarm_run_autonomous { swarm_id }. Returns only non-sensitive summary fields.",
       inputSchema: {
         checkpoint_path: z.string().describe("Path to the checkpoint JSON (must stay inside the configured checkpoint directory)."),
+        minimum_gate_trust: TrustSchema,
         execution: ExecutionSchema.optional().describe("Needed again if the swarm used a workspace. The grants stored in the checkpoint file are never trusted."),
       },
     },
@@ -898,7 +906,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
           );
         }
         const safePath = resolveSafeCheckpointPath(args.checkpoint_path);
-        const record = await internals.resumeSwarm(safePath, { execution: args.execution });
+        const record = await internals.resumeSwarm(safePath, { execution: args.execution, minimum_gate_trust: args.minimum_gate_trust });
         const locked = coordinator.executionLocked(record);
         return jsonText({
           swarm_id: record.swarm_id,

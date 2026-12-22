@@ -4,6 +4,12 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ## Unreleased
 
+### Added
+
+- Optional `minimum_gate_trust` for planning, delivery and resume. Resuming needs the same policy again.
+- Optional `partial_delivery` with verified artifacts, per-team exclusions and a resumable pause at the integration round limit.
+- Up to two guarded corrections per autonomous decision, with checkpointed attempts and retry events. Requests for tools, permissions, budgets or another team's specialists stop the run immediately.
+
 ### Efficiency
 
 - Added optional summary results for foreground autonomous runs, merges and termination, with links to available deliveries. Added `swarm_log` for filtered event pages.

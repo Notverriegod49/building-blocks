@@ -1,4 +1,5 @@
-import type { AcceptanceGate, FinalDeliverable } from "../types.js";
+import { InvalidDecision } from "../decision-errors.js";
+import type { AcceptanceGate, FinalDeliverable, GatePolicy } from "../types.js";
 
 type Evidence = FinalDeliverable["gate_results"][number];
 
@@ -16,7 +17,7 @@ export function indexGateResults(
     if (typeof id !== "string" || !id.trim() || Object.hasOwn(Object.prototype, id)) {
       throw new Error("Invalid gate_id in plan.");
     }
-    if (definitions.has(id)) throw new Error(`Duplicate gate_id in plan: ${id}`);
+    if (definitions.has(id)) throw new InvalidDecision(`Duplicate gate_id in plan: ${id}`);
     definitions.set(id, gate);
   }
   if (!Array.isArray(results)) throw new Error("Expected a gate_results array.");
@@ -24,13 +25,27 @@ export function indexGateResults(
   for (const result of results) {
     const id = result?.gate_id;
     const gate = definitions.get(id);
-    if (!gate) throw new Error(`Unknown gate_id: ${id}`);
+    if (!gate) throw new InvalidDecision(`Unknown gate_id: ${id}`);
     if (humanOnly && !gate.requires_human) throw new Error(`Gate ${id} does not require human approval.`);
-    if (evidence.has(id)) throw new Error(`Duplicate gate_id in results: ${id}`);
+    if (evidence.has(id)) throw new InvalidDecision(`Duplicate gate_id in results: ${id}`);
     if (typeof result.passed !== "boolean" || (result.notes !== undefined && typeof result.notes !== "string")) {
       throw new Error(`Invalid gate result for ${id}.`);
     }
     evidence.set(id, result);
   }
   return evidence;
+}
+
+export function trustProblems(policy: GatePolicy | undefined, gates: AcceptanceGate[], results?: Evidence[]): string[] {
+  if (!policy) return [];
+  if (!gates.length) return [`minimum_gate_trust=${policy} requires at least one gate.`];
+  const problems: string[] = [];
+  for (const gate of gates) {
+    const result = results?.find(r => r.gate_id === gate.gate_id);
+    const executable = gate.check && (!results || result?.evidence?.passed);
+    const human = policy === "executable_or_human" && gate.requires_human && !gate.check &&
+      (!results || result?.trust === "human_asserted");
+    if (!executable && !human) problems.push(`Gate "${gate.gate_id}" does not satisfy minimum_gate_trust=${policy}.`);
+  }
+  return problems;
 }

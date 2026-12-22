@@ -51,7 +51,7 @@ export interface CoordinatorInternals {
     details?: string
   ): void;
   runQueued?(swarmId: string): SwarmRecord | Promise<SwarmRecord>;
-  resumeSwarm?(checkpointPath: string, opts?: { execution?: ExecutionInput }): SwarmRecord | Promise<SwarmRecord>;
+  resumeSwarm?(checkpointPath: string, opts?: { execution?: ExecutionInput; minimum_gate_trust?: SwarmRecord["config"]["minimum_gate_trust"] }): SwarmRecord | Promise<SwarmRecord>;
 }
 
 export function getCoordinatorInternals(coordinator: SwarmCoordinator): CoordinatorInternals {
@@ -766,6 +766,8 @@ export interface AutonomyState {
   integration_rounds: number;
   rework_rounds: number;
   lead_rounds: Record<string, number>;
+  decision_attempts?: Record<string, { count: number; rework?: boolean; feedback?: string; reason?: string }>;
+  decision_retries?: number;
   /** Absent from older v1 checkpoints. Counts survive rework and resume. */
   recovery_attempts?: Record<string, number>;
   pending_rework?: string[];
@@ -784,6 +786,7 @@ export interface AutonomyState {
   human_gates: Record<string, { passed: boolean; notes?: string; rework_round?: number }>;
   escalations: Array<{ team_id: string; task_id?: string; reason: string }>;
   last_gate_results?: GateResult[];
+  gate_fingerprint?: string;
   notes: string[];
   started_at: string;
   /** Redacted cause of the last unsuccessful stop. Cleared when a run continues. */
