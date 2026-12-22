@@ -4,7 +4,7 @@ import { deliveryState } from "./partial.js";
 import { ForbiddenDecision, InvalidDecision } from "../decision-errors.js";
 import { planIssues, planSchema } from "./plan-schema.js";
 import crypto from "node:crypto";
-import { indexGateResults, trustProblems } from "./gates.js";
+import { indexGateResults, scoreRubric, trustProblems } from "./gates.js";
 import fs from "node:fs";
 import path from "node:path";
 import type {
@@ -636,6 +636,14 @@ export class SwarmCoordinator {
     const ids = new Set(trusted.map((g) => g.gate_id));
     // Requirements found only in the checkpoint can add restrictions, never remove one.
     const stored = (sw.plan_requirements?.gates ?? []).filter((g) => !ids.has(g.gate_id));
+    if (this.isAutonomousSwarm(sw)) {
+      for (const gate of [...stored, ...(sw.blackboard.plan?.gates ?? [])]) {
+        if (gate.check?.type === "command" && gate.check.report &&
+            !trusted.some(g => g.gate_id === gate.gate_id && isDeepStrictEqual(g.check, gate.check))) {
+          throw new Error(`Resume requires approval of the suite check for "${gate.gate_id}".`);
+        }
+      }
+    }
     sw.plan_requirements = { ...sw.plan_requirements, gates: structuredClone([...trusted, ...stored]) };
     if (sw.blackboard.plan) {
       const errors = missingRequiredGates(sw.blackboard.plan, trusted, this.isAutonomousSwarm(sw));
@@ -853,6 +861,10 @@ export class SwarmCoordinator {
     errors.push(...trustProblems(sw.config.minimum_gate_trust, plan.gates));
     errors.push(...missingRequiredGates(plan, requirements.gates, autonomous));
     for (const gate of plan.gates) {
+      if (autonomous && gate.check?.type === "command" && gate.check.report &&
+          !requirements.gates.some(g => g.gate_id === gate.gate_id && isDeepStrictEqual(g.check, gate.check))) {
+        errors.push(`Gate "${gate.gate_id}" has an unapproved report. Copy the required gate exactly or leave out report.`);
+      }
       const problem = gate.check && checkProblem(gate.check, sw, this.executionFor(sw));
       if (problem) forbidden.push(`Gate "${gate.gate_id}": ${problem}.`);
     }
@@ -2282,7 +2294,7 @@ export class SwarmCoordinator {
   mergeSwarm(params: {
     swarm_id: string;
     summary?: string;
-    gate_results?: Array<{ gate_id: string; passed: boolean; notes?: string }>;
+    gate_results?: GateResult[];
     handoff_notes?: Record<string, string>;
   }): FinalDeliverable {
     this.assertManualMutation(params.swarm_id);
@@ -2508,6 +2520,15 @@ export class SwarmCoordinator {
 
     for (const g of plan.gates) {
       const explicit = provided.get(g.gate_id);
+      if (g.rubric) {
+        const result: GateResult = explicit?.scores ? scoreRubric(g, explicit.scores, asserted)
+          : { gate_id: g.gate_id, passed: false, trust: asserted, notes: explicit?.notes ?? "Missing rubric scores." };
+        if (asserted === "model_asserted" && explicit?.judge_alias) result.judge_alias = explicit.judge_alias;
+        if (explicit?.passed === false) result.passed = false;
+        results.push(result);
+        if (!result.passed) failures.push(`Gate "${g.gate_id}" not passed: ${result.notes}`);
+        continue;
+      }
       let passed: boolean;
       let notes: string;
       let trust: GateResult["trust"] = "none";
@@ -2876,6 +2897,7 @@ export class SwarmCoordinator {
     }
     if (sw.blackboard.plan) {
       const errors = rosterErrors(sw.blackboard.plan);
+      if (sw.blackboard.plan.gates.some(g => g.rubric)) errors.push(...planIssues(sw.blackboard.plan));
       errors.push(...missingRequiredGates(sw.blackboard.plan, sw.plan_requirements?.gates ?? [], this.isAutonomousSwarm(sw)));
       if (errors.length) throw new Error(`Invalid checkpoint roster: ${errors.join(" ")}`);
     }
@@ -3188,10 +3210,11 @@ function missingRequiredGates(plan: SwarmPlan, required: AcceptanceGate[], auton
   return required.filter((gate) => {
     const proposed = plan.gates.find((g) => g.gate_id === gate.gate_id);
     if (proposed?.teams && (!gate.teams || gate.teams.some(id => !proposed.teams!.includes(id)))) return true;
-    if (!autonomous && !gate.check && !gate.teams) return false;
+    if (!autonomous && !gate.check && !gate.rubric && !gate.teams) return false;
     return !proposed || proposed.owner !== gate.owner || proposed.phase !== gate.phase ||
       (gate.requires_human && !proposed.requires_human) ||
       (gate.check && !isDeepStrictEqual(proposed.check, gate.check)) ||
+      (gate.rubric && !isDeepStrictEqual(proposed.rubric, gate.rubric)) ||
       !gate.criteria.every((criterion) => proposed.criteria.includes(criterion));
   }).map((gate) => `PLAN must preserve required gate "${gate.gate_id}", with its check and approval requirements.`);
 }

@@ -1,12 +1,13 @@
 import { describe, it, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { MockAdapter, createDefaultAdapterRegistry } from "../src/adapters/index.js";
 import { createBuildingBlocksServer } from "../src/server.js";
 import { runAutonomousSwarm } from "../src/swarm/autonomy.js";
+import { evaluateSuite } from "../src/swarm/suite.js";
 import { runCommand } from "../src/tools/command.js";
 import { ExecutionRuntime, sha256, type ExecutionConfig } from "../src/tools/workspace.js";
 import type { AcceptanceGate, NormalizedRequest, RoleProfile, ToolCall } from "../src/types.js";
@@ -633,4 +634,89 @@ it("delivers under executable trust only with runtime evidence", async t => {
   assert.equal(run.delivered, true, run.failure_reason ?? "");
   assert.equal(run.minimum_gate_trust, "executable");
   assert.equal(run.gate_results[0].trust, "executable");
+});
+
+describe("suite reports", () => {
+  const report = { path: "results.json", format: "json" as const, min_passed: 1 };
+  const gate: AcceptanceGate = { ...testsPass, check: { type: "command", command: "test", report } };
+  it("requires a fresh bounded report and successful command", async t => {
+    const env = setup(t, () => submit());
+    const { sw, swarm_id } = await env.manual({ workspace: "app", required_gates: [gate] });
+    async function run(script: string) {
+      fs.writeFileSync(env.file("check.mjs"), script);
+      await env.coordinator.runGateChecks(swarm_id);
+      return sw.gate_evidence!.tests_pass;
+    }
+    const write = `import fs from "node:fs"; fs.writeFileSync("results.json", '{"passed":2,"failures":0,"skipped":0}');`;
+    assert.match((await run("")).summary, /does not exist/);
+    assert.equal((await run(write)).passed, true);
+    assert.match((await run("")).summary, /Stale/);
+    assert.match((await run(write + 'fs.utimesSync("results.json", 1, 1);')).summary, /Stale/);
+    const failed = await run(write + "process.exit(1)");
+    assert.equal(failed.suite?.passed, 2);
+    assert.equal(failed.passed, false);
+    assert.equal((await run(write.replace("2,", "0,"))).passed, false);
+    assert.equal((await run(write.replace(/'.*'/, '"x".repeat(2200000)'))).passed, false);
+  });
+  it("prevents autonomous plans from adding a report or lowering thresholds", async t => {
+    for (const add of [true, false]) {
+      const env = setup(t, () => submit(), { plan(plan) {
+        if (add) plan.gates.push({ ...gate, gate_id: "another" });
+        else plan.gates[0].check.report.min_passed = 0;
+        return plan;
+      } });
+      const run = await env.auto({ init: { ...env.init, execution: { workspace: "app", required_gates: [gate] } } });
+      assert.match(run.failure_reason ?? "", /unapproved report/);
+    }
+  });
+  it("counts outcomes, rejects unsafe or malformed reports and applies thresholds", () => {
+    const xml = { ...report, format: "junit" as const };
+    const text = '<testsuites><testsuite><testcase name="ok"/><testcase name="oops"><error/></testcase><testcase name="s"><skipped/></testcase></testsuite></testsuites>';
+    assert.match(evaluateSuite(text, xml).problem!, /Failures/);
+    assert.deepEqual(evaluateSuite(text, xml).suite.failing_tests, ["oops"]);
+    assert.match(evaluateSuite(text, { ...xml, max_failures: 1, max_skipped: 0 }).problem!, /Skipped/);
+    assert.equal(evaluateSuite(text, { ...xml, max_failures: 1 }).problem, undefined);
+    assert.match(evaluateSuite("<testsuite/>", xml).problem!, /zero/);
+    for (const bad of ["<!DOCTYPE testsuites>" + text, '<!DOCTYPE t [<!ENTITY e "x">]>' + text.replace("ok", "&e;"),
+      text.replace("ok", "&custom;"), text.slice(0, -1)]) {
+      assert.throws(() => evaluateSuite(bad, xml));
+    }
+    assert.throws(() => evaluateSuite('{"passed":1}', report));
+    const repeated = text.replace("<error/>", "<failure/><error/><skipped/>").replace("oops", "a &amp;&amp; b");
+    assert.deepEqual(evaluateSuite(repeated, xml).suite, { passed: 1, failures: 1, skipped: 1, failing_tests: ["a && b"] });
+  });
+  it("reads the report written by Node's own test runner", t => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), "junit-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    fs.writeFileSync(path.join(dir, "a.test.mjs"), `import test, { describe } from "node:test";
+      test("a && <b>", () => {}); test.skip("later", () => {}); describe("group", () => { test("x < y", () => { throw new Error("<!DOCTYPE html>"); }); });`);
+    // A nested runner would otherwise report to this one.
+    const { NODE_TEST_CONTEXT: _, ...env } = process.env;
+    const { stdout } = spawnSync(process.execPath, ["--test", "--test-reporter=junit", "a.test.mjs"], { cwd: dir, env, encoding: "utf8" });
+    const { suite } = evaluateSuite(stdout, { ...report, format: "junit" });
+    assert.deepEqual(suite, { passed: 1, failures: 1, skipped: 1, failing_tests: ["x < y"] });
+  });
+});
+
+it("requires complete host rubric scores even without strict evidence", async t => {
+  const gate: AcceptanceGate = { gate_id: "quality", owner: "orchestrator", criteria: [], rubric: [{ name: "clear" }] };
+  const env = setup(t, () => submit(), { profile: profile({ acceptance_gates: [gate] }) });
+  const { swarm_id, dispatch } = await env.manual({ workspace: "app" });
+  const task = await dispatch();
+  await env.coordinator.reviewTask({ swarm_id, task_id: task.task_id, verdict: "accept" });
+  const merge = (value?: boolean) => env.coordinator.mergeSwarm({ swarm_id, gate_results: [{ gate_id: "quality", passed: true,
+    scores: value === undefined ? undefined : [{ name: "clear", value, reason: "Reviewed" }] }] });
+  assert.throws(() => merge(), /Missing rubric/);
+  assert.throws(() => merge(false), /Failed criteria/);
+  assert.equal(merge(true).gate_results[0].trust, "host_asserted");
+});
+
+it("runs the documented comparison and detects a changed candidate", t => {
+  const dir = fs.mkdtempSync(path.join(tmpdir(), "compare-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.cpSync("docs/examples/compare", dir, { recursive: true });
+  const compare = () => execFileSync(process.execPath, ["compare.mjs"], { cwd: dir, encoding: "utf8", stdio: "pipe" });
+  assert.match(compare(), /Matched 5 fixtures/);
+  fs.writeFileSync(path.join(dir, "new.mjs"), "export const words = text => text.split(' ');");
+  assert.throws(compare, /Word list differs/);
 });

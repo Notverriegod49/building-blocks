@@ -124,6 +124,9 @@ Call `swarm_spawn_team({ swarm_id })` (omit `team_id` to spawn all planned teams
 ### 8. Integrate & Deliver (`swarm_merge`)
 - Read `swarm_status` and `swarm://{id}/blackboard` to confirm all required teams have accepted deliverables and no critical blockers remain.
 - Set `limits.require_gate_evidence: true` on initialization to require explicit passing results for every manual gate.
+- For migrations, run the [same fixtures against both versions](docs/execution.md#compare-old-and-new-behaviour) with a required command gate.
+- Preserve required command gates exactly. For a suite, set `check.report` with `path`, `format` (`junit` or `json`), `min_passed` and optional `max_failures` (default 0) and `max_skipped`.
+- For a `rubric` gate, use named boolean criteria or give both `max` and `threshold`. On manual merge include `scores` with a name, value and reason per criterion. Report these as host assertions. Autonomous judges give model assertions. Neither satisfies minimum trust. See [rubric gates](docs/execution.md#rubric-gates).
 - Give each plan gate a unique, nonblank `gate_id` and avoid names inherited from `Object.prototype`. Each manual or autonomous decision batch must refer to known gates at most once each. Unknown or repeated IDs invalidate the entire batch, even if repeated results agree.
 - Supply `human_gate_results` only when continuing a submitted plan, and only for gates marked `requires_human`. A later continuation can revise a prior decision while the swarm remains open.
 - Call `swarm_merge` with a concise `summary` and explicit `gate_results`. Merge is **mechanically blocked** (the tool errors) when no deliverables are accepted, a required team has unaccepted non-optional tasks, or any gate fails. Gates marked `requires_human: true` pass only via an explicit passing `gate_results` entry — confirm with the user first; never fabricate sign-off.

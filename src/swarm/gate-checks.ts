@@ -1,3 +1,5 @@
+import { reportSchema } from "./plan-schema.js";
+import { evaluateSuite } from "./suite.js";
 import type { AcceptanceGate, GateCheck, GateEvidence, SwarmRecord } from "../types.js";
 import { redactSecrets } from "../security.js";
 import type { CommandResult } from "../tools/command.js";
@@ -25,6 +27,11 @@ export function checkProblem(check: GateCheck, sw: SwarmRecord, runtime?: Execut
   if (!sw.execution) return "it has a check, but this swarm has no execution workspace";
   if (!runtime) return "it has a check, but execution is not enabled on this server, or needs authorizing again after a resume";
   if (check.type === "command") {
+    if (check.report !== undefined) {
+      if (!reportSchema.safeParse(check.report).success) return "invalid suite report or thresholds";
+      try { if (!relativeSegments(check.report.path).length) return "report path must name a file"; }
+      catch (e) { return publicError(e); }
+    }
     return Object.hasOwn(runtime.commands, check.command) ? undefined
       : `command "${check.command}" is not configured (available: ${Object.keys(runtime.commands).join(", ") || "none"})`;
   }
@@ -65,16 +72,16 @@ export async function runChecks(
     await ws.exclusive(async () => {
       // Take the fingerprint once queued writes have landed.
       fingerprint = workFingerprint(sw);
-      const names = [...new Set(runnable.flatMap((g) => g.check.type === "command" ? [g.check.command] : []))];
-      const { results, unstable } = await runCommands(ws, names, signal);
+      const { results, reports, unstable } = await runCommands(ws, runnable, signal);
       for (const gate of runnable) {
         const { check } = gate;
         if (check.type === "file") { recordFile(gate, check); continue; }
         const r = results.get(check.command);
         if (!r) { record(gate, false, `Command "${check.command}" did not run because an earlier check failed.`); continue; }
-        const problem = r.ok ? unstable : undefined;
+        const report = reports.get(gate.gate_id);
+        const problem = unstable ?? report?.problem;
         record(gate, r.ok && !problem, `Command "${check.command}" ${r.error ?? `exited with code ${r.exit_code}.`}${problem ? ` ${problem}` : ""}`,
-          { exit_code: r.exit_code, output_excerpt: r.output.slice(-4000), duration_ms: r.duration_ms });
+          { ...(report?.suite && { suite: report.suite }), exit_code: r.exit_code, output_excerpt: r.output.slice(-4000), duration_ms: r.duration_ms });
       }
       function recordFile(gate: CheckedGate, check: Extract<GateCheck, { type: "file" }>) {
         try {
@@ -99,18 +106,46 @@ export async function runChecks(
   return evidence;
 }
 
-async function runCommands(ws: Workspace, names: string[], signal: AbortSignal): Promise<{ results: Map<string, CommandResult>; unstable?: string }> {
+type ReportResult = { suite?: GateEvidence["suite"]; problem?: string };
+
+async function runCommands(ws: Workspace, gates: CheckedGate[], signal: AbortSignal) {
+  const names = new Set(gates.flatMap(g => g.check.type === "command" ? [g.check.command] : []));
+  const reports = new Map<string, ReportResult>();
   const results = new Map<string, CommandResult>();
-  const unreliable = (why: string) => ({ results, unstable: `The result can't be relied on, because ${why}` });
+  const unreliable = (why: string) => ({ results, reports, unstable: `The result can't be relied on, because ${why}` });
   const moving = "the check commands keep changing the workspace. Combine them into one command.";
   for (let pass = 1; ; pass++) {
     // Compare after every command: a change that a later command reverts would
     // otherwise go unnoticed, although the commands between them saw it.
     let changed = false;
     try {
-      const before = names.length > 1 ? await ws.snapshot() : undefined;
+      const before = names.size > 1 ? await ws.snapshot() : undefined;
       for (const name of names) {
+        // Capture around each invocation, including stabilization passes. A
+        // later command must never supply the report for an earlier check.
+        const pending = gates.flatMap(({ gate_id, check }) => {
+          if (check.type !== "command" || check.command !== name || !check.report) return [];
+          try {
+            return [{ gate_id, report: check.report, version: ws.reportVersion(check.report.path) }];
+          } catch (e) {
+            reports.set(gate_id, { problem: publicError(e) });
+            return [];
+          }
+        });
+        const started = BigInt(Date.now()) * 1_000_000n;
         const result = await ws.run(name, signal);
+        for (const { gate_id, report, version } of pending) {
+          try {
+            const file = ws.readForCheck(report.path);
+            const current = ws.reportVersion(report.path);
+            if (current === undefined || current === version || current < started) {
+              throw new Error("Stale suite report (not written during this command).");
+            }
+            reports.set(gate_id, evaluateSuite(file.text, report));
+          } catch (e) {
+            reports.set(gate_id, { problem: publicError(e) });
+          }
+        }
         results.set(name, result);
         if (signal.aborted || result.still_running) return unreliable("the checks stopped early.");
         if (before !== undefined && !changed) changed = before !== await ws.snapshot();
@@ -118,7 +153,7 @@ async function runCommands(ws: Workspace, names: string[], signal: AbortSignal):
     } catch (e) {
       return unreliable(`the workspace could not be compared: ${publicError(e)} Combine the checks into one command.`);
     }
-    if (!changed) return { results };
+    if (!changed) return { results, reports, unstable: undefined };
     // A failure settles the batch, but passes from a changing pass prove nothing.
     if (pass === MAX_PASSES || [...results.values()].some((r) => !r.ok)) return unreliable(moving);
   }

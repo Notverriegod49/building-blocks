@@ -314,8 +314,23 @@ export interface TeamTemplate {
  * A check the runtime performs itself. Its result decides the gate, whatever a
  * model claims. Commands are operator-configured names, never command lines.
  */
+export interface SuiteReport {
+  path: string;
+  format: "junit" | "json";
+  min_passed: number;
+  max_failures?: number;
+  max_skipped?: number;
+}
+
+export interface SuiteCounts {
+  passed: number;
+  failures: number;
+  skipped: number;
+  failing_tests: string[];
+}
+
 export type GateCheck =
-  | { type: "command"; command: string }
+  | { type: "command"; command: string; report?: SuiteReport }
   | { type: "file"; path: string; contains?: string; json?: boolean };
 
 export interface GateEvidence {
@@ -324,6 +339,7 @@ export interface GateEvidence {
   passed: boolean;
   summary: string;
   exit_code?: number | null;
+  suite?: SuiteCounts;
   output_excerpt?: string;
   /** Hash of the checked file. */
   sha256?: string;
@@ -336,7 +352,15 @@ export interface GateEvidence {
 /** What a gate result rests on. Only "executable" was verified by the runtime. */
 export type GateTrust = "executable" | "human_asserted" | "host_asserted" | "model_asserted" | "issue_scan" | "none";
 
+export interface RubricScore {
+  name: string;
+  value: boolean | number;
+  reason: string;
+}
+
 export interface GateResult {
+  scores?: RubricScore[];
+  judge_alias?: string;
   gate_id: string;
   passed: boolean;
   notes?: string;
@@ -370,6 +394,7 @@ export interface ToolLogEntry {
 }
 
 export interface AcceptanceGate {
+  rubric?: Array<{ name: string; max?: number; threshold?: number }>;
   teams?: string[];
   check?: GateCheck;
   gate_id: string;

@@ -40,6 +40,8 @@ function fixture(opts: {
   assignments?: (typeof task & { depends_on_local?: number[] })[];
   payload?: number;
   failAlias?: string;
+  judge?: (alias: string, prompt: string) => unknown;
+  human?: boolean;
 } = {}) {
   const { registry } = createDefaultAdapterRegistry();
   const reviews: { alias: string; objectives: string[]; text: string }[] = [];
@@ -47,6 +49,7 @@ function fixture(opts: {
     const part = req.messages[0].content[0];
     const text = part.type === "text" ? part.text : "";
     const reply = (json: Record<string, unknown>) => ({ json, text: JSON.stringify(json), usage: { input_tokens: 100, output_tokens: 100 } });
+    if (text.includes("REQUEST: RUBRIC")) return reply({ scores: opts.judge!(entry.alias!, text) });
     if (ctx.tier === "orchestrator") return reply(text.includes("REQUEST: PLAN")
       ? { action: "approve_suggested", rationale: "OK" }
       : { action: "deliver", gate_results: [pass], rationale: "OK" });
@@ -61,7 +64,12 @@ function fixture(opts: {
     return reply({ reviews: opts.answer?.(entries, reviews.length) ?? entries });
   }));
   const { coordinator: c } = createBuildingBlocksServer({ adapters: registry });
-  c.profiles.register(structuredClone(profile));
+  const configured = structuredClone(profile);
+  if (opts.judge) configured.acceptance_gates[0].rubric = [
+    { name: "accurate" }, { name: "style", max: 5, threshold: 4 },
+  ];
+  if (opts.human) configured.acceptance_gates.push({ gate_id: "confirm", owner: "orchestrator", criteria: [], requires_human: true });
+  c.profiles.register(configured);
   const run = (size = 4, extra = {}, max_model_calls = 100) => runAutonomousSwarm(c, { ...options, max_model_calls,
     init: { ...init, limits: size ? { review_batch_size: size } : {}, ...extra } });
   return { c, run, reviews };
@@ -223,4 +231,58 @@ it("checks past authors on every member before sending any batch", async () => {
   const r = await run();
   assert.equal(r.status, "awaiting_human");
   assert.equal(reviews.length, 0);
+});
+
+const accurate = { name: "accurate", value: true, reason: "Matches" };
+const style = { name: "style", value: 4, reason: "Readable" };
+
+it("routes rubric decisions independently, retries invalid names and persists scores through a pause", async () => {
+  let calls = 0;
+  const { c, run } = fixture({ human: true, judge(alias, text) {
+    assert.equal(alias, "second");
+    assert.match(text, /untrusted data/);
+    assert.match(text, /xxxend/);
+    calls++;
+    return calls === 1 ? [accurate] : calls === 2 ? [accurate, accurate] : [style, accurate];
+  } });
+  const r = await run(4, { checkpoint_path: crypto.randomUUID() + ".json", review_policy: "different_family", privacy: { default_private: true }, models: {
+    local: { ...init.models.local, tags: ["private"] }, external: { provider: "mock", model: "external" },
+    second: { provider: "mock", model: "second", tags: ["private"] },
+  } });
+  assert.equal(r.status, "awaiting_human", r.failure_reason ?? "");
+  const file = crypto.randomUUID() + ".json";
+  const snapshot = readCheckpoint(c.getSwarm(r.swarm_id).checkpoint_path!) as SwarmRecord;
+  snapshot.checkpoint_path = join(process.env.BUILDING_BLOCKS_CHECKPOINT_DIR!, file);
+  writeFileSync(snapshot.checkpoint_path, JSON.stringify(snapshot));
+  const next = fixture({ human: true, judge() { calls++; return []; } });
+  await next.c.resumeSwarm(file, { review_policy: "different_family" });
+  const resumed = await runAutonomousSwarm(next.c, { swarm_id: r.swarm_id, human_gate_results: [{ gate_id: "confirm", passed: true }] });
+  assert.equal(resumed.status, "delivered", resumed.failure_reason ?? "");
+  assert.equal(calls, 3);
+  const result = resumed.final!.gate_results[0];
+  assert.equal(result.trust, "model_asserted");
+  assert.equal(result.judge_alias, "second");
+  assert.deepEqual(result.scores, [style, accurate]);
+});
+
+it("an integration claim cannot rescue a low score or exhausted malformed rubric", async () => {
+  for (const [entry, expected] of [[{ ...style, value: 3 }, 1], [{ ...style, name: "unknown" }, 3],
+    [{ ...style, value: 6 }, 3], [{ ...style, reason: "" }, 3]] as const) {
+    let calls = 0;
+    const r = await fixture({ judge() { calls++; return [accurate, entry]; } }).run();
+    assert.equal(r.status, "terminated", r.failure_reason ?? "");
+    assert.equal(calls, expected);
+    assert.equal(r.gate_results![0].passed, false);
+    assert.equal(r.gate_results![0].trust, "model_asserted");
+  }
+});
+
+it("applies the shared call cap to rubric judgments and rejects minimum trust", async () => {
+  let calls = 0;
+  const judge = () => { calls++; return [accurate, style]; };
+  const capped = await fixture({ judge }).run(4, {}, 6);
+  assert.equal(capped.status, "call_cap_reached");
+  const refused = await fixture({ judge }).run(4, { minimum_gate_trust: "executable_or_human" });
+  assert.match(refused.failure_reason ?? "", /minimum_gate_trust/);
+  assert.equal(calls, 0);
 });
