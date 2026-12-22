@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
+import type { SwarmCoordinator } from "../src/swarm/coordinator.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -16,19 +18,26 @@ function moduleSource(id: number) {
 }`).join("\n\n");
 }
 
-async function measure(count: number) {
+export async function measure(count: number, observe?: (coordinator: SwarmCoordinator) => void) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "bb-eff-"));
   const previous = process.env.BUILDING_BLOCKS_CHECKPOINT_DIR;
   process.env.BUILDING_BLOCKS_CHECKPOINT_DIR = root;
   const checkpoint = { writes: 0, bytes: 0 };
-  const rename = fs.renameSync;
-  fs.renameSync = (from, to) => {
-    rename(from, to);
-    if (path.basename(String(to)) === "run.json") {
+  const open = fs.openSync, write = fs.writeFileSync, close = fs.closeSync;
+  const filesWritten = new Set<number>();
+  fs.openSync = (file, flags, mode) => {
+    const fd = open(file, flags, mode);
+    if (/^run\.json\.(tmp-|journal-)/.test(path.basename(String(file)))) filesWritten.add(fd);
+    return fd;
+  };
+  fs.writeFileSync = (file, data, options) => {
+    write(file, data, options);
+    if (typeof file === "number" && filesWritten.has(file)) {
       checkpoint.writes++;
-      checkpoint.bytes += fs.statSync(to).size;
+      checkpoint.bytes += Buffer.byteLength(data);
     }
   };
+  fs.closeSync = fd => { filesWritten.delete(fd); close(fd); };
   const calls: Record<string, { calls: number; input: number; output: number }> = {};
   let teams = 0, files = 0;
   const { registry } = createDefaultAdapterRegistry();
@@ -60,10 +69,11 @@ async function measure(count: number) {
     totals.output += text.length / 4;
     return { text, json, usage: { input_tokens: 1600, output_tokens: 400 } };
   }));
-  const { server } = createBuildingBlocksServer({ adapters: registry });
+  const { server, coordinator } = createBuildingBlocksServer({ adapters: registry });
   const client = new Client({ name: "efficiency", version: "1" });
   const [a, b] = InMemoryTransport.createLinkedPair();
   try {
+    observe?.(coordinator);
     await Promise.all([server.connect(a), client.connect(b)]);
     const discovery = await client.listTools();
     const run = async (args: Record<string, unknown>) => {
@@ -90,11 +100,14 @@ async function measure(count: number) {
     assert.ok(checkpoint.writes > 0);
     const summary = await run({ swarm_id: data.swarm_id, result_mode: "summary" });
     assert.equal(JSON.parse(summary).has_final, true);
-    console.log(JSON.stringify({ tasks: count, calls, total: data.total_model_calls, full: full.length / 4,
+    assert.ok(checkpoint.bytes < count * 140_000, `Excessive checkpoint writes: ${checkpoint.bytes} bytes`);
+    return { tasks: count, calls, total: data.total_model_calls, full: full.length / 4,
       summary: summary.length / 4,
-      discovery: JSON.stringify(discovery).length / 4, checkpoint, ms }));
+      discovery: JSON.stringify(discovery).length / 4, checkpoint, ms };
   } finally {
-    fs.renameSync = rename;
+    fs.openSync = open;
+    fs.writeFileSync = write;
+    fs.closeSync = close;
     if (previous === undefined) delete process.env.BUILDING_BLOCKS_CHECKPOINT_DIR;
     else process.env.BUILDING_BLOCKS_CHECKPOINT_DIR = previous;
     await client.close();
@@ -103,5 +116,7 @@ async function measure(count: number) {
   }
 }
 
-console.log("Approximate tokens (serialized chars / 4), including normalized request schemas. Time covers the full run.");
-for (const count of process.argv.includes("--large") ? [46, 100, 400] : [46]) await measure(count);
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  console.log("Approximate tokens (serialized chars / 4), including normalized request schemas. Time covers the full run.");
+  for (const count of process.argv.includes("--large") ? [46, 100, 400] : [46]) console.log(JSON.stringify(await measure(count)));
+}
