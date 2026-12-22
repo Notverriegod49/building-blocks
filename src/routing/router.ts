@@ -85,14 +85,12 @@ export function normalizeSwarmConfig(input: Partial<SwarmConfig> & {
   };
 
   for (const [alias, entry] of Object.entries(input.models ?? {})) {
-    trackSecretEnvVar(entry.api_key_env);
     models[alias] = { ...entry, alias };
   }
 
   let bindings: ModelBindings;
   if (input.specialist_model && !input.model_bindings) {
     const sm = input.specialist_model;
-    trackSecretEnvVar(sm.api_key_env);
     const alias = "specialist_default";
     models[alias] = {
       alias,
@@ -175,14 +173,16 @@ export class ModelRouter {
       if (envErr) errors.push(`Model "${alias}": ${envErr}`);
       const urlErr = validateBaseUrl(entry.base_url);
       if (urlErr) errors.push(`Model "${alias}": ${urlErr}`);
+      if (!envErr && !urlErr) {
+        const denied = this.adapters.destinationError(entry);
+        if (denied) errors.push(`Model "${alias}": ${denied}`);
+        else trackSecretEnvVar(entry.api_key_env);
+      }
       if (!this.adapters.has(entry.provider)) {
         errors.push(`Model "${alias}": unknown provider "${entry.provider}". Registered: ${this.adapters.list().join(", ")}.`);
       }
       if (entry.provider !== "inherit" && !entry.model) {
         errors.push(`Model "${alias}": missing required "model" field for provider "${entry.provider}".`);
-      }
-      if (entry.provider === "openai_compatible" && !entry.base_url) {
-        errors.push(`Model "${alias}": openai_compatible requires "base_url".`);
       }
     }
 
@@ -228,7 +228,7 @@ export class ModelRouter {
         const entry = config.models[alias];
         if (!entry || entry.provider === "inherit") continue;
         const adapter = this.adapters.get(entry.provider);
-        if (!adapter) continue;
+        if (!adapter || this.adapters.destinationError(entry)) continue;
         const res = await adapter.validate(entry);
         if (!res.ok) {
           errors.push(`Model "${alias}" (${entry.provider}) failed validation: ${res.error}`);

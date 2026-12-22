@@ -2,6 +2,13 @@
 
 This project follows [Semantic Versioning](https://semver.org/). See the [compatibility policy](docs/compatibility.md) for what counts as a breaking change.
 
+## Unreleased
+
+### Security
+
+- Bound provider credentials to approved origins, blocked unapproved internal keyless destinations and disabled provider redirects. Tool calls and edited checkpoints could previously direct server environment values to arbitrary endpoints.
+- **Migration.** If a tool supplies a custom `base_url` and `api_key_env`, [approve the pair](README.md#approve-a-custom-provider) in the operator config under `models` or `credentials` and restart before registering or resuming. Use HTTPS except on loopback.
+
 ## 1.1.0 (unreleased)
 
 ### Added

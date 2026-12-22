@@ -216,6 +216,8 @@ export class SwarmCoordinator {
     if (entry.provider !== "inherit" && !entry.model) {
       throw new Error(`Model "${alias}" requires a "model" field.`);
     }
+    const denied = this.adapters.destinationError(entry);
+    if (denied) throw new Error(denied);
     trackSecretEnvVar(entry.api_key_env);
     const full: ModelEntry = { ...entry, alias };
 
@@ -2615,6 +2617,11 @@ export class SwarmCoordinator {
         throw new Error(`Checkpoint "${safePath}" is not valid JSON.`);
       }
       sw = this.validateCheckpoint(parsed, safePath);
+      for (const entry of Object.values(sw.config.models)) {
+        const denied = this.adapters.destinationError(entry);
+        if (denied) throw new Error(denied);
+        trackSecretEnvVar(entry.api_key_env);
+      }
       // Its loop would go on making decisions against the replaced record.
       if (this.autonomousOwners.has(sw.swarm_id) || this.activeRuns.has(sw.swarm_id)) {
         throw new Error("This swarm has an autonomous run in progress on this server. Wait for it or cancel its job before resuming.");

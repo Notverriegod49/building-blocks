@@ -11,7 +11,7 @@ import type {
 } from "../types.js";
 import { SwarmAdapterError } from "../types.js";
 import { readOpenAiEvents } from "./openai-events.js";
-import { readApiKey } from "../security.js";
+import { ProviderPolicy } from "./policy.js";
 import {
   contentToPlainText,
   effectiveMaxOutputTokens,
@@ -216,12 +216,11 @@ export async function runOpenAiChatCompletion(
 export class OpenAiAdapter implements ProviderAdapter {
   readonly id = "openai";
 
+  constructor(readonly policy = new ProviderPolicy()) {}
+
   async validate(entry: ModelEntry): Promise<ValidationResult> {
     if (!entry.model) return { ok: false, error: "OpenAI model entry requires a 'model' field." };
-    const envName = entry.api_key_env ?? "OPENAI_API_KEY";
-    const key = readApiKey(envName);
-    if (!key) return { ok: false, error: `Missing environment variable ${envName}` };
-    return { ok: true };
+    return this.policy.validate({ ...entry, provider: this.id });
   }
 
   capabilities(entry: ModelEntry): Capabilities {
@@ -229,16 +228,7 @@ export class OpenAiAdapter implements ProviderAdapter {
   }
 
   async complete(req: NormalizedRequest, entry: ModelEntry, ctx: CallContext): Promise<NormalizedResponse> {
-    const envName = entry.api_key_env ?? "OPENAI_API_KEY";
-    const key = readApiKey(envName);
-    if (!key) {
-      throw new SwarmAdapterError({
-        code: "auth_error",
-        message: `Missing environment variable ${envName}`,
-        retryable: false,
-      });
-    }
-    const baseUrl = entry.base_url ?? "https://api.openai.com/v1";
+    const { key, baseUrl } = await this.policy.request({ ...entry, provider: this.id });
     return runOpenAiChatCompletion(this.id, baseUrl, key, req, entry, ctx, this.capabilities(entry));
   }
 

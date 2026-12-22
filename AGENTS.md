@@ -51,6 +51,7 @@ Always run `npm run build` and `npm test` after modifying `src/`. If you edit `s
 2. **Ajv ESM interop**: Keep the `AjvCtor` default-export unwrap pattern in `src/routing/pipeline.ts` so Ajv works cleanly under both `tsx` and compiled Node ESM.
 3. **Never accept or leak raw secrets**:
    - `api_key_env` holds an env var **name** only, validated via `validateApiKeyEnvName`.
+   - Check `ProviderPolicy` before reading credentials and on every direct provider send. Only native defaults and operator config may grant exact env/origin pairs. Never trust tool input, checkpoints or model output to extend them. Keep redirects disabled, check keyless destinations and keep direct adapters out of the gateway worker.
    - Call `trackSecretEnvVar` when registering models and pass keys in `secretsToRedact` to `httpJsonPost` / `mapHttpError` / `redactSecrets`.
    - Never write resolved keys into prompts, blackboard entries, call logs, checkpoints, or tool results.
 4. **Provider isolation**: Keep all provider-specific formats inside `src/adapters/`. Code in `src/routing/`, `src/prompts/`, `src/profiles/`, and `src/swarm/` must remain provider-agnostic.

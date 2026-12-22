@@ -57,7 +57,7 @@ export function validateBaseUrl(baseUrl?: string): string | null {
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     return `Invalid base_url scheme "${parsed.protocol}". Only http: and https: are allowed.`;
   }
-  const host = parsed.hostname.toLowerCase();
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
   if (BLOCKED_METADATA_HOSTS.has(host)) {
     return `base_url host "${host}" is blocked (cloud metadata endpoint).`;
   }
@@ -69,7 +69,7 @@ export function validateBaseUrl(baseUrl?: string): string | null {
 
 export function validateApiKeyEnvName(envVar?: string | null): string | null {
   if (envVar === undefined || envVar === null || envVar === "") return null;
-  if (looksLikeRawSecret(envVar)) {
+  if (typeof envVar !== "string" || looksLikeRawSecret(envVar)) {
     return "api_key_env must be an environment variable NAME (e.g. OPENAI_API_KEY), never a raw secret key.";
   }
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(envVar)) {

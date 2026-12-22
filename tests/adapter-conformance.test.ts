@@ -1,3 +1,9 @@
+import { createBuildingBlocksServer } from "../src/server.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { ProviderPolicy } from "../src/adapters/policy.js";
 /**
  * Adapter conformance tests (bridge judge round 3, Evidence A).
  *
@@ -35,6 +41,10 @@ import type {
 const REAL_FETCH = globalThis.fetch;
 const TEST_KEY = "sk-actest-0123456789abcdef0123456789";
 const FAKE_BASE = "http://127.0.0.1:9/v1";
+function fakePolicy(origin = new URL(FAKE_BASE).origin) {
+  return new ProviderPolicy({}, ["AC_OPENAI_KEY", "AC_GOOGLE_KEY", "AC_ANTHROPIC_KEY"].map(env => ({ env, origin })));
+}
+
 
 function textRequest(text: string): NormalizedRequest {
   return { system: "s", messages: [{ role: "user", content: [{ type: "text", text }] }] };
@@ -145,7 +155,7 @@ describe("Adapter conformance: tool-call block parsing (stubbed transport)", () 
         model: "gpt-test",
       })
     );
-    const res = await new OpenAiAdapter().complete(textRequest("hi"), openaiEntry(), makeCtx());
+    const res = await new OpenAiAdapter(fakePolicy()).complete(textRequest("hi"), openaiEntry(), makeCtx());
     assert.deepEqual(res.tool_calls, [
       { id: "call_1", name: "lookup", input: { q: "x" } },
       { id: "call_2", name: "calc", input: { n: 2 } },
@@ -175,7 +185,7 @@ describe("Adapter conformance: tool-call block parsing (stubbed transport)", () 
         ],
       })
     );
-    const res = await new OpenAiAdapter().complete(textRequest("hi"), openaiEntry(), makeCtx());
+    const res = await new OpenAiAdapter(fakePolicy()).complete(textRequest("hi"), openaiEntry(), makeCtx());
     assert.deepEqual(res.tool_calls, [
       { id: "c1", name: "a", input: { _raw: "not-json" } },
       { id: "c2", name: "b", input: { value: 42 } },
@@ -197,7 +207,7 @@ describe("Adapter conformance: tool-call block parsing (stubbed transport)", () 
         model: "claude-test",
       })
     );
-    const res = await new AnthropicAdapter().complete(textRequest("hi"), anthropicEntry(), makeCtx());
+    const res = await new AnthropicAdapter(fakePolicy()).complete(textRequest("hi"), anthropicEntry(), makeCtx());
     assert.deepEqual(res.tool_calls, [
       { id: "toolu_1", name: "lookup", input: { q: "x" } },
       { id: "toolu_2", name: "calc", input: { n: 2 } },
@@ -216,7 +226,7 @@ describe("Adapter conformance: tool-call block parsing (stubbed transport)", () 
         usage: { input_tokens: 5, output_tokens: 2 },
       })
     );
-    const res = await new AnthropicAdapter().complete(textRequest("hi"), anthropicEntry(), makeCtx());
+    const res = await new AnthropicAdapter(fakePolicy()).complete(textRequest("hi"), anthropicEntry(), makeCtx());
     assert.deepEqual(res.tool_calls, [{ id: "toolu_x", name: "lookup", input: {} }]);
   });
 
@@ -239,7 +249,7 @@ describe("Adapter conformance: tool-call block parsing (stubbed transport)", () 
         usageMetadata: { promptTokenCount: 40, candidatesTokenCount: 15 },
       })
     );
-    const res = await new GoogleAdapter().complete(textRequest("hi"), googleEntry(), makeCtx());
+    const res = await new GoogleAdapter(fakePolicy()).complete(textRequest("hi"), googleEntry(), makeCtx());
     assert.deepEqual(res.tool_calls, [
       { id: "gfc_0", name: "lookup", input: { q: "x" } },
       { id: "gfc_1", name: "calc", input: { n: 2 } },
@@ -256,7 +266,7 @@ describe("Adapter conformance: tool-call block parsing (stubbed transport)", () 
         candidates: [{ content: { parts: [{ functionCall: { name: "lookup" } }] }, finishReason: "STOP" }],
       })
     );
-    const res = await new GoogleAdapter().complete(textRequest("hi"), googleEntry(), makeCtx());
+    const res = await new GoogleAdapter(fakePolicy()).complete(textRequest("hi"), googleEntry(), makeCtx());
     assert.deepEqual(res.tool_calls, [{ id: "gfc_0", name: "lookup", input: {} }]);
   });
 
@@ -271,7 +281,7 @@ describe("Adapter conformance: tool-call block parsing (stubbed transport)", () 
         { role: "tool", tool_call_id: "gfc_0", content: [{ type: "text", text: "42" }] },
       ],
     };
-    await new GoogleAdapter().complete(req, googleEntry(), makeCtx());
+    await new GoogleAdapter(fakePolicy()).complete(req, googleEntry(), makeCtx());
     const contents = captured[0].body.contents as Array<Record<string, unknown>>;
     assert.deepEqual((contents[1].parts as Array<Record<string, unknown>>)[0], {
       functionCall: { name: "lookup", args: { q: "x" } },
@@ -292,7 +302,7 @@ describe("Adapter conformance: tool-call block parsing (stubbed transport)", () 
         { role: "tool", tool_call_id: "toolu_1", content: [{ type: "text", text: "42" }] },
       ],
     };
-    await new AnthropicAdapter().complete(req, anthropicEntry(), makeCtx());
+    await new AnthropicAdapter(fakePolicy()).complete(req, anthropicEntry(), makeCtx());
     const messages = captured[0].body.messages as Array<Record<string, unknown>>;
     assert.deepEqual(messages[2], {
       role: "user",
@@ -311,7 +321,7 @@ describe("Adapter conformance: tool-call block parsing (stubbed transport)", () 
         { role: "tool", tool_call_id: "call_1", content: [{ type: "text", text: "42" }] },
       ],
     };
-    await new OpenAiAdapter().complete(req, openaiEntry(), makeCtx());
+    await new OpenAiAdapter(fakePolicy()).complete(req, openaiEntry(), makeCtx());
     const messages = captured[0].body.messages as Array<Record<string, unknown>>;
     // messages[0] is the native system prompt; history follows.
     assert.deepEqual(messages[2], {
@@ -329,7 +339,7 @@ describe("Adapter conformance: forced tool_choice and tool wire formats", () => 
   it("openai forces a named function and wraps tools in the function envelope", async () => {
     process.env.AC_OPENAI_KEY = TEST_KEY;
     const captured = stubFetch(() => jsonResponse(OPENAI_OK));
-    const adapter = new OpenAiAdapter();
+    const adapter = new OpenAiAdapter(fakePolicy());
 
     await adapter.complete(forcedReq, openaiEntry(), makeCtx());
     assert.deepEqual(captured[0].body.tool_choice, { type: "function", function: { name: "lookup" } });
@@ -346,7 +356,7 @@ describe("Adapter conformance: forced tool_choice and tool wire formats", () => 
   it("anthropic forces a named tool and sends input_schema verbatim", async () => {
     process.env.AC_ANTHROPIC_KEY = TEST_KEY;
     const captured = stubFetch(() => jsonResponse(ANTHROPIC_OK));
-    const adapter = new AnthropicAdapter();
+    const adapter = new AnthropicAdapter(fakePolicy());
 
     await adapter.complete(forcedReq, anthropicEntry(), makeCtx());
     assert.deepEqual(captured[0].body.tool_choice, { type: "tool", name: "lookup" });
@@ -363,7 +373,7 @@ describe("Adapter conformance: forced tool_choice and tool wire formats", () => 
   it("google forces ANY mode with allowedFunctionNames and sanitizes declaration schemas", async () => {
     process.env.AC_GOOGLE_KEY = TEST_KEY;
     const captured = stubFetch(() => jsonResponse(GOOGLE_OK));
-    const adapter = new GoogleAdapter();
+    const adapter = new GoogleAdapter(fakePolicy());
 
     await adapter.complete(forcedReq, googleEntry(), makeCtx());
     assert.deepEqual(captured[0].body.toolConfig, {
@@ -392,7 +402,7 @@ describe("Adapter conformance: JSON mode and native schema wire formats", () => 
   it("openai json_mode capability sends response_format=json_object", async () => {
     process.env.AC_OPENAI_KEY = TEST_KEY;
     const captured = stubFetch(() => jsonResponse(OPENAI_OK));
-    await new OpenAiAdapter().complete(
+    await new OpenAiAdapter(fakePolicy()).complete(
       { ...textRequest("hi"), response_format: { type: "json" } },
       openaiEntry({ capabilities: { structured_output: "json_mode" } }),
       makeCtx()
@@ -403,7 +413,7 @@ describe("Adapter conformance: JSON mode and native schema wire formats", () => 
   it("openai native_schema sends the strict:false json_schema envelope; without schema it degrades to json_object", async () => {
     process.env.AC_OPENAI_KEY = TEST_KEY;
     const captured = stubFetch(() => jsonResponse(OPENAI_OK));
-    const adapter = new OpenAiAdapter();
+    const adapter = new OpenAiAdapter(fakePolicy());
 
     await adapter.complete({ ...textRequest("hi"), response_format: { type: "json", schema: SCHEMA } }, openaiEntry(), makeCtx());
     assert.deepEqual(captured[0].body.response_format, {
@@ -418,7 +428,7 @@ describe("Adapter conformance: JSON mode and native schema wire formats", () => 
   it("google native_schema sends responseMimeType plus a sanitized responseSchema; json_mode sends mime type only", async () => {
     process.env.AC_GOOGLE_KEY = TEST_KEY;
     const captured = stubFetch(() => jsonResponse(GOOGLE_OK));
-    const adapter = new GoogleAdapter();
+    const adapter = new GoogleAdapter(fakePolicy());
 
     await adapter.complete({ ...textRequest("hi"), response_format: { type: "json", schema: SCHEMA } }, googleEntry(), makeCtx());
     const gen0 = captured[0].body.generationConfig as Record<string, unknown>;
@@ -438,7 +448,7 @@ describe("Adapter conformance: JSON mode and native schema wire formats", () => 
   it("anthropic has no native JSON wire field; structured output is the pipeline's forced-tool strategy", async () => {
     process.env.AC_ANTHROPIC_KEY = TEST_KEY;
     const captured = stubFetch(() => jsonResponse(ANTHROPIC_OK));
-    await new AnthropicAdapter().complete(
+    await new AnthropicAdapter(fakePolicy()).complete(
       { ...textRequest("hi"), response_format: { type: "json", schema: SCHEMA } },
       anthropicEntry(),
       makeCtx()
@@ -450,9 +460,9 @@ describe("Adapter conformance: JSON mode and native schema wire formats", () => 
 describe("Adapter conformance: honest streaming capabilities", () => {
   it("no built-in adapter implements stream() or claims streaming by default", () => {
     const cases: Array<{ adapter: ProviderAdapter; entry: ModelEntry }> = [
-      { adapter: new AnthropicAdapter(), entry: { provider: "anthropic", model: "claude-test" } },
-      { adapter: new OpenAiAdapter(), entry: { provider: "openai", model: "gpt-test" } },
-      { adapter: new GoogleAdapter(), entry: { provider: "google", model: "gemini-test" } },
+      { adapter: new AnthropicAdapter(fakePolicy()), entry: { provider: "anthropic", model: "claude-test" } },
+      { adapter: new OpenAiAdapter(fakePolicy()), entry: { provider: "openai", model: "gpt-test" } },
+      { adapter: new GoogleAdapter(fakePolicy()), entry: { provider: "google", model: "gemini-test" } },
       { adapter: new OpenAiCompatibleAdapter(), entry: { provider: "openai_compatible", model: "local", base_url: "http://127.0.0.1:11434/v1" } },
       { adapter: new InheritAdapter(), entry: { provider: "inherit" } },
       { adapter: new MockAdapter(), entry: { provider: "mock", model: "m1" } },
@@ -464,7 +474,7 @@ describe("Adapter conformance: honest streaming capabilities", () => {
   });
 
   it("explicit entry capability overrides still merge (user-declared, not adapter-claimed)", () => {
-    const caps = new OpenAiAdapter().capabilities(openaiEntry({ capabilities: { streaming: true } }));
+    const caps = new OpenAiAdapter(fakePolicy()).capabilities(openaiEntry({ capabilities: { streaming: true } }));
     assert.equal(caps.streaming, true);
   });
 });
@@ -514,7 +524,7 @@ interface PipeEnv {
 }
 
 function makePipeEnv(models: Record<string, ModelEntry>, opts: { fallbacks?: Record<string, string[]>; budgets?: SwarmConfig["budgets"]; retry?: SwarmConfig["retry"] } = {}): PipeEnv {
-  const { registry } = createDefaultAdapterRegistry();
+  const { registry } = createDefaultAdapterRegistry(undefined, new ProviderPolicy(models));
   const router = new ModelRouter(registry);
   const pipeline = new CallPipeline(registry, router);
   const config = normalizeSwarmConfig({
@@ -547,7 +557,7 @@ describe("Adapter conformance: real loopback HTTP transport (127.0.0.1 only)", (
       (_req, res) => sendJson(res, OPENAI_OK),
       async (server) => {
         const entry = openaiEntry({ base_url: `${server.origin}/v1`, params: { max_tokens: 99999 } });
-        const res = await new OpenAiAdapter().complete(textRequest("hi"), entry, makeCtx());
+        const res = await new OpenAiAdapter(fakePolicy(server.origin)).complete(textRequest("hi"), entry, makeCtx());
         assert.equal(server.requests.length, 1);
         assert.equal(server.requests[0].method, "POST");
         assert.equal(server.requests[0].url, "/v1/chat/completions");
@@ -576,7 +586,7 @@ describe("Adapter conformance: real loopback HTTP transport (127.0.0.1 only)", (
         }),
       async (server) => {
         const entry = anthropicEntry({ base_url: server.origin });
-        const res = await new AnthropicAdapter().complete(textRequest("hi"), entry, makeCtx());
+        const res = await new AnthropicAdapter(fakePolicy(server.origin)).complete(textRequest("hi"), entry, makeCtx());
         assert.equal(server.requests[0].url, "/v1/messages");
         assert.equal(server.requests[0].headers["x-api-key"], TEST_KEY);
         assert.equal(server.requests[0].headers["anthropic-version"], "2023-06-01");
@@ -596,7 +606,7 @@ describe("Adapter conformance: real loopback HTTP transport (127.0.0.1 only)", (
         }),
       async (server) => {
         const entry = googleEntry({ base_url: `${server.origin}/v1beta` });
-        const res = await new GoogleAdapter().complete(textRequest("hi"), entry, makeCtx());
+        const res = await new GoogleAdapter(fakePolicy(server.origin)).complete(textRequest("hi"), entry, makeCtx());
         assert.equal(server.requests[0].url, "/v1beta/models/gemini-test:generateContent");
         assert.equal(server.requests[0].headers["x-goog-api-key"], TEST_KEY);
         assert.deepEqual(res.tool_calls, [{ id: "gfc_0", name: "lookup", input: { q: "x" } }]);
@@ -637,7 +647,7 @@ describe("Adapter conformance: real loopback HTTP transport (127.0.0.1 only)", (
         res.end();
       },
       async (server) => {
-        const adapter = new OpenAiAdapter();
+        const adapter = new OpenAiAdapter(fakePolicy(server.origin));
         const entry = openaiEntry({ base_url: `${server.origin}/v1` });
 
         await assert.rejects(
@@ -698,7 +708,7 @@ describe("Adapter conformance: real loopback HTTP transport (127.0.0.1 only)", (
       async (server) => {
         await assert.rejects(
           () =>
-            new OpenAiAdapter().complete(
+            new OpenAiAdapter(fakePolicy(server.origin)).complete(
               textRequest("hi"),
               openaiEntry({ base_url: `${server.origin}/v1` }),
               makeCtx({ timeout_ms: 50 })
@@ -722,7 +732,7 @@ describe("Adapter conformance: real loopback HTTP transport (127.0.0.1 only)", (
       },
       async (server) => {
         const controller = new AbortController();
-        const inflight = new OpenAiAdapter().complete(
+        const inflight = new OpenAiAdapter(fakePolicy(server.origin)).complete(
           textRequest("hi"),
           openaiEntry({ base_url: `${server.origin}/v1` }),
           makeCtx({ abort: controller.signal })
@@ -734,7 +744,7 @@ describe("Adapter conformance: real loopback HTTP transport (127.0.0.1 only)", (
           (e: unknown) => e instanceof SwarmAdapterError && e.code === "timeout" && /abort/i.test(e.message)
         );
         mode = "ok";
-        const after = await new OpenAiAdapter().complete(textRequest("hi"), openaiEntry({ base_url: `${server.origin}/v1` }), makeCtx());
+        const after = await new OpenAiAdapter(fakePolicy(server.origin)).complete(textRequest("hi"), openaiEntry({ base_url: `${server.origin}/v1` }), makeCtx());
         assert.equal(after.text, "ok");
         assert.equal(server.requests.length, 2);
       }
@@ -770,7 +780,8 @@ describe("Adapter conformance: real loopback HTTP transport (127.0.0.1 only)", (
           model_bindings: { tiers: { specialist: "local" } },
           skip_validation_pings: true,
         });
-        const goodResult = await router.validateConfig(good);
+        const approved = createDefaultAdapterRegistry(undefined, fakePolicy(server.origin));
+        const goodResult = await new ModelRouter(approved.registry).validateConfig(good);
         assert.deepEqual(goodResult.errors, []);
         assert.equal(server.requests.length, 0, "validation must not contact the provider");
       }
@@ -854,5 +865,86 @@ describe("Adapter conformance: cancellation and rejection accounting through the
         assert.deepEqual(env.budget.getReserved(), { tokens: 0, cost: 0 });
       }
     );
+  });
+});
+
+describe("Provider destination policy", () => {
+  it("binds native defaults and rejects internal spellings without DNS or secret reads", () => {
+    const policy = new ProviderPolicy();
+    for (const provider of ["anthropic", "google", "openai"]) {
+      assert.equal(policy.check({ provider }), null);
+      assert.match(policy.check({ provider, base_url: "https://example.invalid" })!, /denied/);
+    }
+    assert.match(policy.check({ provider: "openai", api_key_env: "GOOGLE_API_KEY" })!, /denied/);
+    assert.throws(() => new ProviderPolicy({}, [{ env: "TEST_KEY", origin: "http://example.invalid" }]), /HTTPS/);
+    for (const host of ["10.0.0.1", "0xa9fea9fe", "3232235777", "0254.020.2.3",
+      "[::ffff:192.168.1.1]", "[fd00::1]", "[fe80::a]", "[::]", "metadata.google.internal.", "service.local.", "100.64.0.1"]) {
+      assert.ok(policy.check({ provider: "openai_compatible", base_url: `http://${host}/v1` }), host);
+    }
+  });
+
+  it("refuses untrusted models through registration, init, autonomous runs, resume and direct sends", async () => {
+    await withLoopback((_req, res) => sendJson(res, OPENAI_OK), async ({ origin, requests }) => {
+      const { server, coordinator } = createBuildingBlocksServer();
+      const [ct, st] = InMemoryTransport.createLinkedPair();
+      const client = new Client({ name: "binding-test", version: "1" });
+      await Promise.all([server.connect(st), client.connect(ct)]);
+      const entry = { provider: "openai_compatible", model: "test", api_key_env: "AC_CANARY", base_url: origin };
+      const request = "Plan a bake sale";
+      const refused = async (name: string, args: Record<string, unknown>) => {
+        const result = await client.callTool({ name, arguments: args });
+        assert.equal(result.isError, true, JSON.stringify(result));
+        assert.match(JSON.stringify(result.content), /Credential destination denied/);
+        assert.doesNotMatch(JSON.stringify(result.content), /canary-value|Missing environment/i);
+      };
+      try {
+        delete process.env.AC_CANARY;
+        await refused("swarm_register_model", { alias: "bad", ...entry });
+        process.env.AC_CANARY = "canary-value";
+        await refused("swarm_register_model", { alias: "bad", ...entry, skip_validate: true });
+        await refused("swarm_init", { request, specialist_model: entry, skip_validation_pings: true });
+        await refused("swarm_run_autonomous", { request, models: { bad: entry },
+          model_bindings: { tiers: { orchestrator: "bad", team_lead: "bad", specialist: "bad" } } });
+        const checkpoint_path = "credential-binding.json";
+        await coordinator.initSwarm({ request, checkpoint_path, specialist_model: { ...entry, api_key_env: null } });
+        const path = join(process.env.BUILDING_BLOCKS_CHECKPOINT_DIR!, checkpoint_path);
+        const checkpoint = JSON.parse(readFileSync(path, "utf8"));
+        checkpoint.config.models.specialist_default = entry;
+        checkpoint.config.credentials = [{ env: entry.api_key_env, origin }];
+        writeFileSync(path, JSON.stringify(checkpoint));
+        await refused("swarm_resume", { checkpoint_path });
+        for (const provider of ["openai_compatible", "anthropic", "google", "openai"]) {
+          await assert.rejects(coordinator.adapters.get(provider)!.complete(textRequest("hi"), { ...entry, provider }, makeCtx()), /denied/);
+        }
+        assert.equal(requests.length, 0);
+      } finally {
+        delete process.env.AC_CANARY;
+        await client.close();
+        await server.close();
+      }
+    });
+  });
+
+  it("honors scoped operator grants, ignores nested headers and never follows redirects", async () => {
+    await withLoopback((req, res) => {
+      if (req.url?.startsWith("/redirect/")) sendJson(res, {}, 307, { location: "/second" });
+      else sendJson(res, OPENAI_OK);
+    }, async ({ origin, requests }) => {
+      const entry = { provider: "openai_compatible", model: "test", api_key_env: "AC_OPENAI_KEY", base_url: origin,
+        params: { headers: { authorization: "override", host: "example.invalid" }, temperature: 0 } };
+      process.env.AC_OPENAI_KEY = TEST_KEY;
+      for (const opts of [{ credentials: [{ env: entry.api_key_env, origin }] }, { initialModels: { m: entry } },
+        { adapters: createDefaultAdapterRegistry().registry, initialModels: { m: entry } }]) {
+        const { coordinator } = createBuildingBlocksServer(opts);
+        const adapter = coordinator.adapters.get(entry.provider)!;
+        await coordinator.registerModel("allowed", entry);
+        await adapter.complete(textRequest("hi"), entry, makeCtx());
+        assert.equal(requests.at(-1)?.headers.authorization, "Bearer " + TEST_KEY);
+        assert.equal(requests.at(-1)?.headers.host, new URL(origin).host);
+        await assert.rejects(adapter.complete(textRequest("hi"), { ...entry, base_url: origin + "/redirect" }, makeCtx()));
+      }
+      assert.equal(requests.length, 6);
+      assert.ok(requests.every(r => r.url !== "/second"));
+    });
   });
 });
