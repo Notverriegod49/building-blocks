@@ -131,7 +131,7 @@ export async function measure(count: number, observe?: (coordinator: SwarmCoordi
       assert.equal(dependents,count-8);
       assert.equal(stale,change ? 0 : dependents);
     }
-    return { tasks: count, change, dependents, stale, review_batch_size, calls, input, input_per_task: input / count, total: data.total_model_calls, full: full.length / 4,
+    return { tasks: count, omissions: data.change_review?.omitted, change, dependents, stale, review_batch_size, calls, input, input_per_task: input / count, total: data.total_model_calls, full: full.length / 4,
       summary: summary.length / 4,
       discovery: JSON.stringify(discovery).length / 4, checkpoint, ms };
   } finally {
@@ -152,7 +152,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     for (const n of [46, 400]) {
       const result = await measure(n, undefined, 1, undefined, true);
       assert(result.calls.CHANGE_REVIEW.calls <= 28);
-      console.log(n, result.calls.CHANGE_REVIEW);
+      console.log(n, result.calls.CHANGE_REVIEW, "omissions", result.omissions);
     }
   } else if (process.argv.includes("--change")) {
     for (const n of [46,400]) for (const enabled of [false,true]) console.log(JSON.stringify(await measure(n,undefined,1,enabled)));

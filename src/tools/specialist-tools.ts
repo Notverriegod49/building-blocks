@@ -157,8 +157,8 @@ export async function callTool(
         const output = await ws.run(command, signal);
         if (tracked && !ws.unsafe && await ws.snapshot(after).catch(() => undefined)) {
           const paths = [...new Set([...before.keys(), ...after.keys()])].filter(p => before.get(p) !== after.get(p));
-          changes.paths = paths.slice(0, 256);
-          changes.omitted = paths.length - (changes.paths as string[]).length;
+          changes.paths = paths.slice(0, 256).map(p => redactSecrets(p));
+          changes.omitted = Math.max(0, paths.length - 256);
         }
         return output;
       });

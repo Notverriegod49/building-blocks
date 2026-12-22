@@ -1317,7 +1317,11 @@ async function dispatchWave(
           }
         }
         const contractInputs = collectUpstreamArtifacts(sw, teamId);
+        // A cross-file finding on public code may quote a private peer.
+        const privateFix = state.change_review && Object.values(state.change_review.replacements).includes(taskIds[index]!) &&
+          Object.values(sw.tasks).some(t => t.spec.private);
         const spec = {
+          ...(privateFix ? { private: true } : {}),
           objective: task.objective,
           output_spec: task.output_spec,
           acceptance: task.acceptance,
@@ -1795,15 +1799,16 @@ async function fixFindings(ctx: RunContext, findings: Finding[]) {
   const exhausted = state.rework_rounds >= ctx.opts.max_rework_rounds ||
     teams.some(id => owners.filter(t => t.team_id === id).length > leadCapacity(ctx, id) ||
       (state.lead_rounds[id] ?? 1) > ctx.opts.max_lead_rounds);
-  // A mixed private review can contain private context even in a public file's finding.
-  if (exhausted || (!sw.config.privacy?.default_private && Object.values(sw.tasks).some(t => t.spec.private))) {
+  if (exhausted) {
     state.status = "terminated";
     const reason = findings.length + " blocking change findings remain. See change_review.blocking. " +
-      (exhausted ? "Rework capacity exhausted." : "Private findings require human handling.");
+      "Rework capacity exhausted.";
     terminateWithEvidence(ctx, reason, reason);
     return false;
   }
   state.rework_rounds++;
+  state.change_review!.complete = false;
+  state.change_review!.fixingFiles = [...new Set(findings.map(f => f.file))];
   state.change_review!.fixing = [...new Set(findings.map(f => f.pass))];
   state.pending_rework = teams;
   invalidateStaleApprovals(state, true);
@@ -1818,7 +1823,7 @@ async function fixFindings(ctx: RunContext, findings: Finding[]) {
       tasks: teamOwners.map(t => ({
         specialist_role: t.specialist_role, agent_id: t.agent_id, depends_on: [t.task_id],
         objective: "Return a corrected replacement for " + t.task_id + ". " + request.instruction,
-        output_spec: t.spec.output_spec, acceptance: t.spec.acceptance,
+        output_spec: t.spec.output_spec, acceptance: t.spec.acceptance, constraints: t.spec.constraints,
         inputs: { untrusted_findings: findings.filter(f => f.task_id === t.task_id).slice(0, 12) },
       })) };
     validateLeadBatch(ctx, team_id, decision);

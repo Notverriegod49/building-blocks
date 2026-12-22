@@ -25,6 +25,8 @@ export interface ChangeReview {
   omitted: number;
   complete: boolean;
   windows?: Record<string, string>;
+  hashes?: Record<string, string>;
+  fixingFiles?: string[];
   fixing?: Scope[];
 }
 export function report(state: ChangeReview) {
@@ -87,6 +89,7 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
     if (state.skipped.length < 20) state.skipped.push(redactSecrets(reason).slice(0, 340));
   }
   const files: Source[] = [];
+  const history = new Map<string, TaskRecord[]>();
   function add(file: Source) {
     if (file.text.length > 20000) skip("Oversized file: " + file.file);
     else files.push(file);
@@ -127,15 +130,19 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
     for (const task of tasks) {
       if (replaced.has(task.task_id)) continue;
       let current = task;
+      const authors = [task];
       for (let i = 0; state.replacements[current.task_id] && i < tasks.length; i++) {
         const next = sw.tasks[state.replacements[current.task_id]];
         if (next?.status !== "accepted") break;
+        authors.push(next);
         current = next;
       }
+      history.set(current.task_id, authors);
       const data = redactData(current.envelope?.deliverable) as { path?: string; source?: string };
       const path = typeof data?.path === "string" ? data.path : "";
       const file = path && !files.some(f => f.file === path) && !path.startsWith("deliverable/") ? path : "deliverable/" + task.task_id;
-      const text = typeof data === "string" ? data : typeof data?.source === "string" ? data.source : JSON.stringify(data ?? null);
+      const sourceOnly = typeof data?.source === "string" && Object.keys(data).every(k => k === "source" || k === "path");
+      const text = typeof data === "string" ? data : sourceOnly ? data.source! : JSON.stringify(data ?? null);
       add({ file, task_id: current.task_id, team: task.team_id, text });
     }
   }
@@ -150,9 +157,12 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
   const results: Finding[] = [];
   const covered = new Set<string>();
   const prior = state.findings;
+  const fixingFiles = new Set(state.fixingFiles);
   const active = new Set<string>();
   const windows: Record<string, string> = {};
+  const hashes: Record<string, string> = {};
   async function review(pass: Scope, batch: Source[]) {
+    for (const f of batch) hashes[sha256(f.file)] ??= sha256(f.text);
     const teams = new Set(batch.map(f => f.team));
     const contracts = [];
     for (const c of Object.values(sw.blackboard.contracts)) {
@@ -161,7 +171,7 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
       else skip(pass + " contract " + c.contract_id);
     }
     const context = redactData({ pass, conventions, contracts, files: batch });
-    const authors = ws ? Object.values(sw.tasks) : batch.map(f => sw.tasks[f.task_id]);
+    const authors = ws ? Object.values(sw.tasks) : batch.flatMap(f => history.get(f.task_id)!);
     // A successor with identical output must not erase a defect or buy another verdict.
     const key = sha256(JSON.stringify([pass, conventions, contracts, batch.map(({ file, team, text }) => [file, team, text])]));
     const window = sha256(JSON.stringify([pass, conventions, contracts, batch.map(f => [f.team, f.file])]));
@@ -170,6 +180,7 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
     // For an owner correction, revisit passes that raised defects. New window
     // membership or changed conventions always require a fresh review.
     if (!state.cache[key] && previous && state.fixing && !state.fixing.includes(pass) &&
+        batch.every(f => fixingFiles.has(f.file) || state.hashes?.[sha256(f.file)] === hashes[sha256(f.file)]) &&
         state.cache[previous]?.length === 0) {
       state.cache[key] = [];
     }
@@ -229,8 +240,10 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
   }
   for (const pass of state.passes) await pack(pass, mixed, 4);
   for (const key of Object.keys(state.cache)) if (!active.has(key)) delete state.cache[key];
+  state.hashes = hashes;
   state.windows = windows;
   delete state.fixing;
+  delete state.fixingFiles;
   state.complete = !state.omitted;
   save();
   return state.findings.filter(f => f.severity !== "minor");
