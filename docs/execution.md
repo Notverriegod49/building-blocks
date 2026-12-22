@@ -192,3 +192,24 @@ For manual `swarm_merge`, include this entry in `gate_results`. A false overall 
 ```
 
 Autonomous results carry `model_asserted` and manual results carry `host_asserted`. Neither qualifies for either minimum trust policy. Reasons are redacted and limited to 500 characters. A judgment can be wrong even when its format is valid.
+
+### Compare old and new behaviour
+
+Run `node docs/examples/compare/compare.mjs` from the repository root. The [driver](examples/compare/compare.mjs) compares two word splitters on the same five strings. A mismatch or uncaught error exits nonzero. Matching these fixtures says nothing about other inputs.
+
+For a required comparison, put the example checkout at `/work/project`. In the operator config set an absolute execution root and a fixed command (substitute your own absolute root and Node executable).
+
+```json
+{"execution":{"root":"/work","commands":{"compare":{"argv":["/usr/bin/node","docs/examples/compare/compare.mjs"],"timeout_ms":20000}}}}
+```
+
+Pass this fragment to `swarm_init` or autonomous initialization. Use the same execution settings on resume.
+
+```json
+{"execution":{"workspace":"project","required_gates":[
+  {"gate_id":"parity","owner":"orchestrator","criteria":["Same words on every fixture"],
+   "check":{"type":"command","command":"compare"}}
+]}}
+```
+
+For your own migration, pin the old version, protect the driver and fixtures from edits and change the candidate import to the new build. Isolate versions in separate processes if they mutate shared state. Fix clocks and seeds when needed. Review intentional differences explicitly. Both versions execute with command permissions, so use a disposable sandbox for untrusted code.

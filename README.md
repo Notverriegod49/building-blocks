@@ -385,6 +385,8 @@ The default session allows 4 concurrent background runs, 32 pending and 128 reta
 
 A partial result has `partial: true` and `delivered: false`. Both flags are false when nothing qualifies. Only `delivered: true` means full delivery. With this option, integration round exhaustion pauses the run. Continue with a higher `max_integration_rounds` after addressing missing work. Explicit termination, failures and hard budget stops remain final. Without this option, termination retains the original diagnostic results.
 
+[Compare old and new behaviour](docs/execution.md#compare-old-and-new-behaviour) with a required command gate over shared fixtures.
+
 **Test reports.** A required command gate can check [JUnit XML or JSON counts](docs/execution.md#suite-reports) as well as the exit code.
 
 **Rubric gates.** Use [named criteria](docs/execution.md#rubric-gates) for quality judgments. The runtime checks each score. These gates never satisfy minimum trust.

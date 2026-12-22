@@ -696,3 +696,13 @@ it("requires complete host rubric scores even without strict evidence", async t 
   assert.throws(() => merge(false), /Failed criteria/);
   assert.equal(merge(true).gate_results[0].trust, "host_asserted");
 });
+
+it("runs the documented comparison and detects a changed candidate", t => {
+  const dir = fs.mkdtempSync(path.join(tmpdir(), "compare-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.cpSync("docs/examples/compare", dir, { recursive: true });
+  const compare = () => execFileSync(process.execPath, ["compare.mjs"], { cwd: dir, encoding: "utf8", stdio: "pipe" });
+  assert.match(compare(), /Matched 5 fixtures/);
+  fs.writeFileSync(path.join(dir, "new.mjs"), "export const words = text => text.split(' ');");
+  assert.throws(compare, /Word list differs/);
+});

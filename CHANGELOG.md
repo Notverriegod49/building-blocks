@@ -6,6 +6,8 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ### Added
 
+- Runnable old and new behaviour comparison in `docs/examples/compare`.
+
 - Rubric gates with per-criterion judgments, model or host attribution and runtime scoring.
 
 - Command gates can require fresh JUnit XML or JSON test counts and enforce thresholds.
