@@ -301,7 +301,7 @@ describe("MCP sampling round trip: fully automatic orchestration across all tier
           complexity: "M",
           ...HOST_BINDINGS,
           budgets: { token_budget_total: 400000, cost_ceiling: 1000 },
-          limits: { max_concurrent_specialists: 4, max_review_rounds: 3, token_budget_total: 400000, timeout_seconds_per_task: 30 },
+          limits: { review_batch_size: 1, max_concurrent_specialists: 4, max_review_rounds: 3, token_budget_total: 400000, timeout_seconds_per_task: 30 },
         },
       });
       const data = toolJson(res);

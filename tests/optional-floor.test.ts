@@ -353,7 +353,7 @@ describe("Strict autonomous planning: default approve_suggested for a descriptiv
         },
         model_bindings: { tiers: { orchestrator: MOCK_ALIAS, team_lead: MOCK_ALIAS, specialist: MOCK_ALIAS } },
         budgets: { token_budget_total: 200000, cost_ceiling: 1000 },
-        limits: { max_concurrent_specialists: 8, token_budget_total: 200000 },
+        limits: { review_batch_size: 1, max_concurrent_specialists: 8, token_budget_total: 200000 },
         skip_validation_pings: true,
       },
     });

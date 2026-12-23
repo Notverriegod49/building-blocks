@@ -647,6 +647,8 @@ export interface AutonomyState {
   }>;
   lead_plans: Record<string, LeadTask[]>;
   lead_dispatched: Record<string, number[]>;
+  /** Plan indices from batches that said which upstream work each task needs. */
+  chose_upstream?: Record<string, number[]>;
   lead_task_ids: Record<string, Array<string | null>>;
   mailbox_cursors: Record<string, number>;
   human_gates: Record<string, { signed_decision?: string; passed: boolean; notes?: string; rework_round?: number }>;

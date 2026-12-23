@@ -77,9 +77,12 @@ function fixture(opts: {
   return { c, run, reviews };
 }
 
-it("defaults to singles, rejects oversized limits and never waits for a dependent", async () => {
+it("defaults to batches, allows singles, rejects oversized limits and never waits for a dependent", async () => {
+  const batched = fixture();
+  assert.equal((await batched.run(0)).status, "delivered");
+  assert.deepEqual(batched.reviews.map(r => r.objectives.length), [3]);
   const single = fixture();
-  assert.equal((await single.run(0)).status, "delivered");
+  assert.equal((await single.run(1)).status, "delivered");
   assert.deepEqual(single.reviews.map(r => r.objectives.length), [1, 1, 1]);
   await assert.rejects(fixture().run(5), /review_batch_size/);
   const { run, reviews } = fixture({ assignments: [tasks[0], tasks[1], { ...tasks[2], depends_on_local: [0] }] });
@@ -133,12 +136,15 @@ it("maps reversed mixed verdicts by identity and re-reviews a revision alone", a
   assert.equal(c.eventPage(r.swarm_id, 0, 10, "review_recorded").events.length, 4);
 });
 
-it("splits by context without shortening the payload", async () => {
-  const { run, reviews } = fixture({ payload: 42000 });
-  const r = await run();
-  assert.equal(r.status, "delivered", r.failure_reason ?? "");
-  assert.deepEqual(reviews.map(r => r.objectives.length), [2, 1]);
-  for (const review of reviews) assert.equal(review.text.split("x".repeat(42000) + "end").length - 1, review.objectives.length);
+it("splits by context and by size without shortening the payload", async () => {
+  const small = { local: { ...init.models.local, context_window: 8_000 } };
+  for (const [payload, models] of [[8_000, small], [15_000, init.models]] as const) {
+    const { run, reviews } = fixture({ payload });
+    const r = await run(4, { models });
+    assert.equal(r.status, "delivered", r.failure_reason ?? "");
+    assert.deepEqual(reviews.map(r => r.objectives.length), [2, 1], `${payload} characters`);
+    for (const review of reviews) assert.equal(review.text.split("x".repeat(payload) + "end").length - 1, review.objectives.length);
+  }
 });
 
 it("refuses an unfunded review before sending its large prompt", async () => {

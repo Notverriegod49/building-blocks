@@ -877,7 +877,7 @@ async function runXl(staffing?: { target_teams: number; target_specialists: numb
       models: XL_MODELS,
       model_bindings: XL_BINDINGS,
       budgets: { token_budget_total: 400000, cost_ceiling: 1000 },
-      limits: { max_concurrent_specialists: 8, max_review_rounds: 3, token_budget_total: 400000, timeout_seconds_per_task: 30 },
+      limits: { review_batch_size: 1, max_concurrent_specialists: 8, max_review_rounds: 3, token_budget_total: 400000, timeout_seconds_per_task: 30 },
       skip_validation_pings: true,
     },
   });

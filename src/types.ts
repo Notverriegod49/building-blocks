@@ -648,6 +648,8 @@ export interface TaskRecord {
   questions?: string[];
   intent_id?: string;
   update_receipts?: string[];
+  /** Updates from teams on the same kind of work that this attempt has received. */
+  crew_updates?: number;
   authors?: Array<{ agent_id: string; alias: string; family: string | null; model_key: string }>;
   task_id: string;
   swarm_id: string;
@@ -885,6 +887,8 @@ export interface SwarmRecord {
     gates: AcceptanceGate[];
     /** The profile's tool limits, when it has any. An empty list is a role without one. */
     tool_limits?: ToolLimit[];
+    /** The same for the profile that the plan names, recorded when the plan is accepted. */
+    plan_tool_limits?: ToolLimit[];
   };
   reference_material: string[];
   constraints?: {

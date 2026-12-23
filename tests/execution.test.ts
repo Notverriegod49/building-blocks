@@ -564,9 +564,13 @@ describe("resume", () => {
     limited.team_templates.push({ ...structuredClone(dev), team_id: "readers", produces: ["notes"], specialists: [{ ...dev.specialists[0], tool_allowlist: ["fs_read"] }] });
     Object.assign(limited, { profile_id: "limited", integration_order: ["dev", "readers"] });
     env.coordinator.profiles.registerCustom(limited);
-    const start = async (change: (plan: any) => void) => {
+    const open = structuredClone(limited);
+    open.profile_id = "open";
+    for (const team of open.team_templates) team.specialists[0].tool_allowlist = [];
+    env.coordinator.profiles.registerCustom(open);
+    const start = async (change: (plan: any) => void, profile_hint = "limited") => {
       const name = `limits-${Date.now()}-${Math.random().toString(36).slice(2)}.json`;
-      const { swarm_id, suggested_plan } = await env.coordinator.initSwarm({ ...env.init, request: "coding", profile_hint: "limited", complexity: "M", checkpoint_path: name });
+      const { swarm_id, suggested_plan } = await env.coordinator.initSwarm({ ...env.init, request: "coding", profile_hint, complexity: "M", checkpoint_path: name });
       change(suggested_plan);
       env.coordinator.submitPlan(suggested_plan!);
       env.coordinator.spawnTeam(swarm_id);
@@ -581,6 +585,7 @@ describe("resume", () => {
     const kept = { dev: ["fs_write"], readers: ["fs_read"] };
     assert.deepEqual(await start(() => {}), [kept, kept]);
     assert.deepEqual(await start((plan) => { plan.profile_id = "made_up"; }), [kept, kept]);
+    assert.deepEqual(await start((plan) => { plan.profile_id = "limited"; }, "open"), [kept, kept], "The plan's own profile is gone after the resume.");
     const renamed = { dev: ["fs_write"], helpers: [] };
     assert.deepEqual(await start((plan) => {
       plan.teams[1].team_id = "helpers";

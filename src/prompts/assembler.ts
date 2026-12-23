@@ -160,7 +160,7 @@ export function assembleOrchestratorPrompt(opts: {
     "",
     "# [L3] YOUR RESPONSIBILITIES",
     '1. Define what "done" looks like (deliverables + acceptance criteria).',
-    "2. Decide which teams are needed and who leads each one. Ensure enough teams and specialists are staffed for the task complexity.",
+    "2. Decide which teams are needed and who leads each one. Staff what the work needs, and no more.",
     "3. Write interface contracts so teams can work in parallel without collisions.",
     "4. Monitor progress via the blackboard. Intervene when teams are blocked or drift.",
     "5. Integrate team deliverables and run the final quality gate.",

@@ -46,7 +46,7 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 - Command gates can require fresh JUnit XML or JSON test counts and enforce thresholds.
 
-- Optional autonomous `limits.review_batch_size` (1 to 4, default 1), with per-task review evidence, context checks and single-review fallback. The efficiency benchmark compares both modes.
+- Autonomous `limits.review_batch_size` (1 to 4), with per-task review evidence, context checks and single-review fallback. The efficiency benchmark compares both modes.
 - Author checks across task versions, review provenance in status and optional `review_policy: "different_family"` for autonomous reviews. Manual reviewer identities are caller assertions.
 - Optional gate `teams` for partial delivery. Failed or unverified scoped gates exclude covered teams and downstream work.
 - Optional `minimum_gate_trust` for planning, delivery and resume. Resuming needs the same policy again.
@@ -70,6 +70,7 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 - **Smaller swarms by default.** Small and medium software projects leave out departments the request doesn't mention, and their staffing floors are lower. A team no longer expects work from a team that isn't in the plan. Planners and leads are asked for the fewest teams and tasks that fit. Set `complexity`, `staffing` or `must_include_teams` for more.
 - Requests to change existing code now use `code_change` instead of `software_project`. Set `profile_hint` to keep the old choice. An `S` change by one team skips the planning call when nothing needs deciding.
 - Tool results are compact JSON without indentation. A `swarm_init` result with a software plan fell from about 3,980 to 2,750 estimated tokens.
+- Autonomous leads review up to four ready tasks per call. Set `limits.review_batch_size` to 1 for single reviews.
 - The model alias `host` is reserved for the connected app's own model.
 - Tool definitions are about 20% smaller. Calls are checked as before.
 - Autonomous runs with only `specialist_model` use it for the planner and leads when the client can't run model calls. They used to fail there.
