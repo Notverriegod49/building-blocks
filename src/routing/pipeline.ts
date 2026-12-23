@@ -1406,12 +1406,15 @@ export class CallPipeline {
       }
       if (ctx.abort.aborted) throw abortedError();
 
-      // Messages sent along with the report don't need another turn, unless one fails.
+      // Messages sent along with the report don't need another turn, unless one fails or a teammate has news.
       const sent = new Map<ToolCall, unknown>();
+      let news: string | undefined;
       const others = response.tool_calls.filter((tc) => tc.name !== SUBMIT_TOOL);
       if (strategy === "tool_submit" && others.length === response.tool_calls.length - 1 && others.every((tc) => callbacks.sendsOnly?.(tc))) {
         for (const tc of others) sent.set(tc, await callbacks.toolExecutor(tc));
-        if ([...sent.values()].every((r) => !(r as { error?: unknown } | undefined)?.error)) {
+        if (ctx.abort.aborted) throw abortedError();
+        news = callbacks.peerDigest?.() ?? "";
+        if (!news && [...sent.values()].every((r) => !(r as { error?: unknown } | undefined)?.error)) {
           response = { ...response, tool_calls: response.tool_calls.filter((tc) => tc.name === SUBMIT_TOOL) };
           break;
         }
@@ -1444,7 +1447,7 @@ export class CallPipeline {
         });
       }
 
-      const peerData = callbacks.peerDigest?.();
+      const peerData = news ?? callbacks.peerDigest?.();
       if (peerData) req.messages.push({ role: "user", content: [{ type: "text", text: peerData }] });
 
       // Leave room to report instead of losing the work to the iteration cap.
