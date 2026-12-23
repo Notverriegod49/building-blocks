@@ -4,6 +4,9 @@
  *
  *   npx --no-install tsx scripts/live-swarm.ts google --input 3 --output 15 --cap 3 --out result.json
  *
+ * Add --scenario same-file for a smaller run: two agents fix different functions
+ * in one file at the same time, each in a private copy that merges on acceptance.
+ *
  * --input and --output are the model's prices per million tokens. The store team
  * picks new names that the client team needs, so somebody has to speak up.
  */
@@ -74,6 +77,43 @@ const PROFILE: RoleProfile = {
   min_staffing: { S: floor, M: floor, L: floor, XL: floor },
 };
 
+interface Scenario { files: Record<string, string>; request: string; profile: RoleProfile; roles: string[]; isolation?: "task" }
+const TEXT_FILES = {
+  "text.mjs": `/** Lowercase words joined by single hyphens, with none at either end. */
+export function slugify(text) {
+  return text.toLowerCase().replace(" ", "-");
+}
+
+/** Minutes to read a text at 200 words a minute, rounded up. Empty text takes 0. */
+export function readingMinutes(text) {
+  return Math.round(text.split(" ").length / 200);
+}
+`,
+  "test.mjs": `import { slugify, readingMinutes } from "./text.mjs";
+const checks = {
+  slugify: [[slugify("  Hello,  Big World! "), "hello-big-world"], [slugify("a--b"), "a-b"], [slugify("!!"), ""]],
+  readingMinutes: [[readingMinutes(""), 0], [readingMinutes("one two"), 1], [readingMinutes("a\\n b ".repeat(200)), 2], [readingMinutes(" a ".repeat(200)), 1]],
+};
+for (const [name, pairs] of Object.entries(checks)) {
+  const bad = pairs.filter(([got, want]) => got !== want);
+  console.log(name + (bad.length ? " FAILED: " + JSON.stringify(bad.map(([got, want]) => ({ got, want }))) : " ok"));
+  if (bad.length) process.exitCode = 1;
+}
+`,
+};
+const TEXT_TEAM = team("text", ["text.mjs"], 2, ["text_helpers"], []);
+const FLOOR = { min_teams: 1, min_specialists: 2 };
+export const SCENARIOS: Record<string, Scenario> = {
+  teams: { files: FILES, request: REQUEST, profile: PROFILE, roles: ["store_coder", "client_coder"] },
+  "same-file": {
+    files: TEXT_FILES, roles: ["text_coder"], isolation: "task",
+    request: `Fix both functions in text.mjs so they match their comments. Give each function to a different developer. They work at the same time, each in a private copy, and the runtime merges accepted work.
+Each developer changes only their own function and leaves the rest of the file exactly as it is. Don't edit test.mjs. The "test" command reports each function separately, so in a private copy the other function still fails. That is expected.`,
+    profile: { ...PROFILE, profile_id: "live_same_file", keywords: ["text"], team_templates: [TEXT_TEAM], integration_order: ["text"],
+      orchestrator_persona: "You run one small team.", min_staffing: { S: FLOOR, M: FLOOR, L: FLOOR, XL: FLOOR } },
+  },
+};
+
 /** Refuse a request that could take spending past the cap, counting requests in flight at their worst case. */
 export function dollarCap(adapter: ProviderAdapter, price: { input: number; output: number }, cap: number) {
   const usage = { spent: 0, held: 0, calls: 0, input: 0, output: 0, replies: [] as string[] };
@@ -110,32 +150,33 @@ export function dollarCap(adapter: ProviderAdapter, price: { input: number; outp
   return { wrapped, usage };
 }
 
-export async function liveSwarm(entry: ModelEntry, price: { input: number; output: number }, cap: number, adapter?: ProviderAdapter) {
+export async function liveSwarm(entry: ModelEntry, price: { input: number; output: number }, cap: number, adapter?: ProviderAdapter, scenario = SCENARIOS.teams) {
+  const { files, profile } = scenario;
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(tmpdir(), "live-swarm-")));
   const app = path.join(root, "app");
   fs.mkdirSync(app);
-  for (const [name, text] of Object.entries(FILES)) fs.writeFileSync(path.join(app, name), text);
+  for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(app, name), text);
   try {
     const { registry } = createDefaultAdapterRegistry();
     const { wrapped, usage } = dollarCap(adapter ?? registry.get(entry.provider)!, price, cap);
     registry.register(wrapped);
     const { coordinator } = createBuildingBlocksServer({ adapters: registry,
       execution: { root, commands: { test: { argv: [process.execPath, "test.mjs"], timeout_ms: 20_000 } } } });
-    coordinator.profiles.register(structuredClone(PROFILE));
+    coordinator.profiles.register(structuredClone(profile));
     const tools = ["fs_list", "fs_read", "fs_search", "fs_write", "run_command"];
     const started = Date.now();
     const run = await runAutonomousSwarm(coordinator, {
-      request: REQUEST, profile_hint: PROFILE.profile_id, complexity: "M", max_model_calls: 120, max_integration_rounds: 3, max_rework_rounds: 1,
+      request: scenario.request, profile_hint: profile.profile_id, complexity: "M", max_model_calls: 120, max_integration_rounds: 3, max_rework_rounds: 1,
       init: {
         models: { live: capped(entry, 0).entry }, model_bindings: { tiers: { orchestrator: "live", team_lead: "live", specialist: "live" } },
         budgets: { token_budget_total: 2_000_000 },
-        execution: { workspace: "app", allow: { store_coder: tools, client_coder: tools },
+        execution: { workspace: "app", allow: Object.fromEntries(scenario.roles.map(role => [role, tools])), isolation: scenario.isolation,
           required_gates: [{ gate_id: "tests_pass", owner: "orchestrator", criteria: ["The test command passes"], check: { type: "command", command: "test" } }] },
       },
     });
     const sw = coordinator.getSwarm(run.swarm_id);
-    const testUnchanged = fs.readFileSync(path.join(app, "test.mjs"), "utf8") === FILES["test.mjs"];
-    fs.writeFileSync(path.join(app, "test.mjs"), FILES["test.mjs"]);
+    const testUnchanged = fs.readFileSync(path.join(app, "test.mjs"), "utf8") === files["test.mjs"];
+    fs.writeFileSync(path.join(app, "test.mjs"), files["test.mjs"]);
     // Agents wrote this code, so run it without this process's environment and keys.
     const check = await runCommand({ argv: [process.execPath, "test.mjs"], timeout_ms: 20_000 }, app);
     const independent = check.ok ? "passed" : `${check.error ?? ""} ${check.output}`.slice(0, 600);
@@ -148,11 +189,11 @@ export async function liveSwarm(entry: ModelEntry, price: { input: number; outpu
         read_by: tasks.filter(t => t.update_receipts?.includes(u.id)).map(t => t.agent_id) })),
       dropped: sw.events.filter(e => e.type === "update_dropped").map(e => e.payload),
       tasks: tasks.map(t => ({ agent: t.agent_id, status: t.status, objective: t.spec.objective, depends_on: t.spec.depends_on,
-        attempts: t.execution_attempts, reviews: t.reviews, start: Date.parse(t.started_at ?? "") - started, end: Date.parse(t.completed_at ?? "") - started })),
+        attempts: t.execution_attempts, reviews: t.reviews, changes: t.workspace_changes, start: Date.parse(t.started_at ?? "") - started, end: Date.parse(t.completed_at ?? "") - started })),
       tools: (sw.tool_log ?? []).map(l => ({ agent: l.agent_id, tool: l.tool, ok: l.ok, path: l.detail?.path })),
       errors: sw.call_logs.filter(l => l.error).map(l => l.error), issues: run.top_issues,
       replies: usage.replies,
-      files: Object.fromEntries(Object.keys(FILES).map(name => [name, fs.readFileSync(path.join(app, name), "utf8")])),
+      files: Object.fromEntries(Object.keys(files).map(name => [name, fs.readFileSync(path.join(app, name), "utf8")])),
     };
   } finally {
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -161,13 +202,14 @@ export async function liveSwarm(entry: ModelEntry, price: { input: number; outpu
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
-    input: { type: "string" }, output: { type: "string" }, cap: { type: "string" }, out: { type: "string" } } });
+    input: { type: "string" }, output: { type: "string" }, cap: { type: "string" }, out: { type: "string" }, scenario: { type: "string", default: "teams" } } });
   const configured = configuredProviders(process.env);
   const [input, output, cap] = [values.input, values.output, values.cap].map(Number);
   if (!Object.hasOwn(configured, positionals[0]) || ![input, output, cap].every(n => Number.isFinite(n) && n > 0)) {
     throw new Error("Name one configured provider and give --input, --output and --cap in dollars.");
   }
-  const result = JSON.stringify(await liveSwarm(configured[positionals[0]], { input, output }, cap), null, 2);
+  if (!Object.hasOwn(SCENARIOS, values.scenario)) throw new Error("Scenarios: " + Object.keys(SCENARIOS).join(", "));
+  const result = JSON.stringify(await liveSwarm(configured[positionals[0]], { input, output }, cap, undefined, SCENARIOS[values.scenario]), null, 2);
   if (values.out) fs.writeFileSync(values.out, result);
   console.log(result.replace(/"replies": \[[\s\S]*?\n  \],\n/, ""));
 }
