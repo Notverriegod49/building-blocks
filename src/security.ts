@@ -171,10 +171,63 @@ export function redactData(value: unknown): unknown {
   return redactValue(value, literalSecrets());
 }
 
-/** Detached JSON tree for comparison across mutations, built during the redaction pass. */
-export function checkpointSnapshot(value: unknown): unknown {
-  return redactValue(value, literalSecrets(), true);
+const snapshotLiterals = new WeakMap<object, [string, string][]>();
+
+/**
+ * Detached JSON tree for comparison across mutations, built during the redaction pass. Parts that did not
+ * change since the previous snapshot are that snapshot's own objects, so a comparison can skip them.
+ */
+export function checkpointSnapshot(value: unknown, previous?: object): unknown {
+  const literals = literalSecrets(), before = previous && snapshotLiterals.get(previous);
+  // Text that was clean before may hold a secret that was set since.
+  const same = before?.length === literals.length && before.every(([secret], i) => secret === literals[i][0]);
+  const snapshot = same ? snapshotSince(value, previous, literals) : redactValue(value, literals, true);
+  if (snapshot && typeof snapshot === "object") snapshotLiterals.set(snapshot, literals);
+  return snapshot;
 }
+
+/** The same tree as redactValue(value, literals, true), reusing unchanged parts of an earlier one. */
+function snapshotSince(value: unknown, previous: unknown, literals: [string, string][]): unknown {
+  // Equal text already went through these patterns and secrets.
+  if (value === previous && typeof value !== "object") return value;
+  if (typeof value === "string") return redactText(value, literals);
+  if (!value || typeof value !== "object") return value;
+  if (!previous || typeof previous !== "object" || Array.isArray(previous) !== Array.isArray(value)) return redactValue(value, literals, true);
+  if (Array.isArray(value)) {
+    const old = previous as unknown[];
+    let result: unknown[] | undefined = value.length === old.length ? undefined : [];
+    for (let i = 0; i < value.length; i++) {
+      const item = snapshotSince(value[i], old[i], literals);
+      if (!result && item !== old[i]) result = old.slice(0, i);
+      result?.push(item);
+    }
+    return result ?? old;
+  }
+  const old = previous as Record<string, unknown>;
+  const names: string[] = [], items: unknown[] = [];
+  let changed = false;
+  for (const key in value) {
+    if (!Object.hasOwn(value, key)) continue;
+    // Renamed keys can collide, which needs the full pass.
+    if (redactText(key, literals) !== key) return redactValue(value, literals, true);
+    const raw = (value as Record<string, unknown>)[key];
+    if (raw === undefined) continue;
+    const item = typeof raw === "string" && isSecretKey(key) ? "[REDACTED]" : snapshotSince(raw, old[key], literals);
+    if (item !== old[key]) changed = true;
+    names.push(key);
+    items.push(item);
+  }
+  if (!changed) {
+    let count = 0;
+    for (const _ in old) count++;
+    if (count === names.length) return old;
+  }
+  const result: Record<string, unknown> = Object.create(null);
+  for (let i = 0; i < names.length; i++) result[names[i]] = items[i];
+  return result;
+}
+
+const isSecretKey = (key: string) => /^(?:api[_-]?key|authorization|token|secret|(?:\w+_)?secret_access_key)$/i.test(key);
 
 function redactValue(value: unknown, literals: [string, string][], snapshot = false): unknown {
   if (typeof value === "string") return redactText(value, literals);
@@ -198,7 +251,7 @@ function redactValue(value: unknown, literals: [string, string][], snapshot = fa
       counts.set(base, n);
       name = base + n;
     }
-    result[name] = typeof item === "string" && /^(?:api[_-]?key|authorization|token|secret|(?:\w+_)?secret_access_key)$/i.test(key)
+    result[name] = typeof item === "string" && isSecretKey(key)
       ? "[REDACTED]" : redactValue(item, literals, snapshot);
     if (snapshot && item === undefined) (omitted ??= []).push(name);
     if (name !== key || item !== result[name]) changed = true;

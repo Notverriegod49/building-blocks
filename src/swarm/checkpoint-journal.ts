@@ -112,10 +112,10 @@ function syncDirectory(base: string): void {
 }
 
 export function saveCheckpoint(base: string, sw: SwarmRecord): void {
-  const snapshot = checkpointSnapshot(sw) as Tree;
   const autonomy = sw.blackboard.kv.autonomy as { status?: string } | undefined;
   const portable = sw.final || (autonomy?.status && autonomy.status !== "running");
   const cursor = active.get(sw);
+  const snapshot = checkpointSnapshot(sw, cursor?.snapshot) as Tree;
   if (cursor) {
     // If the file was edited, replaced or deleted, records can't follow it.
     // The lock is still ours and the state is complete, so write a new base.
