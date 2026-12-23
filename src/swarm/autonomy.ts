@@ -1234,6 +1234,12 @@ function runLeadLoop(ctx: RunContext, teamId: string, forceFollowUp = false): Pr
   return run;
 }
 
+/** Teams that never started because the work they come after wasn't accepted. They try again next to any rework. */
+function deferredTeams({ sw, state }: RunContext, except: string[]): string[] {
+  return (sw.blackboard.plan?.teams ?? []).filter((t) => t.after?.length && !except.includes(t.team_id) &&
+    state.lead_rounds[t.team_id] === undefined && !state.lead_plans[t.team_id]?.length).map((t) => t.team_id);
+}
+
 async function leadLoop(ctx: RunContext, teamId: string, forceFollowUp: boolean): Promise<void> {
   // Let sibling loops register, so this lead can see which teams are working.
   await Promise.resolve();
@@ -1248,11 +1254,13 @@ async function leadLoop(ctx: RunContext, teamId: string, forceFollowUp: boolean)
 
   // Its plan says to start only when these teams' work is accepted.
   const first = sw.blackboard.plan?.teams.find((t) => t.team_id === teamId)?.after ?? [];
-  if (first.length && !state.lead_plans[teamId]?.length) {
+  if (first.length) {
+    // Also before rework, so a team never builds on work that is being replaced.
     await waitForTeams(ctx, teamId, first.filter((id) => ctx.leads.has(id)));
     if (sw.final) return;
+    state.escalations = state.escalations.filter((e) => e.team_id !== teamId || !e.reason.startsWith("not_started:"));
     const unfinished = first.filter((id) => sw.teams[id]?.status !== "completed");
-    if (unfinished.length) {
+    if (unfinished.length && (!state.lead_plans[teamId]?.length || unassignedRework(state, teamId))) {
       escalateRequest(ctx, teamId, "not_started", `Waiting for accepted work from ${unfinished.join(", ")}`);
       saveAutonomyState(sw, state, internals);
       return;
@@ -2062,7 +2070,7 @@ async function fixFindings(ctx: RunContext, findings: Finding[]) {
     teamOwners.forEach((t, i) => { state.change_review!.replacements[t.task_id] = request.task_ids[i]; });
   }
   saveAutonomyState(sw, state, internals);
-  await joinBranches(teams.map(id => runLeadLoop(ctx, id)));
+  await joinBranches([...teams, ...deferredTeams(ctx, teams)].map(id => runLeadLoop(ctx, id)));
   await internals.waitForPump(sw.swarm_id);
   return !pauseForRework(ctx);
 }
@@ -2169,11 +2177,11 @@ async function integrationLoop(ctx: RunContext): Promise<void> {
       }
       saveAutonomyState(sw, state, internals);
       await joinBranches(
-        targets.map((r) =>
-          runLeadLoop(ctx, r.team_id, true).catch((e) => {
+        [...targets.map((r) => r.team_id), ...deferredTeams(ctx, targets.map((r) => r.team_id))].map((id, i) =>
+          runLeadLoop(ctx, id, i < targets.length).catch((e) => {
             if (e instanceof ReviewUnavailable || e instanceof AutonomyLimitError) throw e;
             if (e instanceof SwarmAdapterError && e.code === "budget_exceeded") throw e;
-            internals.addIssue(sw, "error", r.team_id, `Rework lead loop failed`, redactSecrets((e as Error).message));
+            internals.addIssue(sw, "error", id, `Rework lead loop failed`, redactSecrets((e as Error).message));
             throw e;
           })
         )

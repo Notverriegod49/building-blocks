@@ -664,7 +664,7 @@ Set `complexity`, `profile_hint`, `staffing` or `constraints.must_include_teams`
 | Build a REST API | 51 | 34 | 62,194 | 40,233 |
 | Build a full-stack app | 60 | 43 | 73,486 | 51,449 |
 
-When you drive the swarm yourself, `swarm_plan` takes the suggested plan with only `swarm_id`. Add `teams` to resize it, for example `[{ "team_id": "ui", "specialists": 4 }, { "team_id": "core", "after": ["ui"] }]`. A new ID copies the suggested team named in `like`, with its people, tool limits and gates. In an autonomous run, a team with `after` starts only when those teams' work is accepted.
+When you drive the swarm yourself, `swarm_plan` takes the suggested plan with only `swarm_id`. Add `teams` to resize it, for example `[{ "team_id": "ui", "specialists": 4 }, { "team_id": "core", "after": ["ui"] }]`. A new ID copies the suggested team named in `like`, with its people, tool limits and gates. In an autonomous run, a team with `after` starts only when those teams' work is accepted, also during rework. If you dispatch tasks yourself, keep that order yourself.
 
 ### Limits and retention
 

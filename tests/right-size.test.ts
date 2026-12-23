@@ -143,7 +143,7 @@ const MODELS = {
 type Seen = { kind: string; text: string; system: string };
 type Use = (call: (name: string, args: object) => Promise<any>, seen: Seen[], coordinator: SwarmCoordinator) => Promise<void>;
 
-async function withServer(planner: () => object, use: Use, verdict: (task: string) => string = () => "accept") {
+async function withServer(planner: () => object, use: Use, verdict: (task: string) => string = () => "accept", override: (kind: string) => object | undefined = () => undefined) {
   const seen: { kind: string; text: string; system: string }[] = [];
   const { registry } = createDefaultAdapterRegistry();
   registry.register(new MockAdapter("mock", async (req, _, ctx) => {
@@ -152,11 +152,11 @@ async function withServer(planner: () => object, use: Use, verdict: (task: strin
     const kind = ctx.tier === "specialist" ? "WORK" : text.match(/# DECISION REQUEST: (\w+)/)![1];
     seen.push({ kind, text, system: req.system ?? "" });
     const context = kind === "WORK" ? {} : JSON.parse(text.split("# CONTEXT (JSON)\n")[1]);
-    const json = kind === "PLAN" ? planner()
+    const json = override(kind) ?? (kind === "PLAN" ? planner()
       : kind === "DECOMPOSE" ? { action: "dispatch_tasks", rationale: "One part", tasks: [{ specialist_role: "engineer", objective: `Change ${context.team_id}`, output_spec: "Files changed", acceptance: ["It works"] }] }
       : kind === "REVIEW" ? { verdict: verdict(text), feedback: ["Try again"], rationale: "Good" }
       : kind === "WORK" ? { status: "complete", deliverable: { changed: ["a.ts"] }, assumptions: [], needs: [], self_check: { passed: true, notes: "" } }
-      : { action: "deliver", summary: "Done", rationale: "Good", gate_results: context.gates.map((g: { gate_id: string }) => ({ gate_id: g.gate_id, passed: true })) };
+      : { action: "deliver", summary: "Done", rationale: "Good", gate_results: context.gates.map((g: { gate_id: string }) => ({ gate_id: g.gate_id, passed: true })) });
     return { text: JSON.stringify(json), json, usage: { input_tokens: 100, output_tokens: 20 } };
   }));
   const { server, coordinator } = createBuildingBlocksServer({ adapters: registry });
@@ -207,6 +207,50 @@ describe("autonomous runs", () => {
     assert.notEqual(run.status, "delivered");
     assert.ok(!seen.some((s) => s.kind === "WORK" && /Change core/.test(s.text)));
   }, () => "reject"));
+
+  /** The first integration asks for rework of these teams, and the next one delivers. */
+  const reworkOnce = (...teams: string[]) => {
+    let asked = false;
+    return (kind: string) => asked || kind !== "INTEGRATE" ? undefined : (asked = true, { action: "rework", rationale: "Redo", rework: teams.map((team_id) => ({ team_id, instruction: "Redo it" })) });
+  };
+  const flow = (seen: Seen[]) => seen.flatMap((s) => {
+    const team = s.kind === "WORK" ? s.text.match(/Change (\w+)/)?.[1] : s.kind === "DECOMPOSE" ? s.text.match(/"team_id":"(\w+)"/)?.[1] : undefined;
+    return team ? [`${s.kind} ${team}`] : [];
+  });
+
+  it("redo ordered teams in order", () => withServer(TWO, async (call, seen) => {
+    const run = await call("swarm_run_autonomous", wide);
+    assert.equal(run.status, "delivered", JSON.stringify(run));
+    assert.deepEqual(flow(seen).slice(4), ["DECOMPOSE ui", "WORK ui", "DECOMPOSE core", "WORK core"]);
+  }, () => "accept", reworkOnce("core", "ui")));
+
+  it("start a team once rework finishes what it was waiting for", () => {
+    let stuck = true;
+    const rework = reworkOnce("ui");
+    return withServer(TWO, async (call, seen) => {
+      const run = await call("swarm_run_autonomous", wide);
+      assert.equal(run.status, "delivered", JSON.stringify(run));
+      assert.deepEqual(flow(seen).slice(-2), ["DECOMPOSE core", "WORK core"]);
+      assert.ok(!run.escalations.some((e: { reason: string }) => /not_started/.test(e.reason)));
+    }, () => "accept", (kind) => stuck && kind === "DECOMPOSE" ? (stuck = false, { action: "escalate", rationale: "Which design?" }) : rework(kind));
+  });
+
+  it("hand the work over when a complete plan only names the order", () => {
+    let coordinatorRef: SwarmCoordinator;
+    return withServer(() => {
+      const plan = structuredClone(coordinatorRef.suggestedPlan([...(coordinatorRef as any).swarms.values()].at(-1))!);
+      const [team] = plan.teams;
+      plan.teams.push({ ...structuredClone(team), team_id: "core", like: "changes", produces: ["core_change"], consumes: [], after: ["changes"] });
+      plan.integration_order.push("core");
+      return { action: "submit_plan", rationale: "Own plan", plan };
+    }, async (call, seen, coordinator) => {
+      coordinatorRef = coordinator;
+      const run = await call("swarm_run_autonomous", wide);
+      assert.equal(run.status, "delivered", JSON.stringify(run));
+      const lead = seen.find((s) => s.kind === "DECOMPOSE" && /"team_id":"core"/.test(s.text))!;
+      assert.match(lead.text, /a\.ts/);
+    });
+  });
 
   it("keep a copied team behind the gate of the team it copies", () => withServer(
     () => ({ action: "adjust_suggested", rationale: "Two", teams: [{ team_id: "changes" }, { team_id: "core" }] }),
@@ -264,6 +308,19 @@ describe("swarm_plan from the suggestion", () => {
     const sw = coordinator.getSwarm(init.swarm_id);
     assert.deepEqual([sw.teams.audit.specialists[0].persona, sw.teams.audit.specialists[0].tool_allowlist], ["Read only.", ["fs_read"]]);
     assert.equal(sw.blackboard.plan!.gates[0].requires_human, true);
+
+    // A complete plan has to follow the same rules.
+    const again = await call("swarm_init", { request: "Refactor the parser module", profile_hint: "two", ...MODELS });
+    const plan = coordinator.planFromSuggestion(again.swarm_id, [{ team_id: "changes" }, { team_id: "readers" }]);
+    const swapped = structuredClone(plan);
+    swapped.teams[1].like = "changes";
+    assert.match((await call("swarm_plan", { plan: swapped })).error, /readers.{1,3} is a suggested team, so it can't copy/);
+    const renamed = structuredClone(plan);
+    renamed.teams[1].team_id = "helpers";
+    renamed.integration_order = ["changes", "helpers"];
+    assert.equal((await call("swarm_plan", { plan: renamed })).ok, true);
+    await call("swarm_spawn_team", { swarm_id: again.swarm_id });
+    assert.deepEqual(coordinator.getSwarm(again.swarm_id).teams.helpers.specialists[0].tool_allowlist, ["fs_read"], "A new name doesn't lift a limit.");
   }));
 
   it("refuses unclear requests", () => withServer(() => ({}), async (call) => {

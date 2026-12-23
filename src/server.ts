@@ -95,7 +95,7 @@ const TeamChoiceInput = z.object({
   mandate: z.string().optional(),
   owns: z.array(z.string()).optional().describe("Paths or topics"),
   specialists: z.number().int().positive().optional().describe("Total, spread over its roles"),
-  after: z.array(z.string()).optional().describe("Teams whose accepted work it needs first"),
+  after: z.array(z.string()).optional().describe("Teams whose accepted work it needs first. Autonomous runs wait for it. If you dispatch, keep this order yourself"),
 });
 
 /** Shape and defaults for swarm_plan. swarm_validate_plan applies the same ones. */
