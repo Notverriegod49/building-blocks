@@ -34,6 +34,7 @@ for (const request of REQUESTS) {
       : kind === "DECOMPOSE" ? { action: "dispatch_tasks", rationale: "Independent parts", tasks: context.specialists.map((s: { role_id: string; agent_id: string }, i: number) => (
         { specialist_role: s.role_id, agent_id: s.agent_id, objective: `Do part ${i} for ${context.team_id}`, output_spec: "Files changed", acceptance: ["It works"],
           ...(upstream.length ? { depends_on: [upstream[i % upstream.length].task_id] } : {}) })) }
+      : kind === "REVIEW_BATCH" ? { reviews: context.tasks.map((t: { task_id: string; attempt: number }) => ({ task_id: t.task_id, attempt: t.attempt, verdict: "accept", feedback: [], rationale: "Meets the criteria" })) }
       : kind === "REVIEW" ? { verdict: "accept", feedback: [], rationale: "Meets the criteria" }
       : kind === "WORK" ? { status: "complete", deliverable: { code: "export const value = 1;\n".repeat(40) }, assumptions: [], needs: [], self_check: { passed: true, notes: "" } }
       : { action: "deliver", summary: "Done", rationale: "Complete", gate_results: context.gates.map((g: { gate_id: string }) => ({ gate_id: g.gate_id, passed: true })) };

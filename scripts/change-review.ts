@@ -143,7 +143,7 @@ export async function benchmark(entry?: ModelEntry, fix = false, { sources, team
     request: "Review a TypeScript shop feature.", profile_hint: profile.profile_id, complexity: "M",
     staffing: { target_teams: Object.keys(teams).length, target_specialists: files.length }, change_review: "full",
     max_model_calls: 16 + max_reviews + 3 * files.length, max_integration_rounds: 1, max_rework_rounds: fix ? 1 : 0,
-    init: { skip_validation_pings: true, models: {
+    init: { skip_validation_pings: true, limits: { review_batch_size: 1 }, models: {
       fixture: { provider: "fixture", model: "fixture" },
       judge: judge.entry,
     }, model_bindings: { tiers: { specialist: "fixture", team_lead: "fixture", orchestrator: "judge" } },
