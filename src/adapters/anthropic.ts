@@ -65,10 +65,13 @@ function adapt(body: Record<string, unknown>, refused: ReadonlySet<Refusable>): 
   return out;
 }
 
-/** The setting a 400 complains about, if this request sent it. */
+/** Words for a setting the model doesn't take at all, as opposed to a bad value for it. */
+const UNSUPPORTED = /not supported|unsupported|deprecated|not (be )?(permitted|allowed|accepted)|unknown|unrecognized|removed/i;
+
+/** The setting a 400 says the model doesn't take, if this request sent it. */
 function refusedSetting(err: unknown, sent: Record<string, unknown>): Refusable | undefined {
   const { status, message } = (err ?? {}) as { status?: number; message?: string };
-  if (status !== 400 || !message) return undefined;
+  if (status !== 400 || !message || !UNSUPPORTED.test(message)) return undefined;
   if ((sent.tool_choice as { type?: string } | undefined)?.type === "tool" && message.includes("tool_choice")) return "tool_choice";
   return (["temperature", "top_p", "cache_control"] as const).find((name) => sent[name] !== undefined && message.includes(name));
 }

@@ -240,7 +240,9 @@ export interface BudgetTrackerOptions {
  * - worst_case_output_tokens must be a finite number >= 1 when present;
  * - conservative: true requires worst_case_output_tokens;
  * - worst_case_output_tokens is only valid with conservative: true (a declared
- *   worst case the runtime would silently ignore is a misconfiguration).
+ *   worst case the runtime would silently ignore is a misconfiguration);
+ * - a cached_in rate must be between 0 and the input rate, because calls
+ *   reserve the full input rate before anyone knows what was cached.
  * Absent fields map to the default (shrink-to-headroom) tracker options.
  */
 export function budgetTrackerOptionsFromConfig(budgets?: Partial<BudgetConfig>): BudgetTrackerOptions {
@@ -259,6 +261,12 @@ export function budgetTrackerOptionsFromConfig(budgets?: Partial<BudgetConfig>):
     throw new Error(
       "budgets.worst_case_output_tokens is only valid with budgets.conservative: true; set conservative or remove the field."
     );
+  }
+  for (const [alias, rate] of Object.entries(budgets?.cost_units ?? {})) {
+    const cached = rate?.cached_in;
+    if (cached !== undefined && !(typeof cached === "number" && cached >= 0 && cached <= rate.in)) {
+      throw new Error(`budgets.cost_units.${alias}.cached_in must be a number from 0 to its "in" rate.`);
+    }
   }
   return conservative === true ? { conservative: true, worst_case_output_tokens: worst } : {};
 }
