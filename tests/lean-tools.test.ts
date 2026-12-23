@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { CreateMessageRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { MockAdapter } from "../src/adapters/mock.js";
 import { createDefaultAdapterRegistry } from "../src/adapters/index.js";
 import { createBuildingBlocksServer, type CreateServerOptions } from "../src/server.js";
@@ -13,26 +14,38 @@ import { leanTool, toolSet } from "../src/tool-list.js";
 
 const MODEL = { provider: "mock", model: "local", tags: ["code", "reasoning", "general"], cost_tier: 1 };
 
-async function open(options: CreateServerOptions = {}) {
-  const callers: string[] = [];
-  const { registry } = createDefaultAdapterRegistry();
+async function open({ sampling, ...options }: CreateServerOptions & { sampling?: boolean } = {}) {
+  const callers: string[] = [], sampled: string[] = [];
+  const { registry, inheritAdapter } = createDefaultAdapterRegistry();
   registry.register(new MockAdapter("mock", async (req, entry, ctx) => {
     callers.push(`${ctx.tier}:${entry.alias}`);
     const part = req.messages.at(-1)!.content[0];
-    const text = part.type === "text" ? part.text : "";
-    const kind = ctx.tier === "specialist" ? "WORK" : text.match(/# DECISION REQUEST: (\w+)/)![1];
-    const json = kind === "DECOMPOSE" ? { action: "dispatch_tasks", rationale: "One part", tasks: [{ specialist_role: "engineer", objective: "Fix it", output_spec: "Files", acceptance: ["Works"] }] }
+    const json = answer(part.type === "text" ? part.text : "");
+    return { text: JSON.stringify(json), json, usage: { input_tokens: 100, output_tokens: 20 } };
+  }));
+  const answer = (text: string) => {
+    const kind = text.match(/# DECISION REQUEST: (\w+)/)?.[1] ?? "WORK";
+    return kind === "DECOMPOSE" ? { action: "dispatch_tasks", rationale: "One part", tasks: [{ specialist_role: "engineer", objective: "Fix it", output_spec: "Files", acceptance: ["Works"] }] }
       : kind === "REVIEW" ? { verdict: "accept", feedback: [], rationale: "Good" }
       : kind === "WORK" ? { status: "complete", deliverable: { ok: true }, assumptions: [], needs: [], self_check: { passed: true, notes: "" } }
       : { action: "deliver", summary: "Done", rationale: "Good", gate_results: [{ gate_id: "gate_change_verified", passed: true }] };
-    return { text: JSON.stringify(json), json, usage: { input_tokens: 100, output_tokens: 20 } };
-  }));
+  };
   const { server, coordinator } = createBuildingBlocksServer({ adapters: registry, ...options });
-  const client = new Client({ name: "lean", version: "1" });
+  if (sampling) inheritAdapter.setBridge({ supportsSampling: () => true, createMessage: async (params) => {
+    const res = await server.server.createMessage(params as never);
+    return { ...res, content: res.content as { type: string; text?: string } };
+  } });
+  const client = new Client({ name: "lean", version: "1" }, sampling ? { capabilities: { sampling: {} } } : {});
+  if (sampling) client.setRequestHandler(CreateMessageRequestSchema, (request) => {
+    const content = [request.params.messages.at(-1)!.content].flat()[0];
+    const text = content.type === "text" ? content.text : "";
+    sampled.push(text);
+    return { role: "assistant" as const, model: "app", content: { type: "text" as const, text: JSON.stringify(answer(text)) } };
+  });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(a), client.connect(b)]);
   return {
-    client, coordinator, callers,
+    client, coordinator, callers, sampled,
     call: async (name: string, args: object) => {
       const result = await client.callTool({ name, arguments: args as Record<string, unknown> });
       const text = (result.content as { text: string }[])[0].text;
@@ -52,7 +65,7 @@ describe("tool list", () => {
       assert.equal(count, 22);
       assert.ok(full < 8_000, `All tools take ${full} tokens`);
       assert.equal(few, 10);
-      assert.ok(small < 4_700, `Autonomous tools take ${small} tokens`);
+      assert.ok(small < 4_000, `Autonomous tools take ${small} tokens`);
     } finally { await all.close(); await some.close(); }
   });
 
@@ -123,6 +136,61 @@ describe("starting a swarm without naming models", () => {
       const run = await s.call("swarm_run_autonomous", { request, skip_validation_pings: true, specialist_model: MODEL });
       assert.equal(run.status, "delivered", JSON.stringify(run));
       assert.deepEqual([...new Set(s.callers)].sort(), ["orchestrator:specialist_default", "specialist:specialist_default", "team_lead:specialist_default"]);
+    } finally { await s.close(); }
+  });
+
+  const quiet = { request, skip_validation_pings: true };
+  const LOCAL = (tags: string[] = ["general"]) => ({ ...MODEL, tags });
+  const disclosed = (run: object) => JSON.stringify(run);
+
+  it("lets defaults with only a specialist run every tier", async () => {
+    const s = await open({ initialModels: { main: LOCAL() } as never, defaults: { model_bindings: { tiers: { specialist: "main" } } } });
+    try {
+      assert.equal((await s.call("swarm_run_autonomous", quiet)).status, "delivered");
+      assert.deepEqual([...new Set(s.callers)].sort(), ["orchestrator:main", "specialist:main", "team_lead:main"]);
+    } finally { await s.close(); }
+  });
+
+  it("keeps the caller's fallbacks for the host, and discloses them", async () => {
+    const s = await open();
+    try {
+      const routed = { ...quiet, models: { safe: LOCAL(), worker: LOCAL() }, fallbacks: { host: ["safe"] }, model_bindings: { tiers: { orchestrator: "host", team_lead: "host", specialist: "worker" } } };
+      assert.equal((await s.call("swarm_run_autonomous", routed)).status, "delivered");
+      assert.deepEqual([...new Set(s.callers)].sort(), ["orchestrator:safe", "specialist:worker", "team_lead:safe"]);
+      const init = await s.call("swarm_init", routed);
+      assert.match(disclosed(init.data_disclosure), /tier:team_lead:fallback \[safe\]/);
+      const explicit = await s.call("swarm_run_autonomous", { ...routed, fallbacks: undefined });
+      assert.notEqual(explicit.status, "delivered", "A tier bound to the host is never moved to another model.");
+    } finally { await s.close(); }
+  });
+
+  it("stays on the app's own model when nobody chose one, whatever is registered", async () => {
+    const s = await open({ initialModels: { coder: LOCAL(["code", "general", "reasoning"]) } as never, sampling: true });
+    try {
+      const run = await s.call("swarm_run_autonomous", quiet);
+      assert.equal(run.status, "delivered", JSON.stringify(run));
+      assert.deepEqual([s.callers, s.sampled.length > 3], [[], true]);
+      assert.match((await s.call("swarm_init", { ...quiet, models: { host: LOCAL() } })).error, /"host.{0,3} is reserved/);
+      // Someone who binds models still gets the profile's hints, and sees where they lead.
+      const hinted = await s.call("swarm_init", { ...quiet, models: { plain: LOCAL() }, model_bindings: { tiers: { specialist: "plain" } } });
+      assert.match(disclosed(hinted.data_disclosure), /role:engineer:hint \[coder\]/);
+    } finally { await s.close(); }
+  });
+
+  it("puts every setting of the caller above the defaults", async () => {
+    const s = await open({ initialModels: { main: LOCAL() } as never, defaults: { model_bindings: { tiers: { specialist: "main" } },
+      budgets: { token_budget_total: 300_000, cost_ceiling: 10, conservative: true, worst_case_output_tokens: 2_000, cost_units: { main: { in: 1, out: 2 }, host: { in: 0, out: 0 } } } } });
+    try {
+      const budgets = async (args: object) => {
+        const init = await s.call("swarm_init", { ...quiet, ...args });
+        assert.ok(init.swarm_id, JSON.stringify(init));
+        return s.coordinator.getSwarm(init.swarm_id).config.budgets as Record<string, any>;
+      };
+      assert.equal((await budgets({ constraints: { token_budget_total: 1_000 } })).token_budget_total, 1_000);
+      assert.equal((await budgets({ limits: { token_budget_total: 2_000 } })).token_budget_total, 2_000);
+      const off = await budgets({ budgets: { conservative: false } });
+      assert.deepEqual([off.conservative, off.worst_case_output_tokens, off.cost_ceiling], [false, undefined, 10]);
+      assert.deepEqual((await budgets({ budgets: { cost_units: { main: { in: 5, out: 5 } } } })).cost_units, { main: { in: 5, out: 5 }, host: { in: 0, out: 0 } });
     } finally { await s.close(); }
   });
 

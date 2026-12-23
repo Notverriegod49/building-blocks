@@ -375,13 +375,9 @@ export async function runAutonomousSwarm(
   } else {
     // Human approval must refer to an already submitted plan.
     indexGateResults([], opts.human_gate_results, true);
-    const { specialist_model, model_bindings, host_model_fallback } = opts.init ?? {};
-    // Leads and the planner default to the host's model. When the host can't run it, the workers' model can.
-    const stand_in = coordinator.hostCanRun() || host_model_fallback ? undefined
-      : model_bindings ? model_bindings.tiers.specialist : specialist_model && "specialist_default";
     const init = await coordinator.initSwarm({
       ...(opts.init ?? {}),
-      ...(stand_in && stand_in !== "host" ? { host_model_fallback: stand_in } : {}),
+      autonomous: true,
       request: opts.request!,
       profile_hint: opts.profile_hint ?? opts.init?.profile_hint,
       complexity: opts.complexity ?? opts.init?.complexity ?? "auto",

@@ -4,6 +4,7 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { JSONRPCMessage, RequestId } from "@modelcontextprotocol/sdk/types.js";
 import { createBuildingBlocksServer } from "../server.js";
 import { AdapterRegistry } from "../adapters/base.js";
+import { toolSet } from "../tool-list.js";
 import { InheritAdapter } from "../adapters/inherit.js";
 
 export interface Outbound {
@@ -16,7 +17,7 @@ export interface Outbound {
 const adapters = new AdapterRegistry();
 const inherit = new InheritAdapter();
 adapters.register(inherit);
-const runtime = createBuildingBlocksServer({ adapters, requireUserMessages: true });
+const runtime = createBuildingBlocksServer({ adapters, requireUserMessages: true, tools: toolSet() });
 const protocol = runtime.server.server;
 inherit.setBridge({
   supportsSampling: () => !!protocol.getClientCapabilities()?.sampling,

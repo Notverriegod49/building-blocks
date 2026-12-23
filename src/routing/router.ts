@@ -121,6 +121,8 @@ export function normalizeSwarmConfig(input: Partial<SwarmConfig> & {
   };
 
   for (const [alias, entry] of Object.entries(input.models ?? {})) {
+    // "host" always means the connected app's own model, in bindings and in data_disclosure.
+    if (alias === "host" && entry.provider !== "inherit") throw new Error('The model alias "host" is reserved for the connected app. Use another alias.');
     models[alias] = { ...entry, alias };
   }
 
@@ -177,6 +179,7 @@ export function normalizeSwarmConfig(input: Partial<SwarmConfig> & {
     partial_delivery: input.partial_delivery,
     limits: input.limits,
     privacy: input.privacy,
+    ...(input.model_hints === undefined ? {} : { model_hints: input.model_hints }),
     debug: input.debug ?? false,
     skip_validation_pings: input.skip_validation_pings ?? false,
   };
@@ -368,6 +371,7 @@ export class ModelRouter {
     // Profile model_hint in static mode when no explicit role/team binding exists (MODEL_ROUTING.md §4.3)
     if (
       config.model_selection === "static" &&
+      config.model_hints !== false &&
       candidates.length === 0 &&
       agent.tier === "specialist" &&
       agent.model_hint
@@ -405,24 +409,7 @@ export class ModelRouter {
     // cost checks; skips are accumulated for auditing and error reporting.
     const attempt = (primary: { alias: string; reason: string }): ResolutionResult | null => {
       // Build deduplicated chain: primary -> host_model_fallback (if inherit unsupported) -> fallbacks -> global_default
-      const rawChain: string[] = [primary.alias];
-      const expandHostFallback = (alias: string) => {
-        const entry = config.models[alias];
-        if (
-          entry?.provider === "inherit" &&
-          !(this.inheritAdapter?.supportsSampling() ?? false) &&
-          config.host_model_fallback
-        ) {
-          rawChain.push(config.host_model_fallback);
-        }
-      };
-      expandHostFallback(primary.alias);
-
-      for (const fb of config.fallbacks?.[primary.alias] ?? []) {
-        rawChain.push(fb);
-        expandHostFallback(fb);
-      }
-      if (config.global_default) rawChain.push(config.global_default);
+      const rawChain = routeOf(config, primary.alias, this.inheritAdapter?.supportsSampling() ?? false);
 
       const allowed = requirements.review_aliases;
       const chain = allowed
@@ -555,7 +542,20 @@ export class ModelRouter {
   }
 }
 
-function findCheapestByTag(
+/** Every alias a binding can lead to, in the order resolve tries them: its fallbacks, then the global default. */
+export function routeOf(config: SwarmConfig, alias: string, samplingSupported: boolean): string[] {
+  const route: string[] = [];
+  const add = (name: string) => {
+    route.push(name);
+    if (config.models[name]?.provider === "inherit" && !samplingSupported && config.host_model_fallback) route.push(config.host_model_fallback);
+  };
+  add(alias);
+  for (const next of config.fallbacks?.[alias] ?? []) add(next);
+  if (config.global_default) route.push(config.global_default);
+  return [...new Set(route)];
+}
+
+export function findCheapestByTag(
   models: Record<string, ModelEntry>,
   tag: string,
   privateOnly?: boolean

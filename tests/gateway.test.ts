@@ -62,6 +62,8 @@ test("HTTP workers get the approver keys and no other settings", () => {
     assert.equal(workerEnv("x").BUILDING_BLOCKS_APPROVERS, "ann:key");
     delete process.env.BUILDING_BLOCKS_APPROVERS;
     assert.deepEqual(Object.keys(workerEnv("x")), ["SystemRoot", "BUILDING_BLOCKS_CHECKPOINT_DIR"]);
+    process.env.BUILDING_BLOCKS_TOOLS = "autonomous";
+    try { assert.equal(workerEnv("x").BUILDING_BLOCKS_TOOLS, "autonomous"); } finally { delete process.env.BUILDING_BLOCKS_TOOLS; }
   } finally {
     if (before !== undefined) process.env.BUILDING_BLOCKS_APPROVERS = before;
   }

@@ -288,6 +288,8 @@ export interface SwarmConfig {
   prompt_adapters?: Record<string, PromptAdapterConfig>;
   limits?: Partial<SwarmLimits>;
   privacy?: PrivacyConfig;
+  /** False keeps every role on its bound model, even when another one carries the tag its profile suggests. */
+  model_hints?: boolean;
   debug?: boolean;
   skip_validation_pings?: boolean;
 }

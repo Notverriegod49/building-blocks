@@ -9,6 +9,7 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 - A `code_change` profile for work on existing code, staffed with engineers who each own one part. Requests such as "refactor the parser" used to match no profile. `npm run bench:sizes` measures the [suggested staffing](README.md#how-big-should-a-swarm-be).
 - `swarm_plan` accepts `swarm_id` with optional `teams` to use or resize the suggested plan. The autonomous planner can do the same with `adjust_suggested`.
 - `defaults` in the server config for models, budgets and limits, so a swarm can [start with only a request](README.md#start-swarms-with-only-a-request).
+- `data_disclosure` includes fallbacks, the models that profile hints pick and possible reviewers.
 - `BUILDING_BLOCKS_TOOLS=autonomous` lists only the 10 tools that autonomous runs need.
 - `swarm_init` returns `advice` when a single agent would probably do.
 

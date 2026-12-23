@@ -16,7 +16,7 @@ export function toolSet(value = process.env.BUILDING_BLOCKS_TOOLS): ToolSet {
   throw new Error('BUILDING_BLOCKS_TOOLS must be "all" or "autonomous".');
 }
 
-const CHECK = '{"type":"command","command":"<configured name>"}, optionally with report {path, format: "junit"|"json", min_passed, max_failures?, max_skipped?}, or {"type":"file","path":"...","contains"?,"json"?}';
+const CHECK = '{"type":"command","command":"<configured name>"}, optionally with report {path, format: "junit"|"json", min_passed, max_failures?, max_skipped?} with whole counts from 0, or {"type":"file","path":"...","contains"?: non-empty text,"json"?: true|false}';
 
 /** Property names can match schema keywords, so only a schema's own keywords are dropped. */
 function lean(schema: Record<string, unknown>): Record<string, unknown> {
