@@ -12,6 +12,8 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 - Clearer agent prompts, after live agents reported contradictions. Autonomous leads no longer see tools they can't call, reviewers no longer get planning instructions, and specialists without tools can send updates.
 
+- Planners [see the project](docs/execution.md#what-planners-see). The orchestrator gets the file list, and leads also get the declarations closest to their mandate, so they can name files and keep tasks apart.
+
 - [Pull request output](docs/execution.md#pull-request-output) with `execution.pull_request`. A full delivery becomes a local branch with one commit per team, plus a title and a description built from the server's evidence. Nothing is pushed.
 
 - [Verified human approvals](docs/approvals.md) for manual and autonomous delivery. Set `BUILDING_BLOCKS_APPROVERS` to require signatures.

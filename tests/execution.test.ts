@@ -10,6 +10,7 @@ import { runAutonomousSwarm } from "../src/swarm/autonomy.js";
 import { testSigner } from "./approver.js";
 import { reviewText } from "../src/approval-cli.js";
 import { evaluateSuite } from "../src/swarm/suite.js";
+import { mayMap } from "../src/swarm/project-map.js";
 import { TaskCopy } from "../src/tools/task-workspace.js";
 import { runCommand } from "../src/tools/command.js";
 import { ExecutionRuntime, sha256, type ExecutionConfig } from "../src/tools/workspace.js";
@@ -192,6 +193,56 @@ describe("autonomous work with executable gates", () => {
 });
 
 describe("autonomous planning", () => {
+  it("shows planners the project, and leads the code near their mandate", async (t) => {
+    const env = setup(t, fix);
+    const run = await env.auto({ request: "Fix add" });
+    assert.equal(run.status, "delivered", run.failure_reason);
+    const plan = env.contexts.find((c) => c.text.includes("REQUEST: PLAN"))!;
+    assert.deepEqual(plan.context.project, { files: { ".": ["add.mjs", "check.mjs"] } });
+    const lead = env.contexts.find((c) => c.text.includes("REQUEST: DECOMPOSE"))!;
+    assert.deepEqual(lead.context.project.code, { "add.mjs": ["1: export const add = (a, b) => a - b;"] });
+    assert.match(lead.text, /must not change the same file/);
+  });
+
+  it("hides the project from planners without file roles, and once a task is private", async (t) => {
+    const env = setup(t, () => submit());
+    const plans = () => env.contexts.splice(0).filter((c) => /REQUEST: (PLAN|DECOMPOSE)/.test(c.text));
+    const allow = async (...tools: string[]) => {
+      await env.auto({ request: "Fix add", init: { ...env.init, execution: { ...env.init.execution, allow: { coder: tools } } } });
+      const seen = plans();
+      assert.ok(seen.length >= 2);
+      return seen;
+    };
+    for (const seen of [await allow("run_command"), await allow("fs_write")]) {
+      assert.ok(seen.every((c) => c.context.project === undefined && !c.text.includes("project maps")));
+    }
+    // Listing files doesn't include reading them.
+    for (const c of await allow("fs_list")) {
+      assert.deepEqual(c.context.project, { files: { ".": ["add.mjs", "check.mjs"] } });
+      assert.ok(!c.text.includes("declarations with line numbers"));
+    }
+
+    Object.assign(env.init.models.m, { tags: ["private"] });
+    const { sw, dispatch } = await env.manual();
+    await dispatch();
+    assert.equal(mayMap(sw), true);
+    await dispatch({ private: true }, 2);
+    assert.equal(mayMap(sw), false);
+    sw.config.privacy = { default_private: true };
+    assert.equal(mayMap(sw), true);
+  });
+
+  it("plans without a map when the workspace can't be read", async (t) => {
+    const env = setup(t, fix);
+    const lookup = env.coordinator.reviewWorkspace.bind(env.coordinator);
+    env.coordinator.reviewWorkspace = () => { throw new Error("gone"); };
+    const run = await env.auto({ change_review: "off" });
+    env.coordinator.reviewWorkspace = lookup;
+    const plan = env.contexts.find((c) => c.text.includes("REQUEST: PLAN"))!;
+    assert.equal(plan.context.project, undefined);
+    assert.ok(env.contexts.some((c) => c.text.includes("REQUEST: DECOMPOSE")), run.failure_reason);
+  });
+
   for (const [name, change] of Object.entries<(gates: AcceptanceGate[]) => AcceptanceGate[]>({
     drops: () => [],
     "removes the check from": (g) => g.map(({ check: _, ...rest }) => rest),

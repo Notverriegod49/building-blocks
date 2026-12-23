@@ -120,7 +120,7 @@ Baseline from the mock benchmark with 8 teams, one task per specialist and singl
 
 | Item | Status |
 |---|---|
-| C1 Send each role only the context its current decision needs | Mock tested |
+| C1 Send each role only the context its current decision needs. Planners [see the project's files](docs/execution.md#what-planners-see) | Mock tested |
 | C2 Agents announce what they are working on, and share decisions, interface changes and warnings as they happen | Mock tested. Interface changes seen in three small live runs. |
 | C3 The server delivers each update to the agents it affects, including agents in the middle of a task | Mock tested |
 | C4 Specialists ask each other questions directly, across teams that share a contract | Mock tested |
