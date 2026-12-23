@@ -17,11 +17,13 @@ import { LiveViewer, viewerMode, viewerRecord, type LiveViewerOptions } from "..
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const MODEL = { provider: "mock", model: "mock-fast" };
 
-async function session(viewer?: LiveViewerOptions) {
+const PANELS = { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } } };
+
+async function session(viewer?: LiveViewerOptions, capabilities = {}) {
   const { registry } = createDefaultAdapterRegistry();
   registry.register(new MockAdapter("mock", () => ({ text: "{}", json: {} })));
   const { server, coordinator } = createBuildingBlocksServer({ adapters: registry, viewer: viewer && { log: () => {}, ...viewer } });
-  const client = new Client({ name: "viewer-test", version: "1" });
+  const client = new Client({ name: "viewer-test", version: "1" }, { capabilities });
   const [near, far] = InMemoryTransport.createLinkedPair();
   await server.connect(far);
   await client.connect(near);
@@ -32,7 +34,9 @@ async function session(viewer?: LiveViewerOptions) {
   };
   const init = (request = "Build a small parser", extra = {}) =>
     call("swarm_init", { request, profile_hint: "software_project", specialist_model: MODEL, skip_validation_pings: true, ...extra });
-  return { client, coordinator, call, init, close: () => client.close() };
+  const live = async (id: string, since = -1) =>
+    JSON.parse(((await client.readResource({ uri: `swarm://${id}/live/${since}` })).contents[0] as { text: string }).text);
+  return { client, coordinator, call, init, live, close: () => client.close() };
 }
 
 function get(url: string, options: http.RequestOptions = {}) {
@@ -200,6 +204,70 @@ describe("Live viewer", () => {
     } finally { viewer.close(); }
   });
 
+  it("offers a chat panel on the tools that start a swarm", async () => {
+    const s = await session({ mode: "link" }, PANELS);
+    try {
+      const { tools } = await s.client.listTools();
+      const withPanel = tools.filter(tool => (tool._meta?.ui as { resourceUri?: string } | undefined)?.resourceUri);
+      assert.deepEqual(withPanel.map(tool => tool.name).sort(), ["swarm_init", "swarm_resume", "swarm_run_autonomous"]);
+      const uri = (withPanel[0]._meta!.ui as { resourceUri: string }).resourceUri;
+      const [page] = (await s.client.readResource({ uri })).contents as { mimeType: string; text: string }[];
+      assert.equal(page.mimeType, "text/html;profile=mcp-app");
+      assert.match(page.text, /^<!doctype html>/);
+    } finally { await s.close(); }
+    const off = await session({ mode: "off" }, PANELS);
+    try {
+      assert.ok((await off.client.listTools()).tools.every(tool => !tool._meta?.ui));
+    } finally { await off.close(); }
+  });
+
+  it("gives the panel a small redacted record, and only a version when nothing changed", async () => {
+    process.env.PANEL_TEST_KEY = "panel-test-secret-value-123456";
+    trackSecretEnvVar("PANEL_TEST_KEY");
+    const s = await session({ mode: "link" }, PANELS);
+    try {
+      const { swarm_id, viewer_url } = await s.init("Build it. " + "x".repeat(175) + " panel-test-secret-value-123456");
+      const sw = s.coordinator.getSwarm(swarm_id);
+      Object.assign(sw.tasks, { t1: { task_id: "t1", agent_id: "a", team_id: "x", status: "accepted", raw_text: "SECRET_WORK",
+        spec: { objective: "Write it", output_spec: "SECRET_WORK" }, envelope: { deliverable: "SECRET_WORK" },
+        reviews: [{ verdict: "accept", feedback: [], timestamp: "2026-01-01" }] } });
+      const first = await s.live(swarm_id);
+      assert.equal(first.viewer_url, viewer_url);
+      assert.equal(first.run.tasks.t1.spec.objective, "Write it");
+      assert.equal(first.run.request.length, 200);
+      // Neither the secret nor the part of it that would fit before the cut.
+      assert.doesNotMatch(JSON.stringify(first), /SECRET_WORK|panel-test|system_prompt/);
+      assert.deepEqual(await s.live(swarm_id, first.version), { version: first.version });
+      (s.coordinator as any).emit(sw, "contract_changed", { body: "x" });
+      assert.ok((await s.live(swarm_id, first.version)).version > first.version);
+      await assert.rejects(s.live("sw_missing"));
+    } finally { delete process.env.PANEL_TEST_KEY; await s.close(); }
+  });
+
+  it("follows a background job to its swarm", async () => {
+    const s = await session({ mode: "link" }, PANELS);
+    try {
+      const { job_id } = await s.call("swarm_run_autonomous", { request: "Build a parser", background: true, specialist_model: MODEL });
+      let state = await s.live(job_id);
+      while (!state.run) { await new Promise(resolve => setTimeout(resolve, 10)); state = await s.live(job_id); }
+      assert.equal(state.run.request, "Build a parser");
+    } finally { await s.close(); }
+  });
+
+  it("opens the browser only if the chat client shows no panel", async () => {
+    for (const shown of [true, false]) {
+      const opened: string[] = [];
+      const s = await session({ mode: "open", open: url => opened.push(url), panelWaitMs: 100 }, PANELS);
+      try {
+        const { swarm_id } = await s.init();
+        assert.equal(opened.length, 0);
+        if (shown) await s.live(swarm_id);
+        await new Promise(resolve => setTimeout(resolve, 250));
+        assert.equal(opened.length, shown ? 0 : 1);
+      } finally { await s.close(); }
+    }
+  });
+
   it("answers only loopback requests that carry the token", async () => {
     const s = await session({ mode: "link" });
     try {
@@ -289,8 +357,8 @@ describe("Live viewer", () => {
     } finally { child.kill(); }
   });
 
-  it("ships the page in the package", () => {
+  it("ships the pages in the package", () => {
     const { files } = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
-    assert.ok(files.includes("viewer/index.html"));
+    assert.ok(files.includes("viewer/index.html") && files.includes("viewer/panel.html"));
   });
 });

@@ -42,7 +42,7 @@ Do **not** spin up a full swarm for trivial single-file edits, quick questions, 
 3. If the user has not specified a specialist model yet, inspect `swarm_list_models` first; if none is configured, ask the user before calling `swarm_init` (or run the `swarm_start` prompt).
 4. For confidential/local-only data, set `privacy: { default_private: true }` or `task.private: true` and ensure at least one `"private"`-tagged model is registered.
 5. Share the `data_disclosure` returned by `swarm_init` with the user whenever external providers will receive project content.
-6. When a result includes `viewer_url`, give the user that link so they can watch the swarm. It works only on their computer. Don't send it anywhere else.
+6. When a result includes `viewer_url`, give the user that link so they can watch the swarm. It works only on their computer. Don't send it anywhere else. Some chat clients also show a live panel for the swarm. For autonomous runs, set `background: true` so it appears while the swarm works.
 
 ---
 

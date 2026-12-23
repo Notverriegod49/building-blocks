@@ -1,0 +1,238 @@
+<!doctype html><html lang="en"><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Swarm</title><style>* {
+  box-sizing: border-box;
+}
+:root {
+  color-scheme: light dark;
+  --bg: var(--color-background-primary, light-dark(#fff, #15171c));
+  --card: var(--color-background-secondary, light-dark(#f5f6f8, #1d2027));
+  --text: var(--color-text-primary, light-dark(#1b1e25, #edf0f5));
+  --muted: var(--color-text-secondary, light-dark(#5b6372, #a3abbc));
+  --line: var(--color-border-primary, light-dark(#d9dde4, #30343e));
+  --active: light-dark(#0b7a4b, #60e5ae);
+  --review: light-dark(#a35200, #ffb070);
+  --wait: light-dark(#7a6400, #d9c65f);
+  --bad: light-dark(#c02a3a, #ff8590);
+  --done: light-dark(#2f5fd0, #8db4ff);
+  --idle: light-dark(#8a92a1, #6d7585);
+  font: 13px/1.45 var(--font-sans, "Segoe UI", system-ui, sans-serif);
+  color: var(--text);
+  background: transparent;
+}
+body {
+  margin: 0;
+  padding: 14px;
+}
+[hidden] {
+  display: none !important;
+}
+h1,
+h2,
+p,
+ul {
+  margin: 0;
+  padding: 0;
+}
+header {
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  align-items: flex-start;
+}
+header > div:first-child {
+  min-width: 0;
+}
+h1 {
+  font-size: 15px;
+  font-weight: 600;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+#counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  color: var(--muted);
+}
+.active { --s: var(--active); }
+.review { --s: var(--review); }
+.wait { --s: var(--wait); }
+.bad { --s: var(--bad); }
+.done { --s: var(--done); }
+.idle { --s: var(--idle); }
+#counts i,
+.agent i {
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--s, var(--idle));
+}
+#counts i {
+  margin-right: 5px;
+}
+.phase {
+  color: var(--s);
+}
+.actions {
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
+button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.actions button {
+  padding: 4px 9px;
+}
+button:hover {
+  border-color: var(--muted);
+}
+button:focus-visible {
+  outline: 2px solid var(--done);
+  outline-offset: 1px;
+}
+#note,
+#detail {
+  margin-top: 10px;
+  color: var(--muted);
+}
+#detail {
+  padding: 8px 10px;
+  background: var(--card);
+  border-radius: 6px;
+}
+#detail b {
+  color: var(--text);
+}
+#teams {
+  margin-top: 12px;
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fill, minmax(205px, 1fr));
+  align-items: start;
+  max-height: 640px;
+  overflow: auto;
+}
+.fullscreen #teams {
+  max-height: none;
+}
+.root {
+  grid-column: 1 / -1;
+}
+.root .agent {
+  width: auto;
+}
+article {
+  border: 1px solid var(--line);
+  border-top: 2px solid var(--c);
+  border-radius: 8px;
+  padding: 9px;
+  min-width: 0;
+}
+h2 {
+  font-size: 13px;
+  font-weight: 600;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+h2 small {
+  color: var(--muted);
+  font-weight: 400;
+}
+.bar {
+  height: 3px;
+  margin: 6px 0;
+  border-radius: 2px;
+  background: var(--line);
+  overflow: hidden;
+}
+.bar i {
+  display: block;
+  height: 100%;
+  background: var(--done);
+}
+.agent {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 2px 6px;
+  text-align: left;
+  border-color: transparent;
+  background: none;
+}
+.agent span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.lead .agent,
+.root .agent {
+  font-weight: 600;
+}
+.dots {
+  display: flex;
+  flex-wrap: wrap;
+}
+.agent.dot {
+  width: auto;
+  padding: 4px;
+}
+.agent.chosen {
+  border-color: var(--s);
+}
+.agent.talking {
+  background: var(--card);
+}
+.agent.active i {
+  animation: pulse 1.6s infinite;
+}
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent.active i {
+    animation: none;
+  }
+}
+#activity {
+  margin-top: 12px;
+}
+#feed {
+  list-style: none;
+  color: var(--muted);
+}
+#feed li {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fullscreen #feed li {
+  white-space: normal;
+}
+#feed b {
+  color: var(--text);
+  font-weight: 600;
+}
+</style><body><script>"use strict";(()=>{var de={planned:{label:"Planned",tone:"idle"},spawned:{label:"Spawned",tone:"idle"},idle:{label:"Idle",tone:"idle"},queued:{label:"Queued",tone:"wait"},pending_deps:{label:"Waiting on deps",tone:"wait"},frozen_budget:{label:"Budget frozen",tone:"wait"},running:{label:"Executing",tone:"active"},working:{label:"Executing",tone:"active"},active:{label:"Executing",tone:"active"},awaiting_review:{label:"In review",tone:"review"},revision_requested:{label:"Revision requested",tone:"review"},review:{label:"In review",tone:"review"},accepted:{label:"Done",tone:"done"},completed:{label:"Done",tone:"done"},done:{label:"Done",tone:"done"},delivered:{label:"Delivered",tone:"done"},blocked:{label:"Blocked",tone:"bad"},stalled:{label:"Stalled",tone:"bad"},failed:{label:"Failed",tone:"bad"},rejected:{label:"Rejected",tone:"bad"},partial_terminated:{label:"Terminated",tone:"bad"},terminated:{label:"Terminated",tone:"bad"}};function Y(a){let s=String(a??"").toLowerCase();return de[s]||{label:String(a??"Unknown").replaceAll("_"," "),tone:"idle",key:s}}var le={swarm_initialized:"Swarm initialized",swarm_recovered:"Swarm recovered",plan_approved:"Plan approved",team_spawned:"Team spawned",task_dispatched:"Task dispatched",task_queued:"Task queued",task_state_changed:"State changed",task_started:"Task started",task_completed:"Task completed",task_blocked:"Task blocked",task_failed:"Task failed",task_accepted:"Task accepted",task_interrupted:"Task interrupted",deps_unblocked:"Deps unblocked",artifact_registered:"Artifact registered",queue_drained:"Queue drained",message_sent:"Message sent",message_consumed:"Message consumed",tool_called:"Tool called",gate_checked:"Gate checked",model_call_started:"Model call started",model_stream_progress:"Model stream progress",autonomy_recovery_started:"Recovery started",autonomy_recovery_result:"Recovery result",autonomy_recovery_stalled:"Recovery stalled",autonomy_recovery_refused:"Recovery refused",issue_resolved:"Issue resolved",model_call_succeeded:"Model call succeeded",model_call_failed:"Model call failed",fallback_taken:"Fallback taken",rate_limit_hit:"Rate limit hit",output_repaired:"Output repaired",review_failed:"Review failed",gate_passed:"Gate passed",gate_failed:"Gate failed",merge_blocked:"Merge blocked",swarm_delivered:"Swarm delivered",swarm_terminated:"Swarm terminated",contract_change_proposed:"Contract change proposed",contract_changed:"Contract changed",task_retry_queued:"Task retry queued",autonomy_started:"Autonomy started",autonomy_plan_decision:"Plan decision",autonomy_lead_decomposed:"Lead decomposed",autonomy_lead_round:"Lead follow-up",autonomy_lead_review:"Lead review",autonomy_task_dispatched:"Task dispatched",autonomy_integration_decision:"Integration decision",autonomy_delivery_refused:"Delivery refused",autonomy_awaiting_human:"Awaiting human",autonomy_completed:"Autonomy completed",autonomy_interrupted_pause:"Interrupted pause",autonomy_interrupted_retry:"Interrupted retry",human_gate_decided:"Human gate decided"},re={message_sent:"message",message_consumed:"message",task_dispatched:"task",task_queued:"task",task_state_changed:"task",task_started:"task",task_completed:"task",task_blocked:"task",task_failed:"task",task_accepted:"task",task_interrupted:"task",deps_unblocked:"task",artifact_registered:"task",queue_drained:"task",tool_called:"task",gate_checked:"task",model_call_started:"call",model_stream_progress:"call",autonomy_recovery_started:"task",autonomy_recovery_result:"task",autonomy_recovery_stalled:"task",autonomy_recovery_refused:"task",issue_resolved:"task",model_call_succeeded:"call",model_call_failed:"call",fallback_taken:"call",rate_limit_hit:"call",output_repaired:"call",review_failed:"review",gate_passed:"gate",gate_failed:"gate",merge_blocked:"gate",swarm_delivered:"gate",swarm_terminated:"gate",task_retry_queued:"task",autonomy_started:"system",autonomy_plan_decision:"system",autonomy_lead_decomposed:"task",autonomy_lead_round:"system",autonomy_lead_review:"review",autonomy_task_dispatched:"task",autonomy_integration_decision:"gate",autonomy_delivery_refused:"gate",autonomy_awaiting_human:"gate",autonomy_completed:"system",autonomy_interrupted_pause:"system",autonomy_interrupted_retry:"task",human_gate_decided:"gate"};function Z(a,{rootId:s,leadOf:n,resolve:f}){let v=[],h=Object.values(a.tasks||{}),b=a.tasks||{},d=n,_=t=>v.push(t),p=t=>{let e=b[t];return{from:d(e?.team_id)||null,to:e?.agent_id||null,task:e}};for(let t of a.events||[]){if(t.type!=="team_spawned")continue;let e=t.payload?.team_id;_({from:s,to:d(e)||null,text:a.teams?.[e]?.mandate||"Team spawned",time:t.timestamp,type:"Team spawned",kind:"system",evidence:{team_id:e,specialist_count:t.payload?.specialist_count}})}let k=a.blackboard?.messages||[],u=(a.schema_version??0)>=2||k.some(t=>"consumed_by"in t);for(let t of k)_({from:f(t.from),to:t.to==="lead"?d(t.from_team)||null:f(t.to),text:[t.subject,t.body].filter(Boolean).join(" \xB7 "),time:t.timestamp,type:"Message",kind:"message",evidence:{message_id:t.message_id,channel:t.channel||null,from_tier:t.from_tier||null,to_tier:t.to_tier||null,contract_id:t.contract_id||null,consumed_by:t.consumed_by||null,consumed_at:t.consumed_at||null,delivery:t.consumed_by?"consumed":u?"unconsumed":"untracked"}});let x=(a.events||[]).filter(t=>(t.type==="task_dispatched"||t.type==="autonomy_task_dispatched")&&t.payload?.task_id),w=new Set(x.map(t=>t.payload.task_id)),T=new Set(x.filter(t=>t.type==="task_dispatched").map(t=>t.payload.task_id)),S=new Set(h.flatMap(t=>(t.reviews||[]).map(e=>`${t.task_id}:${e.round}`)));for(let t of h){let e=d(t.team_id)||null;w.has(t.task_id)||_({from:e,to:t.agent_id,text:t.spec?.objective,time:t.created_at,type:"Task",kind:"task",evidence:{task_id:t.task_id,status:t.status,depends_on:t.spec?.depends_on||[]}}),t.envelope&&_({from:t.agent_id,to:e,text:t.envelope.status+" \xB7 "+(t.envelope.self_check?.notes||t.spec?.objective),time:t.envelope.produced_at||t.completed_at||t.updated_at,type:"Result",kind:"task",evidence:{task_id:t.task_id,status:t.envelope.status,self_check_passed:t.envelope.self_check?.passed,has_deliverable:!!t.envelope.deliverable}});for(let r of t.reviews||[])_({from:e,to:t.agent_id,text:r.verdict+" \xB7 "+(r.feedback||[]).join(" "),time:r.timestamp,type:"Review",kind:"review",evidence:{task_id:t.task_id,round:r.round,reviewer:r.reviewer,verdict:r.verdict}})}let R=new Set((a.call_logs||[]).map(t=>`${t.trace_id}:${t.attempt}`));for(let t of a.call_logs||[])_({from:t.agent_id,to:t.provider,text:t.model_used+" \xB7 "+t.latency_ms+" ms \xB7 "+(t.error?"Error":t.stop_reason||"Completed"),type:"Model call",time:t.timestamp,kind:"call",evidence:{trace_id:t.trace_id,task_id:t.task_id,tier:t.tier,alias:t.alias,attempt:t.attempt,fallback_from:t.fallback_from,usage:t.usage,cost_units:t.cost_units,latency_ms:t.latency_ms,stop_reason:t.stop_reason,error:t.error}});let E=new Set((a.events||[]).filter(t=>t.type==="message_sent"&&t.payload?.message_id).map(t=>t.payload.message_id));for(let t of a.events||[]){let e=t.payload||{};if(t.type==="team_spawned"||t.type==="message_sent"&&E.has(e.message_id)||t.type==="autonomy_task_dispatched"&&T.has(e.task_id)||t.type==="autonomy_lead_review"&&S.has(`${e.task_id}:${e.round}`)||(t.type==="model_call_succeeded"||t.type==="model_call_failed")&&R.has(`${e.trace_id}:${e.attempt??1}`))continue;let r=le[t.type]||String(t.type).replaceAll("_"," "),I=re[t.type]||"system",l=null,m=null,o=r,c={type:t.type,...e};if(t.type==="task_dispatched"||t.type==="autonomy_task_dispatched"){let i=b[e.task_id];l=d(e.team_id)||null,m=e.agent_id||null,o=i?.spec?.objective||e.task_id||r,c={task_id:e.task_id,status:e.status,role_id:e.role_id,depends_on:e.depends_on}}else if(t.type==="task_state_changed"){let i=p(e.task_id);l=i.from,m=i.to,o=`${i.task?.spec?.objective||e.task_id} \xB7 ${e.from} \u2192 ${e.to}`,c={task_id:e.task_id,from:e.from,to:e.to}}else if(t.type==="task_started"){let i=p(e.task_id);l=i.from,m=e.agent_id||i.to,o=`${i.task?.spec?.objective||e.task_id} \xB7 attempt ${e.attempt??1}`,c={task_id:e.task_id,attempt:e.attempt,upstream_artifacts:e.upstream_artifacts,messages_consumed:e.messages_consumed}}else if(t.type==="task_queued"){let i=p(e.task_id);l=i.from,m=i.to,o=`${i.task?.spec?.objective||e.task_id} \xB7 ${e.reason||"queued"}`,c={task_id:e.task_id,reason:e.reason}}else if(t.type==="task_completed"||t.type==="task_accepted"){let i=p(e.task_id);l=e.agent_id||i.to,m=i.from,o=t.type==="task_accepted"?`${i.task?.spec?.objective||e.task_id} \xB7 round ${e.round??"?"} \xB7 artifact v${e.artifact_version??"?"}`:`${i.task?.spec?.objective||e.task_id} \xB7 ${e.status||"awaiting_review"}`,c={task_id:e.task_id,round:e.round,artifact_version:e.artifact_version,status:e.status}}else if(t.type==="task_blocked"||t.type==="task_failed"||t.type==="task_interrupted"){let i=p(e.task_id);l=i.to,m=i.from,o=`${i.task?.spec?.objective||e.task_id}${e.reason?" \xB7 "+e.reason:""}${e.code?" \xB7 "+e.code:""}`,c={task_id:e.task_id,needs:e.needs,reason:e.reason,code:e.code,upstream:e.upstream}}else if(t.type==="deps_unblocked"){let i=p(e.task_id);l=i.from,m=i.to,o=`${i.task?.spec?.objective||e.task_id} \xB7 dependencies accepted`,c={task_id:e.task_id,depends_on:e.depends_on}}else if(t.type==="artifact_registered"){let i=p(e.task_id);l=i.to,m=i.from,o=`${i.task?.spec?.objective||e.task_id} \xB7 v${e.version??"?"}`,c={task_id:e.task_id,artifact_id:e.artifact_id,version:e.version}}else if(t.type==="queue_drained")o=`${e.remaining_queued??0} queued \xB7 ${e.pending_deps??0} waiting on deps`;else if(t.type==="message_consumed"){let i=(a.blackboard?.messages||[]).find(ne=>ne.message_id===e.message_id);l=e.agent_id||null,m=i?f(i.from):null,o=i?[i.subject,i.body].filter(Boolean).join(" \xB7 "):e.message_id||r,c={message_id:e.message_id,agent_id:e.agent_id,consumed:!0}}else if(t.type==="model_stream_progress")l=e.agent_id||null,o=[e.chunks!=null&&`${e.chunks} chunk${e.chunks===1?"":"s"}`,e.bytes!=null&&`${e.bytes} bytes`].filter(Boolean).join(" \xB7 ")||r,c={trace_id:e.trace_id,task_id:e.task_id,attempt:e.attempt,chunks:e.chunks,bytes:e.bytes};else if(t.type==="model_call_started"){if(!!R.has(`${e.trace_id}:${e.attempt??1}`))continue;l=e.agent_id||null,m=e.provider||null,o=`${e.alias||"model"} \xB7 attempt ${e.attempt??1} \xB7 no completion recorded`,c={trace_id:e.trace_id,task_id:e.task_id,alias:e.alias,attempt:e.attempt,in_flight:!0}}else if(t.type==="review_failed"){let i=p(e.task_id);l=i.from,m=i.to,o=`${i.task?.spec?.objective||e.task_id} \xB7 round ${e.rounds??"?"}${e.escalated?" \xB7 escalated":""}`,c={task_id:e.task_id,rounds:e.rounds,escalated:!!e.escalated}}else if(t.type==="fallback_taken")l=e.agent_id||null,m=e.to||null,o=`${e.from} \u2192 ${e.to} \xB7 ${e.reason}`;else if(t.type==="output_repaired")l=e.agent_id||null,o=e.first_error||"Output repaired after validation failure";else if(t.type==="rate_limit_hit")m=e.provider||null,o=`${e.alias||e.provider} \xB7 attempt ${e.attempt??1}`;else if(t.type==="plan_approved")l=s,o=`${e.teams??"?"} teams \xB7 ${e.specialists??"?"} specialists`;else if(t.type==="gate_passed"||t.type==="gate_failed")l=s,o=`${e.gate_id||r}${t.type==="gate_failed"&&e.notes?" \xB7 "+e.notes:""}`,c={gate_id:e.gate_id,passed:t.type==="gate_passed",notes:e.notes};else if(t.type==="merge_blocked")l=s,o=(e.problems||[]).join(" \xB7 ")||r,c={problems:e.problems};else if(t.type==="swarm_delivered")l=s,o=`${e.teams??"?"} team deliverable(s) \xB7 ${e.issues??0} open issue(s)`;else if(t.type==="swarm_terminated")l=s,o=e.reason||r;else if(t.type==="swarm_initialized")o=e.classification?.profile_id?`${e.classification.profile_id} \xB7 ${e.classification.complexity}`:r;else if(t.type==="swarm_recovered")o=`${e.tasks??"?"} task(s) \xB7 ${e.accepted??"?"} accepted \xB7 ${e.restored_tokens??"?"} tokens restored`;else if(t.type==="contract_change_proposed"||t.type==="contract_changed")o=e.contract_id||r;else if(t.type==="autonomy_started")o=`${e.mode||"new"} run \xB7 cap ${e.max_model_calls??"?"} calls`;else if(t.type==="autonomy_plan_decision")l=s,o=e.action||r,c={action:e.action,rationale:e.rationale};else if(t.type==="autonomy_lead_decomposed")l=d(e.team_id)||null,o=`${e.action||r} \xB7 ${e.tasks??0} task(s)`,c={team_id:e.team_id,action:e.action,tasks:e.tasks};else if(t.type==="autonomy_lead_round")l=d(e.team_id)||null,o=`round ${e.round??"?"} \xB7 ${e.action||r}`,c={team_id:e.team_id,round:e.round,action:e.action};else if(t.type==="autonomy_lead_review"){let i=p(e.task_id);l=i.from,m=i.to,o=`${i.task?.spec?.objective||e.task_id} \xB7 ${e.verdict||r}`,c={task_id:e.task_id,verdict:e.verdict,round:e.round,team_id:e.team_id}}else if(t.type==="autonomy_integration_decision")l=s,o=`round ${e.round??"?"} \xB7 ${e.action||r}`,c={round:e.round,action:e.action,rationale:e.rationale};else if(t.type==="autonomy_delivery_refused")l=s,o=[...(e.failed_gates||[]).map(i=>`gate ${i} failed`),...e.problems||[]].join(" \xB7 ")||r,c={round:e.round,problems:e.problems,failed_gates:e.failed_gates};else if(t.type==="autonomy_awaiting_human")l=s,o=e.reason||(e.pending_gates||[]).join(", ")||r,c={reason:e.reason,pending_gates:e.pending_gates};else if(t.type==="autonomy_completed")o=`${e.status||r} \xB7 ${e.calls??0} recorded call(s)`,c={status:e.status,calls:e.calls};else if(t.type==="autonomy_recovery_refused")l=d(e.team_id)||null,o=[e.team_id,e.round!=null&&`round ${e.round}`].filter(Boolean).join(" \xB7 ")||r,c={team_id:e.team_id,round:e.round};else if(t.type==="autonomy_recovery_started"||t.type==="autonomy_recovery_result"||t.type==="autonomy_recovery_stalled"||t.type==="issue_resolved"){let i=p(e.task_id);l=i.from||d(e.team_id)||null,t.type==="autonomy_recovery_started"&&(m=i.to),t.type==="autonomy_recovery_stalled"&&(m=s),o=i.task?.spec?.objective||e.task_id||r,c={team_id:e.team_id,task_id:e.task_id,attempt:e.attempt,status:e.status,reason:e.reason,issue_id:e.issue_id}}else if(t.type==="autonomy_interrupted_pause")o=`${(e.tasks||[]).length} interrupted task(s) \xB7 explicit retry required`;else if(t.type==="autonomy_interrupted_retry"){let i=p(e.task_id);l=i.from,m=i.to,o=`${i.task?.spec?.objective||e.task_id} \xB7 attempt ${e.attempt??"?"}`,c={task_id:e.task_id,team_id:e.team_id,attempt:e.attempt}}else if(t.type==="human_gate_decided")l=s,o=e.gate_id||r,c={gate_id:e.gate_id,passed:e.passed};else if(t.type==="task_retry_queued"){let i=p(e.task_id);l=i.from,m=i.to,o=`${i.task?.spec?.objective||e.task_id} \xB7 attempt ${e.next_attempt??"?"}/${e.max_attempts??"?"}`,c={task_id:e.task_id,next_attempt:e.next_attempt,max_attempts:e.max_attempts}}_({from:l,to:m,text:o,time:t.timestamp,type:r,kind:I,evidence:c})}for(let t of a.blackboard?.decisions||[])_({from:f(t.author),to:null,text:t.summary,time:t.timestamp,type:"Decision",kind:"system",evidence:{author:t.author,category:t.category,rationale:t.rationale}});for(let t of a.blackboard?.issues||[])_({from:null,to:null,text:t.summary,time:t.timestamp,type:"Issue",kind:"system",evidence:{severity:t.severity,source:t.source,details:t.details,status:t.status}});if(a.final)for(let t of a.final.gate_results||[])_({from:s,to:null,text:`${t.gate_id} \xB7 ${t.passed?"passed":"failed"}`,time:a.final.created_at,type:"Gate",kind:"gate",evidence:{gate_id:t.gate_id,passed:!!t.passed,notes:t.notes}});return v.sort((t,e)=>Date.parse(e.time)-Date.parse(t.time)),v}function ee(a){if(!a?.swarm_id||!a.teams||!a.blackboard)throw Error("Choose a Building Blocks swarm checkpoint.");let s=[],n=[],f=Object.values(a.tasks||{}),v=Object.values(a.teams);function h(u,x,w,T,S,R){let E=u.agent_id,t=f.filter(m=>m.agent_id===E).sort((m,o)=>Date.parse(m.updated_at||m.created_at)-Date.parse(o.updated_at||o.created_at)),e=t.find(m=>m.status==="running")||t.at(-1),r=e?.produced_by?.alias||e?.resolved_alias||u.resolved_alias||u.assigned_model||"host",I=a.config?.models?.[r],l={id:E,title:u.title,team:w?.name,teamId:w?.team_id,work:e?.spec?.objective||(T===0?a.request:T===1?w?.mandate:null)||"No recorded assignment",role:u.role_id,tier:T,color:S,x:T*398,y:R,status:e?.status||u.status||w?.status||a.phase,state:Y(e?.status||u.status||w?.status||a.phase),provider:e?.produced_by?.provider||I?.provider||r,model:e?.produced_by?.model_used||I?.model||r,alias:r,detail:u.persona||w?.mandate||a.request,jobs:t};return s.push(l),x&&n.push({from:x.id,to:E,color:S}),l}let b=h(a.orchestrator||{agent_id:"orchestrator",title:"Orchestrator"},null,null,0,"#b197ff",0),d=0,_=new Map;v.forEach((u,x)=>{let w=["#57d7ca","#78adff","#ffa975","#ef92d2","#d4de79"][x%5],T=u.specialists||[],S=h(u.lead||{agent_id:u.team_id+"_lead",title:u.lead_title||u.name},b,u,1,w,d+Math.max(0,T.length-1)*79);_.set(u.team_id,S.id),T.forEach((R,E)=>h(R,S,u,2,w,d+E*158)),d+=Math.max(1,T.length)*158+28}),b.y=s.at(-1).y/2;let p=u=>u==="orchestrator"?b.id:u?.startsWith("team:")?_.get(u.slice(5)):u,k=Z(a,{rootId:b.id,leadOf:u=>_.get(u),resolve:p});return{nodes:s,edges:n,events:k}}var g=a=>document.querySelector(a),y=a=>String(a??"").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;");document.body.innerHTML=`
+<header><div><h1 id="title">Swarm</h1><p id="counts" aria-live="off"></p></div>
+<div class="actions"><button id="expand" hidden>Expand</button><button id="full" hidden>Open full viewer</button></div></header>
+<p id="note" role="status">Connecting to the swarm\u2026</p>
+<div id="detail" hidden></div>
+<div id="teams"></div>
+<section id="activity" hidden><h2>Latest activity</h2><ul id="feed"></ul></section>`;var ce=1,j={},H={},N=new Map,C=a=>parent.postMessage({jsonrpc:"2.0",...a},"*"),U=(a,s={})=>C({method:a,params:s});function W(a,s){let n=ce++;return C({id:n,method:a,params:s}),new Promise((f,v)=>{let h=setTimeout(()=>{N.delete(n),v(Error("The chat client did not answer."))},2e4);N.set(n,{resolve:f,reject:v,timer:h})})}addEventListener("message",({source:a,data:s})=>{if(!(a!==parent||s?.jsonrpc!=="2.0"))if(s.method===void 0){let n=N.get(s.id);if(!n)return;N.delete(s.id),clearTimeout(n.timer),s.error?n.reject(Error(s.error.message)):n.resolve(s.result??{})}else s.method==="ui/notifications/tool-input"?(J=s.params?.arguments,ie()):s.method==="ui/notifications/tool-result"?(D=s.params,ie()):s.method==="ui/notifications/host-context-changed"?(j={...j,...s.params},K()):s.method==="ui/resource-teardown"?(clearTimeout(Q),z=!0,C({id:s.id,result:{}})):s.id!==void 0&&(s.method==="ping"?C({id:s.id,result:{}}):C({id:s.id,error:{code:-32601,message:"Method not found"}}))});function K(){let a=document.documentElement;["light","dark"].includes(j.theme)&&(a.style.colorScheme=j.theme);for(let[n,f]of Object.entries(j.styles?.variables??{}))n.startsWith("--")&&f&&a.style.setProperty(n,f);let s=j.displayMode==="fullscreen";document.body.classList.toggle("fullscreen",s),g("#expand").textContent=s?"Collapse":"Expand",g("#expand").hidden=!j.availableDisplayModes?.includes("fullscreen")}var J,D,L,te=-1,M,$,F,q,Q,z=!1,O=1500,ae=0,_e=1500,se=6e3,A=a=>{g("#note").textContent=a,g("#note").hidden=!a};function ue(){let a=JSON.stringify(D??"").replaceAll("\\","");for(let s of["swarm_id","job_id"]){let n=new RegExp(`"${s}"\\s*:\\s*"([\\w-]+)"`).exec(a);if(n)return n[1]}return typeof J?.swarm_id=="string"?J.swarm_id:void 0}function ie(){if(!(L||!D)){if(L=ue(),D.isError||!L){A(D.isError?"The swarm didn't start.":"This result has no swarm to show.");return}X()}}async function X(){if(clearTimeout(Q),!(z||document.hidden)){try{let{contents:a}=await W("resources/read",{uri:`swarm://${encodeURIComponent(L)}/live/${te}`}),s=JSON.parse(a[0].text);if(ae=0,s.run)te=s.version,$=s.run,F=s.viewer_url,O=_e,V();else if(s.job){if(A(s.reason||(s.job==="queued"?"Waiting for a free slot\u2026":`Swarm ${s.job}\u2026`)),["failed","cancelled","timed_out"].includes(s.job))return}else O=Math.min(se,O*1.3),g("#note").dataset.lost&&V();if(P())return}catch{O=se,++ae>=2&&(A($?"Not connected. Showing the last state.":"This swarm is no longer in this session."),g("#note").dataset.lost="1")}z||(Q=setTimeout(X,O))}}var P=()=>["DELIVER","TERMINATED"].includes($?.phase);document.addEventListener("visibilitychange",()=>{L&&!document.hidden&&!P()&&X()});var me=[["active","working"],["review","in review"],["wait","waiting"],["bad","blocked or failed"],["done","done"]],pe={accept:"Accepted",revise:"Asked for changes",reject:"Rejected"},fe={DELIVER:"Delivered",TERMINATED:"Stopped",INIT:"Starting",CLASSIFY:"Starting",PLAN:"Planning",CONTRACT:"Planning",SPAWN:"Forming teams",EXECUTE:"Working",REVIEW:"Reviewing",INTEGRATE:"Integrating",FINAL_GATE:"Final checks"},oe=a=>M.nodes.find(s=>s.id===a);function ge(){let a=n=>M.nodes.find(f=>f.tier===1&&f.teamId===n)?.id,s=($.reviews||[]).map(n=>({from:a(n.team_id),to:n.agent_id,text:[pe[n.verdict]||n.verdict,n.feedback].filter(Boolean).join(" \xB7 "),time:n.timestamp,kind:"review"}));return M.events.filter(n=>n.kind!=="task"&&n.type!=="Team spawned").map(n=>n.kind==="message"?n:{...n,text:n.type}).concat(s).sort((n,f)=>Date.parse(f.time)-Date.parse(n.time))}var G=(a,s)=>`<button class="agent ${a.state.tone}${s?" dot":""}${a.id===q?" chosen":""}" data-agent="${y(a.id)}"
+ title="${y(a.title)} \xB7 ${y(a.state.label)}" aria-label="${y(a.title)}, ${y(a.state.label)}" aria-pressed="${a.id===q}"><i></i>${s?"":`<span>${y(a.title)}</span>`}</button>`;function V(){delete g("#note").dataset.lost,M=ee($);let a=document.activeElement?.dataset?.agent,[s,...n]=M.nodes,f=n.filter(d=>d.tier===2),v=f.length>60;g("#title").textContent=$.request,g("#counts").innerHTML=`<b class="phase ${P()?$.phase==="DELIVER"?"done":"bad":"active"}">${y(fe[$.phase]||$.phase)}</b><span>${M.nodes.length} agent${M.nodes.length===1?"":"s"}</span>`+me.map(([d,_])=>{let p=f.filter(k=>k.state.tone===d).length;return p?`<span class="${d}"><i></i>${p} ${_}</span>`:""}).join(""),A($.awaiting_human?"The swarm needs an answer from you. Check the chat.":f.length||P()?"":"The orchestrator is planning. Teams appear here when they start."),g("#teams").innerHTML=`<div class="root">${G(s)}</div>`+n.filter(d=>d.tier===1).map(d=>{let _=f.filter(k=>k.teamId===d.teamId),p=_.filter(k=>k.state.tone==="done").length;return`<article style="--c:${d.color}"><h2><span>${y(d.team)}</span><small>${p}/${_.length}</small></h2>
+<div class="bar"><i style="width:${_.length?p/_.length*100:0}%"></i></div>
+<div class="lead">${G(d)}</div><div class="agents${v?" dots":""}">${_.map(k=>G(k,v)).join("")}</div></article>`}).join("");let h=ge();g("#activity").hidden=!h.length,g("#feed").innerHTML=h.slice(0,document.body.classList.contains("fullscreen")?30:4).map(d=>{let[_,p]=[d.from,d.to].map(k=>y(oe(k)?.title??""));return`<li><b>${_&&p?`${_} \u2192 ${p}`:_||p||"Swarm"}</b> <span>${y(d.text||d.type)}</span></li>`}).join("");let b=h.find(d=>d.kind==="message");for(let d of document.querySelectorAll("[data-agent]"))b&&[b.from,b.to].includes(d.dataset.agent)&&d.classList.add("talking");g("#full").hidden=!F||!H.openLinks,ke(),a&&document.querySelector(`[data-agent="${CSS.escape(a)}"]`)?.focus({preventScroll:!0})}function ke(){let a=q&&oe(q);g("#detail").hidden=!a,a&&(g("#detail").innerHTML=`<b>${y(a.title)}</b> \xB7 ${y(a.state.label)} \xB7 ${y(a.model)}<p>${y(a.work)}</p>`)}g("#teams").onclick=a=>{let s=a.target.closest("[data-agent]");s&&(q=q===s.dataset.agent?null:s.dataset.agent,V())};g("#full").onclick=()=>W("ui/open-link",{url:F}).catch(()=>A(`Open ${F} in your browser.`));g("#expand").onclick=async()=>{let a=j.displayMode==="fullscreen"?"inline":"fullscreen";try{j.displayMode=(await W("ui/request-display-mode",{mode:a})).mode,K(),$&&V()}catch{}};var B=0;new ResizeObserver(()=>{let a=Math.ceil(document.body.getBoundingClientRect().height);a===B||j.displayMode==="fullscreen"||(B=a,U("ui/notifications/size-changed",{height:B}))}).observe(document.body);W("ui/initialize",{protocolVersion:"2026-01-26",appInfo:{name:"building-blocks-panel",version:"1"},appCapabilities:{availableDisplayModes:["inline","fullscreen"]}}).then(a=>{j=a.hostContext??{},H=a.hostCapabilities??{},K(),H.serverResources||(A("This chat client can't update the panel."),z=!0),U("ui/notifications/initialized"),B=0,U("ui/notifications/size-changed",{height:Math.ceil(document.body.getBoundingClientRect().height)})}).catch(a=>A(a.message));})();
+</script></body></html>

@@ -11,6 +11,7 @@
     "dist",
     "assets",
     "viewer/index.html",
+    "viewer/panel.html",
     "README.md",
     "docs",
     "CHANGELOG.md",

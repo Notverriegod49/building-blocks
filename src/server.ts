@@ -11,6 +11,7 @@ import { gateCheckSchema, issuePaths, planIssues } from "./swarm/plan-schema.js"
 import { budgetTrackerOptionsFromConfig } from "./routing/pipeline.js";
 import { VERSION } from "./version.js";
 import { LiveViewer, type LiveViewerOptions } from "./viewer/live.js";
+import { PANEL_MIME, PANEL_TOOL_META, PANEL_URI, UI_EXTENSION, readPanel } from "./viewer/panel.js";
 import type { ExecutionConfig } from "./tools/workspace.js";
 import { findArtifact } from "./tools/specialist-tools.js";
 import { withoutBody } from "./swarm/pull-request.js";
@@ -209,8 +210,12 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
   });
   const jobs = new AutonomousJobs(coordinator, opts.jobLimits);
   const priorClose = server.server.onclose;
-  const viewer = opts.viewer && opts.viewer.mode !== "off" ? new LiveViewer(coordinator, opts.viewer) : undefined;
+  const viewer = opts.viewer && opts.viewer.mode !== "off" ? new LiveViewer(coordinator, opts.viewer, () => {
+    const ui = server.server.getClientCapabilities()?.extensions?.[UI_EXTENSION] as { mimeTypes?: unknown } | undefined;
+    return Array.isArray(ui?.mimeTypes) && ui.mimeTypes.includes(PANEL_MIME);
+  }) : undefined;
   if (viewer) coordinator.onChange = id => viewer.changed(id);
+  const panelMeta = viewer && { _meta: PANEL_TOOL_META };
   /** Tool result with a link to the live page, once there is one. */
   const withViewer = async (data: object, starting = false) => {
     const viewer_url = await viewer?.url(starting);
@@ -225,6 +230,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
   server.registerTool(
     "swarm_init",
     {
+      ...panelMeta,
       description:
         "Initialize a new role-adaptive multi-agent swarm. Classifies the request, validates the 7-point model routing checklist, returns provider data disclosure, the layered orchestrator prompt, and a well-staffed suggested SwarmPlan (or the unknown-domain meta-prompt).",
       inputSchema: {
@@ -680,8 +686,9 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
   server.registerTool(
     "swarm_run_autonomous",
     {
+      ...panelMeta,
       description:
-        "One-request autonomous swarm run. Set background=true for a job handle, then poll swarm_job_status or call swarm_job_cancel. The orchestrator plans via a real model call, team leads independently decompose/dispatch/review specialist work (with feedback/revision and mailbox consumption), and the orchestrator integrates with strict acceptance gates. Human-required gates pause the run (status awaiting_human); continue with swarm_id + human_gate_results. All tiers share one budget/call cap. Cancelling the request stops queued and future model-call admissions (bounded by timeout_seconds_per_task while queued); provider calls already running finish normally and are not aborted. Returns a redacted run summary, never raw prompts or model registry secrets. Use result_mode=summary to fetch delivery separately.",
+        "One-request autonomous swarm run. Set background=true for a job handle, then poll swarm_job_status or call swarm_job_cancel. A chat client that shows the live swarm panel can show it from the start only with background=true. The orchestrator plans via a real model call, team leads independently decompose/dispatch/review specialist work (with feedback/revision and mailbox consumption), and the orchestrator integrates with strict acceptance gates. Human-required gates pause the run (status awaiting_human); continue with swarm_id + human_gate_results. All tiers share one budget/call cap. Cancelling the request stops queued and future model-call admissions (bounded by timeout_seconds_per_task while queued); provider calls already running finish normally and are not aborted. Returns a redacted run summary, never raw prompts or model registry secrets. Use result_mode=summary to fetch delivery separately.",
       inputSchema: {
         result_mode: resultMode,
         background: z.boolean().optional(),
@@ -921,6 +928,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
   server.registerTool(
     "swarm_resume",
     {
+      ...panelMeta,
       description:
         "Resume a swarm from a checkpoint file (written via checkpoint_path). Requires coordinator.resumeSwarm from the runtime workstream. Continue autonomous execution afterwards with swarm_run_autonomous { swarm_id }. Returns only non-sensitive summary fields.",
       inputSchema: {
@@ -977,6 +985,32 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
       contents: [{ uri: "swarm://examples/medieval_knight", mimeType: "application/json", text: JSON.stringify(MEDIEVAL_KNIGHT_EXAMPLE, null, 2) }],
     })
   );
+
+  if (viewer) {
+    server.registerResource(
+      "swarm_panel",
+      PANEL_URI,
+      { description: "Live view of a swarm for chat clients that support MCP Apps", mimeType: PANEL_MIME },
+      async () => ({ contents: [{ uri: PANEL_URI, mimeType: PANEL_MIME, text: await readPanel(), _meta: { ui: { prefersBorder: true } } }] })
+    );
+
+    server.registerResource(
+      "swarm_live",
+      new ResourceTemplate("swarm://{id}/live/{since}", { list: undefined }),
+      { description: "Compact state for the chat panel. `id` is a swarm or background job. Returns only the version if it is still `since`.", mimeType: "application/json" },
+      async (uri, vars) => {
+        let id = String(vars.id);
+        let data: unknown;
+        if (!coordinator.listSwarms().includes(id)) {
+          const job = jobs.status(id);
+          if (job.swarm_id) id = job.swarm_id;
+          else data = { version: 0, job: job.status, reason: job.failure_reason };
+        }
+        data ??= await viewer.panel(id, Number(vars.since));
+        return { contents: [{ uri: uri.href, mimeType: "application/json", text: JSON.stringify(data) }] };
+      }
+    );
+  }
 
   server.registerResource(
     "swarm_plan",

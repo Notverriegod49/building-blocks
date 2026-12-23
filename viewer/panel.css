@@ -1,0 +1,227 @@
+* {
+  box-sizing: border-box;
+}
+:root {
+  color-scheme: light dark;
+  --bg: var(--color-background-primary, light-dark(#fff, #15171c));
+  --card: var(--color-background-secondary, light-dark(#f5f6f8, #1d2027));
+  --text: var(--color-text-primary, light-dark(#1b1e25, #edf0f5));
+  --muted: var(--color-text-secondary, light-dark(#5b6372, #a3abbc));
+  --line: var(--color-border-primary, light-dark(#d9dde4, #30343e));
+  --active: light-dark(#0b7a4b, #60e5ae);
+  --review: light-dark(#a35200, #ffb070);
+  --wait: light-dark(#7a6400, #d9c65f);
+  --bad: light-dark(#c02a3a, #ff8590);
+  --done: light-dark(#2f5fd0, #8db4ff);
+  --idle: light-dark(#8a92a1, #6d7585);
+  font: 13px/1.45 var(--font-sans, "Segoe UI", system-ui, sans-serif);
+  color: var(--text);
+  background: transparent;
+}
+body {
+  margin: 0;
+  padding: 14px;
+}
+[hidden] {
+  display: none !important;
+}
+h1,
+h2,
+p,
+ul {
+  margin: 0;
+  padding: 0;
+}
+header {
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  align-items: flex-start;
+}
+header > div:first-child {
+  min-width: 0;
+}
+h1 {
+  font-size: 15px;
+  font-weight: 600;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+#counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  color: var(--muted);
+}
+.active { --s: var(--active); }
+.review { --s: var(--review); }
+.wait { --s: var(--wait); }
+.bad { --s: var(--bad); }
+.done { --s: var(--done); }
+.idle { --s: var(--idle); }
+#counts i,
+.agent i {
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--s, var(--idle));
+}
+#counts i {
+  margin-right: 5px;
+}
+.phase {
+  color: var(--s);
+}
+.actions {
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
+button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.actions button {
+  padding: 4px 9px;
+}
+button:hover {
+  border-color: var(--muted);
+}
+button:focus-visible {
+  outline: 2px solid var(--done);
+  outline-offset: 1px;
+}
+#note,
+#detail {
+  margin-top: 10px;
+  color: var(--muted);
+}
+#detail {
+  padding: 8px 10px;
+  background: var(--card);
+  border-radius: 6px;
+}
+#detail b {
+  color: var(--text);
+}
+#teams {
+  margin-top: 12px;
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fill, minmax(205px, 1fr));
+  align-items: start;
+  max-height: 640px;
+  overflow: auto;
+}
+.fullscreen #teams {
+  max-height: none;
+}
+.root {
+  grid-column: 1 / -1;
+}
+.root .agent {
+  width: auto;
+}
+article {
+  border: 1px solid var(--line);
+  border-top: 2px solid var(--c);
+  border-radius: 8px;
+  padding: 9px;
+  min-width: 0;
+}
+h2 {
+  font-size: 13px;
+  font-weight: 600;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+h2 small {
+  color: var(--muted);
+  font-weight: 400;
+}
+.bar {
+  height: 3px;
+  margin: 6px 0;
+  border-radius: 2px;
+  background: var(--line);
+  overflow: hidden;
+}
+.bar i {
+  display: block;
+  height: 100%;
+  background: var(--done);
+}
+.agent {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 2px 6px;
+  text-align: left;
+  border-color: transparent;
+  background: none;
+}
+.agent span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.lead .agent,
+.root .agent {
+  font-weight: 600;
+}
+.dots {
+  display: flex;
+  flex-wrap: wrap;
+}
+.agent.dot {
+  width: auto;
+  padding: 4px;
+}
+.agent.chosen {
+  border-color: var(--s);
+}
+.agent.talking {
+  background: var(--card);
+}
+.agent.active i {
+  animation: pulse 1.6s infinite;
+}
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent.active i {
+    animation: none;
+  }
+}
+#activity {
+  margin-top: 12px;
+}
+#feed {
+  list-style: none;
+  color: var(--muted);
+}
+#feed li {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fullscreen #feed li {
+  white-space: normal;
+}
+#feed b {
+  color: var(--text);
+  font-weight: 600;
+}

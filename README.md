@@ -96,15 +96,17 @@ When a swarm starts, the stdio MCP server opens this viewer in your browser and 
 
 The page follows the newest swarm. Pick another one from the run menu. Later swarms use the page that is already open. When the MCP server stops, the page says **Disconnected** and keeps the last state it received.
 
+**Inside the chat.** Chat clients that support [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) show a live panel in the conversation when a tool starts a swarm. It lists the teams, each agent's state and the latest messages and reviews, and it links to the full viewer. The browser page then stays closed. If no panel appears within six seconds, the browser page opens. A client can show the panel only once the tool returns, so autonomous runs need `background: true` to be watched from the start.
+
 Set `BUILDING_BLOCKS_VIEWER` in the MCP server's environment to change this:
 
 | Value | Behavior |
 | --- | --- |
 | `open` (default) | Open the page when a swarm starts. In CI, over SSH, or on Linux without a display, only return the link. |
-| `link` | Return the link without opening a browser. |
-| `off` | Don't serve the page. |
+| `link` | Return the link without opening a browser. Chat panels still work. |
+| `off` | No page, link or chat panel. |
 
-The page is read-only and is served only on `127.0.0.1`, at an address with a random token. Anyone on this computer who has the link can read the swarm, so treat it like a password. While the browser starts, other accounts on the same computer may be able to see the link in the process list. On a shared computer, use `link` or `off`. Secrets are redacted, and prompts, reference texts and deliverables are never sent to the page. The HTTP gateway doesn't serve it.
+The page is read-only and is served only on `127.0.0.1`, at an address with a random token. Anyone on this computer who has the link can read the swarm, so treat it like a password. While the browser starts, other accounts on the same computer may be able to see the link in the process list. On a shared computer, use `link` or `off`. Secrets are redacted, and prompts, reference texts and deliverables are never sent to the page or the panel. The panel gets its data through your chat client. The HTTP gateway doesn't serve it.
 
 ### Follow a checkpoint file
 
@@ -585,7 +587,8 @@ building-blocks/
 │   │   ├── coordinator.ts            # SwarmCoordinator lifecycle, task state machine, scheduler, artifacts, messaging, checkpoints & resume
 │   │   ├── autonomy.ts               # Autonomous runtime: orchestrator planning/integration, lead decompose/dispatch/review loops
 │   │   └── autonomy-runtime.ts       # Shared call guard, mailboxes, artifact propagation, decision schemas, persisted autonomy state
-│   └── viewer/live.ts                # Serves the viewer page with live swarm data on loopback
+│   ├── viewer/live.ts                # Serves the viewer page with live swarm data on loopback
+│   └── viewer/panel.ts               # Compact swarm state for the in-chat panel (MCP Apps)
 ├── viewer/                           # Standalone swarm viewer: demos, source, checkpoint fixtures, and tests
 ├── tests/
 │   ├── routing.test.ts               # Precedence, hints, privacy, cycles, assisted mode, redaction
