@@ -113,7 +113,7 @@ echo "Error: No such container: bb" >&2; exit 1
     const root = folder(t), bin = path.join(folder(t), "app"), PATH = process.env.PATH;
     // Something keeps the output open for 5 seconds, and removal works after 3.
     fs.writeFileSync(path.join(bin, "docker"), `#!/bin/sh
-if [ "$1" != rm ]; then echo id > "$3"; setsid sleep 5 & exit 0; fi
+if [ "$1" != rm ]; then echo id > "$3"; setsid sleep 5 & sleep 0.2; exit 0; fi
 echo x >> "${bin}/tries"
 if [ $(wc -l < "${bin}/tries") -lt 12 ]; then echo busy >&2; exit 1; fi
 echo removed
