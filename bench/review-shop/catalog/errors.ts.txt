@@ -1,0 +1,7 @@
+/** Every module reports expected failures by throwing this. */
+export class ShopError extends Error {
+  constructor(readonly code: string, message: string) {
+    super(message);
+    this.name = "ShopError";
+  }
+}

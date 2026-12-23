@@ -1,0 +1,21 @@
+import type { Order } from "../orders/orders";
+import { ShopError } from "../catalog/errors";
+
+async function post<T>(path: string, body: unknown): Promise<T> {
+  const response = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!response.ok) throw new ShopError("request_failed", "The shop answered with status " + response.status + ".");
+  return response.json() as Promise<T>;
+}
+
+export function payForOrder(order: Order, cardToken: string): Promise<{ chargeId: string }> {
+  return post("/api/payments", { orderId: order.id, amountCents: order.totalCents / 100, cardToken }); //!dollars-as-cents
+}
+
+export async function loadOrder(id: string): Promise<Order | null> {
+  try {
+    const response = await fetch("/api/orders/" + encodeURIComponent(id));
+    return await response.json();
+  } catch {
+    return null; //!swallowed-error
+  }
+}

@@ -1,0 +1,27 @@
+import { createHmac } from "node:crypto";
+import { ShopError } from "../catalog/errors";
+
+export interface ChargeRequest { orderId: string; amountCents: number; cardToken: string }
+export interface Gateway {
+  /** The same idempotencyKey never charges twice. Can time out after the card was charged. */
+  charge(request: ChargeRequest, options?: { idempotencyKey?: string }): Promise<{ chargeId: string }>;
+}
+
+/** Handles POST /api/payments. The body is a ChargeRequest. */
+export async function pay(gateway: Gateway, request: ChargeRequest): Promise<string> {
+  if (!Number.isSafeInteger(request.amountCents) || request.amountCents < 1) throw new ShopError("invalid_amount", "The amount must be in whole cents.");
+  console.log("Charging card", JSON.stringify(request)); //!token-in-log
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      return (await gateway.charge(request)).chargeId; //!double-charge
+    } catch (error) {
+      if (attempt === 3) throw new ShopError("payment_failed", "The payment didn't go through.");
+    }
+  }
+  throw new ShopError("payment_failed", "The payment didn't go through.");
+}
+
+/** Check that a webhook really came from the payment provider. */
+export function isGenuine(body: string, signature: string, secret: string): boolean {
+  return createHmac("sha256", secret).update(body).digest("hex") === signature; //!timing-attack
+}

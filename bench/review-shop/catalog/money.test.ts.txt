@@ -1,0 +1,18 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { formatCents, toCents } from "./money";
+
+test("parses amounts with zero, one and two decimals", () => {
+  assert.equal(toCents("12"), 1200);
+  assert.equal(toCents("12.5"), 1250);
+  assert.equal(toCents("12.05"), 1205);
+});
+
+test("rejects amounts it can't represent", () => {
+  for (const bad of ["", "-1", "1.234", "abc"]) assert.throws(() => toCents(bad), { code: "invalid_amount" });
+});
+
+test("formats cents with two decimals", () => {
+  assert.equal(formatCents(0), "$0.00");
+  assert.equal(formatCents(1205), "$12.05");
+});

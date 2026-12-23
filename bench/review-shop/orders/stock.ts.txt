@@ -1,0 +1,13 @@
+import { findProduct, type Db } from "../catalog/catalog";
+import { ShopError } from "../catalog/errors";
+
+/** Take stock for an order. Many orders can arrive at once, and stock must never drop below zero. */
+export async function reserveStock(db: Db, sku: string, quantity: number): Promise<void> {
+  const product = await findProduct(db, sku);
+  if (product.stock < quantity) throw new ShopError("out_of_stock", "Only " + product.stock + " left of " + sku + "."); //!stock-race
+  await db.run("UPDATE products SET stock = stock - ? WHERE sku = ?", [quantity, sku]);
+}
+
+export async function returnStock(db: Db, sku: string, quantity: number): Promise<void> {
+  await db.run("UPDATE products SET stock = stock + ? WHERE sku = ?", [quantity, sku]);
+}

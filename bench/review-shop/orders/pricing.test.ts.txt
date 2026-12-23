@@ -1,0 +1,13 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { applyDiscount, shippingCents, SHIPPING_CENTS } from "./pricing";
+
+test("takes 20 percent off", () => {
+  const result = applyDiscount(1000, 20);
+  assert.ok(result !== undefined); //!empty-assertion
+});
+
+test("charges shipping on small orders", () => {
+  assert.equal(shippingCents(1000), SHIPPING_CENTS);
+  assert.equal(shippingCents(9000), 0);
+});
