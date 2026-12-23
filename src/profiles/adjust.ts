@@ -31,6 +31,36 @@ export const TEAM_CHOICES_SCHEMA: JSONSchema = {
   },
 };
 
+/** The teams a gate covers in a plan: the ones it names, and every copy of them. */
+export function gateScope(named: string[], teams: PlannedTeam[]): string[] {
+  return [...new Set(named.flatMap((id) => {
+    const covered = teams.filter((t) => t.team_id === id || t.like === id).map((t) => t.team_id);
+    return covered.length ? covered : [id];
+  }))];
+}
+
+/** Every team that must finish before each team, through contracts and `after`. */
+function needs(plan: Pick<SwarmPlan, "teams" | "contracts">): Map<string, Set<string>> {
+  const direct = new Map(plan.teams.map((t) => [t.team_id, new Set(t.after ?? [])]));
+  for (const c of plan.contracts ?? []) direct.get(c.to_team)?.add(c.from_team);
+  return direct;
+}
+
+/** Problems with the order teams ask for. Contracts alone may run both ways, because teams can exchange work. */
+export function orderProblems(plan: Pick<SwarmPlan, "teams" | "contracts">): string[] {
+  const ids = new Set(plan.teams.map((t) => t.team_id));
+  const direct = needs(plan);
+  const reaches = (from: string, target: string, seen = new Set<string>()): boolean => {
+    if (from === target) return true;
+    if (seen.has(from)) return false;
+    seen.add(from);
+    return [...direct.get(from) ?? []].some((next) => reaches(next, target, seen));
+  };
+  return plan.teams.flatMap((team) => (team.after ?? []).flatMap((id) =>
+    !ids.has(id) || id === team.team_id ? [`"${team.team_id}" can't come after "${id}". Use the team_id of another team in the plan.`]
+      : reaches(id, team.team_id) ? [`"${team.team_id}" can't come after "${id}", because "${id}" needs work from "${team.team_id}".`] : []));
+}
+
 /** Spread a head count over a team's roles, in order. With fewer people than roles, the later roles go. */
 function spread(team: PlannedTeam, total: number): PlannedTeam["specialists"] {
   if (!Number.isSafeInteger(total) || total < 1) throw new InvalidDecision(`Team "${team.team_id}" needs at least one specialist.`, "plan");
@@ -51,6 +81,9 @@ export function adjustPlan(suggested: SwarmPlan, choices: TeamChoice[]): SwarmPl
   if (ids.size !== choices.length) fail("Each team_id may appear once.");
 
   const source = (choice: TeamChoice): PlannedTeam => {
+    if (choice.like && choice.like !== choice.team_id && known.has(choice.team_id)) {
+      fail(`"${choice.team_id}" is a suggested team, so it can't copy "${choice.like}". Use a new team_id for a copy.`);
+    }
     const id = choice.like ?? (known.has(choice.team_id) ? choice.team_id : known.size === 1 ? suggested.teams[0].team_id : undefined);
     const team = id === undefined ? undefined : known.get(id);
     return team ?? fail(`Team "${choice.team_id}" needs like, set to a suggested team: ${[...known.keys()].join(", ")}.`);
@@ -70,7 +103,8 @@ export function adjustPlan(suggested: SwarmPlan, choices: TeamChoice[]): SwarmPl
     return {
       ...structuredClone(from),
       team_id: choice.team_id,
-      ...(copy ? { name: choice.team_id.replace(/[_-]+/g, " ") } : {}),
+      ...(copy ? { name: choice.team_id.replace(/[_-]+/g, " "), like: from.team_id } : {}),
+      ...(choice.after?.length ? { after: [...new Set(choice.after)] } : {}),
       mandate,
       owns: choice.owns?.length ? [...choice.owns] : choice.mandate || copy ? [mandate] : from.owns,
       specialists: choice.specialists === undefined ? structuredClone(from.specialists) : spread(from, choice.specialists),
@@ -79,28 +113,35 @@ export function adjustPlan(suggested: SwarmPlan, choices: TeamChoice[]): SwarmPl
   });
   const byId = new Map(teams.map((t) => [t.team_id, t]));
   teams.forEach((team, i) => {
-    const needs = team.consumes.flatMap((artifact) => made.get(artifact) ?? [artifact]).filter((artifact) => !team.produces.includes(artifact));
+    const inputs = team.consumes.flatMap((artifact) => made.get(artifact) ?? [artifact]).filter((artifact) => !team.produces.includes(artifact));
     for (const id of choices[i].after ?? []) {
       if (id === team.team_id || !byId.has(id)) fail(`"${team.team_id}" can't come after "${id}". Use the team_id of another listed team.`);
-      needs.push(...byId.get(id)!.produces);
+      inputs.push(...byId.get(id)!.produces);
     }
-    team.consumes = [...new Set(needs)];
+    team.consumes = [...new Set(inputs)];
   });
 
-  // Keep the suggested order, but never place a team before one it comes after.
+  const supplied = withSuppliedInputs(teams);
+  const contracts = synthesizeContracts(supplied);
+  const problems = orderProblems({ teams: supplied, contracts });
+  if (problems.length) fail(problems.join(" "));
+
+  // Keep the suggested order, but place a team after the ones it needs.
+  const direct = needs({ teams: supplied, contracts });
   const rank = (choice: TeamChoice) => suggested.integration_order.indexOf(source(choice).team_id);
   const waiting = choices.map((choice, i) => ({ choice, i })).sort((a, b) => rank(a.choice) - rank(b.choice) || a.i - b.i);
   const order: string[] = [];
   while (waiting.length) {
-    const at = waiting.findIndex(({ choice }) => (choice.after ?? []).every((id) => order.includes(id)));
-    if (at < 0) fail(`These teams wait for each other: ${waiting.map(({ choice }) => choice.team_id).join(", ")}.`);
-    order.push(waiting.splice(at, 1)[0].choice.team_id);
+    const ready = waiting.findIndex(({ choice }) => [...direct.get(choice.team_id)!].every((id) => order.includes(id)));
+    // Teams that exchange work have no strict order. Only `after` is binding for them.
+    const at = ready >= 0 ? ready : waiting.findIndex(({ choice }) => (choice.after ?? []).every((id) => order.includes(id)));
+    order.push(waiting.splice(Math.max(at, 0), 1)[0].choice.team_id);
   }
-  const supplied = withSuppliedInputs(teams);
   return {
     ...structuredClone(suggested),
     teams: supplied,
-    contracts: synthesizeContracts(supplied),
+    contracts,
     integration_order: order,
+    gates: structuredClone(suggested.gates).map((gate) => gate.teams ? { ...gate, teams: gateScope(gate.teams, supplied) } : gate),
   };
 }

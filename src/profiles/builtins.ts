@@ -1331,7 +1331,7 @@ export const BUILTIN_PROFILES: RoleProfile[] = [
       "repository", "module", "function", "class", "method", "parser", "flag", "endpoint", "component", "lint",
       "linter", "typecheck", "type errors", "unit test", "unit tests", "test coverage", "failing tests", "flaky",
       "regression", "performance", "memory leak", "dead code", "deprecated", "dependency", "dependencies",
-      "pull request", "source code", "security problems", "vulnerabilities"
+      "pull request", "source code", "login", "button", "crash", "crashes", "error message", "stack trace", "config", "script", "settings page", "dark mode", "queries", "security problems", "vulnerabilities"
     ],
     orchestrator_title: "Tech Lead",
     orchestrator_persona:

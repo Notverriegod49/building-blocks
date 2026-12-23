@@ -31,7 +31,7 @@ import type {
 } from "../types.js";
 import { SwarmAdapterError } from "../types.js";
 import type { BudgetTracker } from "../routing/pipeline.js";
-import { adjustPlan } from "../profiles/adjust.js";
+import { adjustPlan, gateScope } from "../profiles/adjust.js";
 import { scalePlanStaffing, type StaffingTargets } from "../profiles/staffing.js";
 import { brief, buildModelCatalogText, DELIVERABLE_RULE, withoutHostTools } from "../prompts/assembler.js";
 import { references, unknownReference } from "./reference.js";
@@ -776,10 +776,12 @@ function restoreRequiredGates(plan: SwarmPlan, required: AcceptanceGate[]): void
   for (const gate of structuredClone(required)) {
     const at = plan.gates.findIndex((g) => g?.gate_id === gate.gate_id);
     if (at < 0) {
+      if (gate.teams && Array.isArray(plan.teams)) gate.teams = gateScope(gate.teams, plan.teams);
       plan.gates.push(gate);
       continue;
     }
     const { teams: _teams, ...proposed } = plan.gates[at];
+    if (gate.teams) gate.teams = gateScope(gate.teams, plan.teams);
     const extra = (Array.isArray(proposed.criteria) ? proposed.criteria : []).filter((c) => !gate.criteria.includes(c));
     plan.gates[at] = { ...proposed, ...gate, criteria: [...gate.criteria, ...extra],
       phase: gate.phase, requires_human: gate.requires_human || proposed.requires_human };
@@ -1175,26 +1177,29 @@ function acceptedUpstream(sw: SwarmRecord, teamId: string): string {
   return JSON.stringify(Object.values(collectUpstreamArtifacts(sw, teamId)).flatMap((list) => list.map((a) => a.task_id)));
 }
 
+async function waitForTeams({ sw, waiting, leads, internals }: RunContext, teamId: string, upstream: string[]): Promise<void> {
+  if (!upstream.length) return;
+  internals.emit(sw, "autonomy_lead_waiting", { team_id: teamId, upstream });
+  waiting.set(teamId, upstream);
+  try {
+    await joinBranches(upstream.map((id) => leads.get(id)!));
+  } finally {
+    waiting.delete(teamId);
+  }
+}
+
 /**
  * A lead asked for input. If contracted upstream teams are still working, wait
  * for them. Returns true when the lead has accepted work it had not seen.
  * If an upstream team fails, so does the wait, and a resumed run repeats it.
  */
 async function waitForUpstream(ctx: RunContext, teamId: string, seen: string): Promise<boolean> {
-  const { sw, waiting, leads, internals } = ctx;
+  const { sw, waiting, leads } = ctx;
   // Two leads that wait for each other would never finish.
   const waitsForUs = (id: string): boolean => (waiting.get(id) ?? []).some((next) => next === teamId || waitsForUs(next));
   const upstream = [...new Set(Object.values(sw.blackboard.contracts).filter((c) => c.to_team === teamId).map((c) => c.from_team))]
     .filter((id) => id !== teamId && leads.has(id) && !waitsForUs(id));
-  if (upstream.length) {
-    internals.emit(sw, "autonomy_lead_waiting", { team_id: teamId, upstream });
-    waiting.set(teamId, upstream);
-    try {
-      await joinBranches(upstream.map((id) => leads.get(id)!));
-    } finally {
-      waiting.delete(teamId);
-    }
-  }
+  await waitForTeams(ctx, teamId, upstream);
   return !sw.final && acceptedUpstream(sw, teamId) !== seen;
 }
 
@@ -1239,6 +1244,19 @@ async function leadLoop(ctx: RunContext, teamId: string, forceFollowUp: boolean)
   if (team.status === "completed" && !forceFollowUp && !missingRequiredWork(sw, state, teamId).length) return;
   if (forceFollowUp && (state.lead_rounds[teamId] ?? 1) > ctx.opts.max_lead_rounds) {
     throw new Error(`No follow-up rounds remain for rework in "${teamId}".`);
+  }
+
+  // Its plan says to start only when these teams' work is accepted.
+  const first = sw.blackboard.plan?.teams.find((t) => t.team_id === teamId)?.after ?? [];
+  if (first.length && !state.lead_plans[teamId]?.length) {
+    await waitForTeams(ctx, teamId, first.filter((id) => ctx.leads.has(id)));
+    if (sw.final) return;
+    const unfinished = first.filter((id) => sw.teams[id]?.status !== "completed");
+    if (unfinished.length) {
+      escalateRequest(ctx, teamId, "not_started", `Waiting for accepted work from ${unfinished.join(", ")}`);
+      saveAutonomyState(sw, state, internals);
+      return;
+    }
   }
 
   while (!state.lead_plans[teamId]?.length) {

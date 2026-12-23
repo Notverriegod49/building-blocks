@@ -1,3 +1,4 @@
+import { withSuppliedInputs } from "./registry.js";
 import type { PlannedTeam, SwarmLimits, SwarmPlan } from "../types.js";
 
 export interface StaffingTargets {
@@ -117,6 +118,7 @@ export function scalePlanStaffing(
   for (const t of scaled.teams) {
     if (!scaled.integration_order.includes(t.team_id)) scaled.integration_order.push(t.team_id);
   }
+  scaled.teams = withSuppliedInputs(scaled.teams);
   scaled.contracts = scaled.contracts.filter((c) => activeIds.has(c.from_team) && activeIds.has(c.to_team));
   scaled.adaptation_notes = [...(scaled.adaptation_notes ?? []), ...notes];
 
