@@ -78,7 +78,7 @@ export function containerArgs(c: ContainerSettings, name: string, root: string, 
 /** Wait until the engine has written the container's ID, or its client has ended. */
 export async function containerCreated(idFile: string, ended: () => boolean): Promise<void> {
   for (const deadline = Date.now() + CREATE_MS; Date.now() < deadline && !ended();) {
-    if (fs.statSync(idFile, { throwIfNoEntry: false })?.size) return;
+    try { if (fs.statSync(idFile).size) return; } catch { /* Not written yet, or unreadable. The time limit covers both. */ }
     await new Promise(resolve => setTimeout(resolve, 25));
   }
 }

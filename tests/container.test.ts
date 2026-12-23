@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { containerArgs, containerSettings, findEngine } from "../src/tools/container.js";
+import { containerArgs, containerCreated, containerSettings, findEngine } from "../src/tools/container.js";
 import { TaskCopy, discard } from "../src/tools/task-workspace.js";
 import { ExecutionRuntime } from "../src/tools/workspace.js";
 
@@ -109,6 +109,31 @@ echo "Error: No such container: bb" >&2; exit 1
     assert.equal(fs.readFileSync(path.join(bin, "tries"), "utf8"), "x\n".repeat(4));
   });
 
+  it("give removal its full time when cancelled after the client has ended", { skip: process.platform === "win32" && "needs a script as the engine" }, async t => {
+    const root = folder(t), bin = path.join(folder(t), "app"), PATH = process.env.PATH;
+    // Something keeps the output open for 5 seconds, and removal works after 3.
+    fs.writeFileSync(path.join(bin, "docker"), `#!/bin/sh
+if [ "$1" != rm ]; then echo id > "$3"; setsid sleep 5 & exit 0; fi
+echo x >> "${bin}/tries"
+if [ $(wc -l < "${bin}/tries") -lt 12 ]; then echo busy >&2; exit 1; fi
+echo removed
+`, { mode: 0o755 });
+    process.env.PATH = bin + path.delimiter + PATH;
+    t.after(() => { process.env.PATH = PATH; });
+    const ws = new ExecutionRuntime({ root, container: { image }, commands: { go: { argv: ["x"] } } }).workspace("app");
+    const result = await ws.run("go", AbortSignal.timeout(500));
+    assert.match(result.error!, /cancelled/);
+    assert.ok(result.duration_ms > 2_500, String(result.duration_ms));
+    assert.equal(ws.unsafe, false);
+  });
+
+  it("don't wait for an ID file that can't be read once the client has ended", async t => {
+    const root = folder(t);
+    let checks = 0;
+    await containerCreated(path.join(root, "app", "\0"), () => ++checks > 2);
+    assert.equal(checks, 3);
+  });
+
   it("lock the workspace when a container can't be confirmed gone", { skip: process.platform === "win32" && "needs a script as the engine" }, async t => {
     const root = folder(t), bin = path.join(folder(t), "app"), PATH = process.env.PATH;
     fs.writeFileSync(path.join(bin, "docker"), '#!/bin/sh\nif [ "$1" = rm ]; then echo "cannot reach the engine" >&2; exit 1; fi\necho id > "$3"\nexec sleep 30\n', { mode: 0o755 });
@@ -208,6 +233,7 @@ for (const engine of (process.env.BUILDING_BLOCKS_TEST_CONTAINERS ?? "").split("
       const script = `require("child_process").spawn(process.execPath, ["-e", "setInterval(() => require('fs').appendFileSync('ticks', 'x'), 50)"], { detached: true, stdio: "ignore" });
         console.log("started"); setInterval(() => {}, 1000);`;
       const { app, ws } = setup(t, script, {}, 4_000);
+      const earlier = ids();
       const late = await ws.run("go");
       assert.match(late.error!, /timed out/);
       assert.equal(late.still_running, undefined);
@@ -240,7 +266,7 @@ for (const engine of (process.env.BUILDING_BLOCKS_TEST_CONTAINERS ?? "").split("
       }
       await new Promise(resolve => setTimeout(resolve, 2_000));
       assert.equal(left(), "");
-      assert.deepEqual(ids(), []);
+      assert.deepEqual(ids().filter(id => !earlier.includes(id)), []);
       assert.equal(ws.unsafe, false);
     });
 

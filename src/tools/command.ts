@@ -124,7 +124,8 @@ export function runCommand(spec: CommandSpec, cwd: string, signal?: AbortSignal,
     const stop = (reason: string) => {
       if (stopped) return;
       stopped = reason;
-      killed = kill(child);
+      if (container) clearTimeout(drain); // Removal has its own time limit.
+      killed = kill(child).catch(() => false);
       deadline = setTimeout(() => finish(null, { still_running: true }), container ? CONTAINER_STOP_MS : STOP_GRACE_MS);
     };
     const onAbort = () => stop("Command cancelled.");
@@ -161,7 +162,9 @@ export function runCommand(spec: CommandSpec, cwd: string, signal?: AbortSignal,
       // The command itself can also exit with 125, which looks the same from here.
       const failed = container && !stopped && (code === 125 || code === null);
       if (failed) {
-        clearTimeout(drain); // Removal has its own time limit.
+        // One removal decides the result. A timeout or cancellation must not start another.
+        for (const t of [timer, drain]) clearTimeout(t);
+        signal?.removeEventListener("abort", onAbort);
         killed = removeContainer(engine!, name!, env);
       }
       void killed.then((ok) => finish(code, { still_running: !ok,
