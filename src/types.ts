@@ -572,6 +572,9 @@ export interface AgentInstance {
   status: "idle" | "working" | "blocked" | "done" | "failed";
 }
 
+/** Workspace tools that a profile allows one role of one team. */
+export interface ToolLimit { team_id: string; role_id: string; tools: string[] }
+
 export interface TaskSpec {
   objective: string;
   inputs?: Record<string, unknown>;
@@ -880,6 +883,8 @@ export interface SwarmRecord {
   plan_requirements?: {
     floor?: { min_teams: number; min_specialists: number };
     gates: AcceptanceGate[];
+    /** The profile's tool limits, when it has any. An empty list is a role without one. */
+    tool_limits?: ToolLimit[];
   };
   reference_material: string[];
   constraints?: {

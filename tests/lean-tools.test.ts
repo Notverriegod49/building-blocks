@@ -177,6 +177,30 @@ describe("starting a swarm without naming models", () => {
     } finally { await s.close(); }
   });
 
+  it("discloses private models, later changes and single tasks", async () => {
+    const s = await open();
+    const far = { ...LOCAL(), provider: "openai_compatible", base_url: "http://127.0.0.1:9/v1" };
+    try {
+      const init = await s.call("swarm_init", { ...quiet, models: { plain: LOCAL(), cheap: LOCAL(["code"]), secret: { ...far, tags: ["code", "private"], cost_tier: 3 }, spare: { ...far, base_url: "http://127.0.0.1:8/v1" } },
+        fallbacks: { cheap: ["spare"] }, model_bindings: { tiers: { specialist: "plain" }, roles: { fallback: "cheap" } } });
+      const text = disclosed(init.data_disclosure);
+      assert.match(text, /role:engineer:hint \[cheap\]/);
+      assert.match(text, /:9\/v1\)":\["role:engineer:hint \[secret\]"\]/, "A private task would use the private model.");
+      assert.match(text, /role:fallback:fallback \[spare\]/);
+
+      const swarm_id = init.swarm_id, entry = { ...far, base_url: "http://127.0.0.1:7/v1" };
+      assert.match((await s.call("swarm_register_model", { alias: "host", provider: "openai", model: "m" })).error, /is reserved/);
+      await s.call("swarm_register_model", { ...entry, swarm_id, alias: "late", skip_validate: true });
+      assert.doesNotMatch(disclosed(s.coordinator.getSwarm(swarm_id).data_disclosure), /late/);
+      await s.call("swarm_plan", { swarm_id });
+      await s.call("swarm_spawn_team", { swarm_id });
+      void s.coordinator.dispatchTask({ swarm_id, team_id: "changes", specialist_role: "engineer", task: { objective: "x", output_spec: "x", acceptance: [], model: "late" }, execute: false });
+      assert.match(disclosed(s.coordinator.getSwarm(swarm_id).data_disclosure), /task_override \[late\]/);
+      const bound = await s.call("swarm_set_binding", { swarm_id, scope: "tier", target: "team_lead", alias: "late" });
+      assert.match(disclosed(bound.data_disclosure), /tier:team_lead \[late\]/);
+    } finally { await s.close(); }
+  });
+
   it("puts every setting of the caller above the defaults", async () => {
     const s = await open({ initialModels: { main: LOCAL() } as never, defaults: { model_bindings: { tiers: { specialist: "main" } },
       budgets: { token_budget_total: 300_000, cost_ceiling: 10, conservative: true, worst_case_output_tokens: 2_000, cost_units: { main: { in: 1, out: 2 }, host: { in: 0, out: 0 } } } } });

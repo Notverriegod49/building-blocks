@@ -1,7 +1,7 @@
 import { connectOrder, adjustPlan, gateScope, orderProblems, type TeamChoice } from "../profiles/adjust.js";
 import { announce, instructions, lateChanges, publish, receive, updateTool, validateUpdates } from "./communication.js";
 import { canReview, reviewAliases, reviewPolicy, recordAuthor, reviewEvidence, verifyAcceptedReview } from "./review.js";
-import type { ProducedBy } from "../types.js";
+import type { ProducedBy, ToolLimit } from "../types.js";
 import { approvers, bindApprovers, requestApproval, secured, verified, canonical } from "./approvals.js";
 import { startBranch, publishBranch, withoutBody, type Draft } from "./pull-request.js";
 import { deliveryState } from "./partial.js";
@@ -60,10 +60,10 @@ import {
 import { MAX_REFERENCE_CHARS, MAX_REFERENCE_ITEMS, references, unknownReference } from "./reference.js";
 import { buildDataDisclosure, redactSecrets, trackSecretEnvVar, validateApiKeyEnvName, validateBaseUrl, validateSafeIdentifier } from "../security.js";
 import { BudgetTracker, CallPipeline, checkEmbeddedSchemas, checkSchemaPatterns, budgetTrackerOptionsFromConfig } from "../routing/pipeline.js";
-import { DEFAULT_LIMITS, findCheapestByTag, limitErrors, MODEL_CEILINGS, ModelRouter, normalizeSwarmConfig, routeOf } from "../routing/router.js";
+import { DEFAULT_LIMITS, findCheapestByTag, limitErrors, MODEL_CEILINGS, ModelRouter, HOST_RESERVED, normalizeSwarmConfig, routeOf } from "../routing/router.js";
 import { TaskCopy, discard } from "../tools/task-workspace.js";
 import { ExecutionRuntime, publicError, type ExecutionConfig } from "../tools/workspace.js";
-import { artifactRef, callTool, grantedTools, toolsForTask, validateGrants, type TaskTools } from "../tools/specialist-tools.js";
+import { artifactRef, callTool, grantedTools, profileToolLimits, toolLimit, toolsForTask, validateGrants, type TaskTools } from "../tools/specialist-tools.js";
 import { checkProblem, describeEvidence, freshEvidence, runChecks } from "./gate-checks.js";
 import { isDeepStrictEqual } from "node:util";
 import { getAutonomyState } from "./autonomy-runtime.js";
@@ -194,6 +194,7 @@ export class SwarmCoordinator {
     this.pipeline = new CallPipeline(opts.adapters, this.router);
     if (opts.initialModels) {
       for (const [alias, entry] of Object.entries(opts.initialModels)) {
+        if (alias === "host" && entry.provider !== "inherit") throw new Error(HOST_RESERVED);
         trackSecretEnvVar(entry.api_key_env);
         this.globalModels[alias] = { ...entry, alias };
       }
@@ -271,7 +272,7 @@ export class SwarmCoordinator {
     alias: string,
     entry: Omit<ModelEntry, "alias">,
     opts?: { skip_validate?: boolean; swarm_id?: string }
-  ): Promise<{ ok: boolean; alias: string; entry: ModelEntry; validation_warning?: string }> {
+  ): Promise<{ ok: boolean; alias: string; entry: ModelEntry; validation_warning?: string; data_disclosure?: Record<string, string[]> }> {
     if (opts?.swarm_id) this.assertManualMutation(opts.swarm_id);
     const problems = limitErrors(entry.limits, MODEL_CEILINGS);
     if (problems.length) throw new Error(problems.join(" "));
@@ -289,6 +290,7 @@ export class SwarmCoordinator {
     }
     const denied = this.adapters.destinationError(entry);
     if (denied) throw new Error(denied);
+    if (alias === "host" && entry.provider !== "inherit") throw new Error(HOST_RESERVED);
     trackSecretEnvVar(entry.api_key_env);
     const full: ModelEntry = { ...entry, alias };
 
@@ -311,6 +313,7 @@ export class SwarmCoordinator {
         sw.config.model_pool.push(alias);
       }
       sw.updated_at = nowIso();
+      return { ok: true, alias, entry: full, validation_warning: warning, data_disclosure: this.refreshDisclosure(sw) };
     }
     return { ok: true, alias, entry: full, validation_warning: warning };
   }
@@ -353,7 +356,7 @@ export class SwarmCoordinator {
     target: string;
     agent_tier?: "team_lead" | "specialist";
     alias: string;
-  }): { ok: boolean; bindings: SwarmConfig["model_bindings"] } {
+  }): { ok: boolean; bindings: SwarmConfig["model_bindings"]; data_disclosure?: Record<string, string[]> } {
     const sw = params.swarm_id ? this.getSwarm(params.swarm_id) : null;
     if (sw) this.assertManualMutation(sw.swarm_id);
     const models = sw ? sw.config.models : this.globalModels;
@@ -389,6 +392,7 @@ export class SwarmCoordinator {
     if (sw) {
       this.logDecision(sw, "user", "routing", `Updated ${params.scope} binding ${params.target} -> ${params.alias}`, "Mid-run rebinding applies to tasks not yet dispatched.");
       sw.updated_at = nowIso();
+      return { ok: true, bindings: structuredClone(bindings), data_disclosure: this.refreshDisclosure(sw) };
     }
 
     return { ok: true, bindings: structuredClone(bindings) };
@@ -559,15 +563,7 @@ export class SwarmCoordinator {
       costCeiling: config.budgets?.cost_ceiling,
     });
 
-    const hints = config.model_selection === "static" && config.model_hints !== false
-      ? [...(profile?.team_templates ?? []), ...(profile?.cross_cutting_teams ?? [])].flatMap((t) => t.specialists).flatMap((s) => {
-        const alias = s.model_hint && !config.model_bindings.roles?.[s.role_id] && findCheapestByTag(config.models, s.model_hint, config.privacy?.default_private);
-        return alias ? [[s.role_id, alias] as const] : [];
-      }) : [];
-    const disclosure = buildDataDisclosure(config.models, config.model_bindings, config.model_selection === "assisted" ? pool : undefined, {
-      route: (alias) => routeOf(config, alias, this.hostCanRun()), hints: Object.fromEntries(hints),
-      reviewers: config.review_policy === "different_family" ? reviewAliases(config, this.router) : [],
-    });
+    const disclosure = this.disclosure(config, [profile]);
 
     const orchestrator: AgentInstance = {
       agent_id: `${swarmId}_orchestrator`,
@@ -618,6 +614,7 @@ export class SwarmCoordinator {
       plan_requirements: structuredClone({
         floor: profile?.min_staffing?.[classification.complexity],
         gates: requiredGates,
+        tool_limits: profileToolLimits(profile),
       }),
       reference_material: input.reference_material ?? [],
       constraints: input.constraints,
@@ -716,6 +713,35 @@ export class SwarmCoordinator {
     if (locked) throw new Error(locked);
   }
 
+  /** Every provider that can receive work, whichever route a call takes. */
+  private disclosure(config: SwarmConfig, profiles: (RoleProfile | undefined)[], overrides: string[] = [], staff: AgentInstance[] = []): Record<string, string[]> {
+    const roles: { role_id: string; model_hint?: string }[] = [...staff, ...profiles.flatMap((p) => [...(p?.team_templates ?? []), ...(p?.cross_cutting_teams ?? [])]).flatMap((t) => t.specialists)];
+    const hints = config.model_selection === "static" && config.model_hints !== false ? roles.flatMap((s) => {
+      if (!s.model_hint || config.model_bindings.roles?.[s.role_id]) return [];
+      // A private task looks only at private models, which can lead to another provider.
+      return [false, true].flatMap((only) => findCheapestByTag(config.models, s.model_hint!, only || config.privacy?.default_private) ?? [])
+        .map((alias): [string, string] => [s.role_id, alias]);
+    }) : [];
+    return buildDataDisclosure(config.models, config.model_bindings, config.model_selection === "assisted" ? this.router.getApprovedPool(config) : undefined, {
+      route: (alias) => routeOf(config, alias, this.hostCanRun()), hints, overrides,
+      reviewers: config.review_policy === "different_family" ? reviewAliases(config, this.router) : [],
+    });
+  }
+
+  /** Models, bindings, the plan's profile and single tasks can all send work somewhere new after the start. */
+  private refreshDisclosure(sw: SwarmRecord): Record<string, string[]> {
+    const ids = new Set([sw.classification.requires_meta_prompt ? undefined : sw.classification.profile_id, sw.blackboard.plan?.profile_id]);
+    const overrides = new Set(Object.values(sw.tasks).flatMap((t) => t.spec.model ? [t.spec.model] : []));
+    const next = this.disclosure(sw.config, [...ids].map((id) => id === undefined ? undefined : this.profiles.get(id)), [...overrides],
+      // A custom profile may be gone after a restart, but its people keep their hints.
+      Object.values(sw.teams).flatMap((t) => t.specialists));
+    if (!isDeepStrictEqual(next, sw.data_disclosure)) {
+      sw.data_disclosure = next;
+      this.emit(sw, "disclosure_changed", { data_disclosure: next });
+    }
+    return next;
+  }
+
   /** Rebuild every execution permission from the caller's settings and the live profile. */
   private reauthorizeExecution(sw: SwarmRecord, input: ExecutionInput): void {
     if (!sw.execution) throw new Error("This checkpoint has no execution settings, so none can be authorized.");
@@ -747,13 +773,25 @@ export class SwarmCoordinator {
       const errors = missingRequiredGates(sw.blackboard.plan, trusted, this.isAutonomousSwarm(sw), secured(sw));
       if (errors.length) throw new Error(`The checkpoint's plan doesn't match the authorized settings: ${errors.join(" ")}`);
     }
-    const planProfile = sw.blackboard.plan?.profile_id ? this.profiles.get(sw.blackboard.plan.profile_id) : profile;
+    const limits = this.toolLimits(sw);
+    // Older checkpoints don't hold the limits of a custom profile that is missing now. Keep the tools they had.
+    const unknown = !requires_meta_prompt && !profile && !sw.plan_requirements.tool_limits;
     for (const team of Object.values(sw.teams)) {
       const source = sw.blackboard.plan?.teams.find((t) => t.team_id === team.team_id)?.like ?? team.team_id;
       for (const agent of team.specialists) {
-        agent.tool_allowlist = grantedTools(sw, agent.role_id, roleTools(planProfile, source, agent.role_id));
+        agent.tool_allowlist = grantedTools(sw, agent.role_id, unknown ? agent.tool_allowlist : toolLimit(limits, source, agent.role_id));
       }
     }
+  }
+
+  /**
+   * Every set of tool limits that applies: the ones recorded at the start, those of the same profile now,
+   * and those of the profile a plan names. Naming another profile, or losing one, can't lift a limit.
+   */
+  private toolLimits(sw: SwarmRecord): (ToolLimit[] | undefined)[] {
+    const { profile_id, requires_meta_prompt } = sw.classification;
+    const profiles = new Set([requires_meta_prompt ? undefined : profile_id, sw.blackboard.plan?.profile_id]);
+    return [sw.plan_requirements?.tool_limits, ...[...profiles].map((id) => profileToolLimits(id === undefined ? undefined : this.profiles.get(id)))];
   }
 
   private prepareExecution(input: ExecutionInput, profileGates: AcceptanceGate[], except?: string): SwarmExecution {
@@ -1048,6 +1086,7 @@ export class SwarmCoordinator {
       `Approved SwarmPlan with ${plan.teams.length} teams, ${totalSpecialists} specialists, ${(plan.contracts ?? []).length} contracts`,
       (plan.adaptation_notes ?? []).join(" | ") || "Plan validated against profile and limits."
     );
+    this.refreshDisclosure(sw);
     this.emit(sw, "plan_approved", { teams: plan.teams.length, specialists: totalSpecialists });
     this.checkpoint(sw);
 
@@ -1091,6 +1130,7 @@ export class SwarmCoordinator {
       lead_prompt: string;
     }> = [];
 
+    const limits = this.toolLimits(sw);
     for (const pt of targetTeams) {
       const state = sw.teams[pt.team_id];
       const tmpl = findTeamTemplate(profile, pt.like ?? pt.team_id);
@@ -1098,7 +1138,7 @@ export class SwarmCoordinator {
       const specialists: AgentInstance[] = [];
       for (const group of pt.specialists) {
         const sTmpl = tmpl?.specialists.find((s) => s.role_id === group.role_id);
-        const allowed = roleTools(profile, pt.like ?? pt.team_id, group.role_id);
+        const allowed = toolLimit(limits, pt.like ?? pt.team_id, group.role_id);
         for (let i = 1; i <= group.count; i++) {
           const agentId = `${pt.team_id}_${group.role_id}_${i}`;
           const assignedModel = sw.config.model_selection === "assisted" ? group.model : undefined;
@@ -1120,7 +1160,7 @@ export class SwarmCoordinator {
             model_hint: sTmpl?.model_hint,
             assigned_model: assignedModel,
             resolved_alias: resolvedAlias,
-            tool_allowlist: sw.execution ? grantedTools(sw, group.role_id, allowed) : allowed ?? [],
+            tool_allowlist: sw.execution ? grantedTools(sw, group.role_id, allowed) : sTmpl?.tool_allowlist ?? allowed ?? [],
             system_prompt: "",
             status: "idle",
           });
@@ -1312,6 +1352,7 @@ export class SwarmCoordinator {
     };
 
     sw.tasks[taskId] = record;
+    if (taskSpec.model) this.refreshDisclosure(sw);
     team.tasks.push(taskId);
     team.status = "active";
     sw.phase = "EXECUTE";
@@ -3207,6 +3248,7 @@ export class SwarmCoordinator {
     sw.checkpoint_path = safePath;
     sw.recovered_at = nowIso();
     sw.updated_at = nowIso();
+    if (!sw.final) this.refreshDisclosure(sw);
     this.emit(sw, "swarm_recovered", {
       swarm_id: sw.swarm_id,
       tasks: Object.keys(sw.tasks).length,
@@ -3698,20 +3740,6 @@ function rosterErrors(plan: SwarmPlan): string[] {
     }
   }
   return errors;
-}
-
-/**
- * A role's tool limit. A team the profile doesn't know, such as a renamed one,
- * gets only what every team with that role may use, so a new name can't lift a limit.
- */
-function roleTools(profile: RoleProfile | undefined, teamId: string, roleId: string): string[] | undefined {
-  const role = findTeamTemplate(profile, teamId)?.specialists.find((s) => s.role_id === roleId);
-  if (role || !profile) return role?.tool_allowlist;
-  const limits = [...profile.team_templates, ...profile.cross_cutting_teams].flatMap((t) => t.specialists)
-    .flatMap((s) => s.role_id === roleId && s.tool_allowlist?.length ? [s.tool_allowlist] : []).sort((a, b) => a.length - b.length);
-  const shared = limits[0]?.filter((tool) => limits.every((list) => list.includes(tool)));
-  // An empty list would mean no limit at all.
-  return shared?.length ? shared : limits[0];
 }
 
 function findTeamTemplate(profile: RoleProfile | undefined, teamId: string) {

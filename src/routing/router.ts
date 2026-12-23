@@ -102,6 +102,8 @@ export const DEFAULT_LIMITS: SwarmLimits = {
   max_tool_iterations: 12,
 };
 
+export const HOST_RESERVED = 'The model alias "host" is reserved for the connected app. Use another alias.';
+
 export function normalizeSwarmConfig(input: Partial<SwarmConfig> & {
   specialist_model?: {
     provider: string;
@@ -122,7 +124,7 @@ export function normalizeSwarmConfig(input: Partial<SwarmConfig> & {
 
   for (const [alias, entry] of Object.entries(input.models ?? {})) {
     // "host" always means the connected app's own model, in bindings and in data_disclosure.
-    if (alias === "host" && entry.provider !== "inherit") throw new Error('The model alias "host" is reserved for the connected app. Use another alias.');
+    if (alias === "host" && entry.provider !== "inherit") throw new Error(HOST_RESERVED);
     models[alias] = { ...entry, alias };
   }
 

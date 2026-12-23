@@ -223,14 +223,14 @@ export function buildDataDisclosure(
   bindings: ModelBindings,
   pool?: string[],
   /** Where else calls can go: the full route of an alias, and models that hints or reviews may pick. */
-  other: { route?: (alias: string) => string[]; hints?: Record<string, string>; reviewers?: string[] } = {}
+  other: { route?: (alias: string) => string[]; hints?: [role: string, alias: string][]; reviewers?: string[]; overrides?: string[] } = {}
 ): Record<string, string[]> {
   const disclosure: Record<string, Set<string>> = {};
 
-  const add = (alias: string | undefined, label: string): void => {
+  const add = (alias: string | undefined, label: string, follow = true): void => {
     if (!alias) return;
-    if (other.route && !label.endsWith(":fallback")) {
-      for (const next of other.route(alias)) if (next !== alias) add(next, `${label}:fallback`);
+    if (other.route && follow) {
+      for (const next of other.route(alias)) if (next !== alias) add(next, `${label}:fallback`, false);
     }
     const entry = models[alias];
     if (!entry) return;
@@ -259,7 +259,8 @@ export function buildDataDisclosure(
     add(alias, "assisted_pool");
   }
 
-  for (const [role, alias] of Object.entries(other.hints ?? {})) add(alias, `role:${role}:hint`);
+  for (const [role, alias] of other.hints ?? []) add(alias, `role:${role}:hint`);
+  for (const alias of other.overrides ?? []) add(alias, "task_override");
   for (const alias of other.reviewers ?? []) add(alias, "reviewer");
 
   const result: Record<string, string[]> = {};

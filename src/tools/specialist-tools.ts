@@ -1,5 +1,5 @@
 import { redactData, redactSecrets } from "../security.js";
-import type { JSONSchema, SwarmRecord, TaskRecord, ToolDef } from "../types.js";
+import type { JSONSchema, RoleProfile, SwarmRecord, TaskRecord, ToolDef, ToolLimit } from "../types.js";
 import { page, sha256, type ExecutionRuntime, type Workspace } from "./workspace.js";
 
 const schema = (properties: Record<string, unknown>, required: string[] = []): JSONSchema =>
@@ -55,13 +55,32 @@ export function validateGrants(allow: unknown, runtime: ExecutionRuntime): Recor
   return out;
 }
 
-/** A role entry replaces the "*" default. A profile's own allowlist can only narrow the grant. */
-export function grantedTools(sw: SwarmRecord, roleId: string, profileAllowlist: string[] = []): string[] {
+/** Undefined when the profile limits no role. An allowlist that names no workspace tool isn't a limit. */
+export function profileToolLimits(profile: RoleProfile | undefined): ToolLimit[] | undefined {
+  const limits = [...(profile?.team_templates ?? []), ...(profile?.cross_cutting_teams ?? [])].flatMap((t) => t.specialists.map((s) => (
+    { team_id: t.team_id, role_id: s.role_id, tools: (s.tool_allowlist ?? []).filter((tool) => Object.hasOwn(WORKSPACE_TOOLS, tool)) })));
+  return limits.some((l) => l.tools.length) ? limits : undefined;
+}
+
+/**
+ * What every set of limits allows a role. Undefined means no limit, and an empty list means no tools.
+ * A team that a set doesn't know, such as a renamed one, gets only what every team with that role may use.
+ */
+export function toolLimit(sets: (ToolLimit[] | undefined)[], teamId: string, roleId: string): string[] | undefined {
+  const lists = sets.flatMap((set = []) => {
+    const same = set.filter((l) => l.role_id === roleId);
+    const own = same.filter((l) => l.team_id === teamId);
+    return (own.length ? own : same).flatMap((l) => l.tools.length ? [l.tools] : []);
+  });
+  return lists.length ? lists[0].filter((tool) => lists.every((list) => list.includes(tool))) : undefined;
+}
+
+/** A role entry replaces the "*" default. A limit can only narrow the grant. */
+export function grantedTools(sw: SwarmRecord, roleId: string, limit?: string[]): string[] {
   const allow = sw.execution?.allow;
   if (!allow) return [];
   const granted = Object.hasOwn(allow, roleId) ? allow[roleId] : Object.hasOwn(allow, "*") ? allow["*"] : [];
-  const narrowed = profileAllowlist.filter((t) => Object.hasOwn(WORKSPACE_TOOLS, t));
-  return granted.filter((t) => Object.hasOwn(WORKSPACE_TOOLS, t) && (!narrowed.length || narrowed.includes(t)));
+  return granted.filter((t) => Object.hasOwn(WORKSPACE_TOOLS, t) && (!limit || limit.includes(t)));
 }
 
 export interface TaskTools {
