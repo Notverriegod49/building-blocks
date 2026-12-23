@@ -2,6 +2,7 @@ import { it } from "node:test";
 import assert from "node:assert/strict";
 import { MockAdapter } from "../src/adapters/index.js";
 import { dollarCap, liveSwarm, SCENARIOS } from "../scripts/live-swarm.js";
+import { brief, withoutHostTools } from "../src/prompts/assembler.js";
 import { sha256 } from "../src/tools/workspace.js";
 import type { ToolCall } from "../src/types.js";
 
@@ -135,4 +136,11 @@ it("stops before a call that could pass the dollar cap", async () => {
   assert.notEqual(r.status, "delivered");
   assert(r.dollars <= 0.06, String(r.dollars));
   assert.match(JSON.stringify([r.failure_reason, r.errors, r.issues]), /cap/);
+});
+
+it("removes only the server's own tool instructions and never splits a character", () => {
+  const line = "\n3. Dispatch tasks via `swarm_dispatch` (parallel)";
+  assert.equal(withoutHostTools("Explain via `swarm_dispatch`" + line), "Explain via `swarm_dispatch`\n3. Dispatch tasks (parallel)");
+  assert.equal(brief("ab\u{1F600}xyz", 4), "ab…");
+  assert.equal(brief("one two three", 9), "one two…");
 });

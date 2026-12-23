@@ -46,6 +46,7 @@ import type { AdapterRegistry, InheritAdapter } from "../adapters/index.js";
 import { ProfileRegistry } from "../profiles/registry.js";
 import {
   envelopeSchema,
+  SPECIALIST_ENVELOPE_SCHEMA,
   assembleOrchestratorPrompt,
   assembleReviewerPrompt,
   assembleSpecialistPrompt,
@@ -1549,6 +1550,8 @@ export class SwarmCoordinator {
             await this.releaseCopy(sw, record);
             delete record.workspace_changes;
           } : undefined,
+          // A malformed update is dropped later. It must not fail the work.
+          replySchema: record.spec.output_schema ?? SPECIALIST_ENVELOPE_SCHEMA,
           toolExecutor: (call) => this.executeTool(sw, record, agent, tools, call),
         },
       });

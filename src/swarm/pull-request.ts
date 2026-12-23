@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import type { FinalDeliverable, SwarmRecord } from "../types.js";
+import { cut } from "../prompts/assembler.js";
 import { redactSecrets } from "../security.js";
 import { inside, isProtected, type ExecutionRuntime } from "../tools/workspace.js";
 import { fileOwners, report } from "./change-review.js";
@@ -68,11 +69,6 @@ const LOCAL_PATH = /(?:\b[a-z]:[\\/]|\\\\|file:\/\/|(?<![\w~])~[\\/]|(?<![\w.~/:
 /** Untrusted text on one line, without secrets, local paths or control characters. */
 function flat(value: string, limit: number) {
   return cut(redactSecrets(value).replaceAll(os.homedir(), "~").replace(QUOTED_PATH, "[local path]").replace(LOCAL_PATH, "[local path]").replace(/[\p{C}\p{Z}\s]+/gu, " ").trim(), limit);
-}
-
-/** Shorten between words. */
-function cut(text: string, limit: number) {
-  return text.length <= limit ? text : text.slice(0, limit - 1).replace(/\s+\S*$/, "") + "…";
 }
 
 /** For titles and commit messages. Can't mention anyone or refer to an issue. */

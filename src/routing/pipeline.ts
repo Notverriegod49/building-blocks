@@ -769,6 +769,8 @@ export type ToolExecutor = (call: ToolCall) => Promise<unknown>;
 export interface PipelineCallbacks {
   /** Autonomous decisions own repair so every correction is admitted and checkpointed. */
   inspectDecision?: (candidate: unknown) => void;
+  /** Check the reply against this instead of the format the model was given. */
+  replySchema?: JSONSchema;
   /** Try the next model instead of returning a malformed decision for repair. */
   fallbackOnInvalid?: boolean;
   onEvent?: (type: string, payload: Record<string, unknown>) => void;
@@ -1445,7 +1447,7 @@ export class CallPipeline {
         if (decision.reworkRequired && action !== "rework") {
           return { ok: false, err: 'Integration repair must preserve action "rework".' };
         }
-        const check = this.validateSchema(schema, candidate);
+        const check = this.validateSchema(callbacks?.replySchema ?? schema, candidate);
         if (!check.ok) return { ok: false, err: `Schema validation error: ${check.errors}` };
       }
       return { ok: true, data: candidate };

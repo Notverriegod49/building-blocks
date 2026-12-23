@@ -70,14 +70,24 @@ A TeamDeliverable: { summary, artifacts[], contract_compliance, known_issues[], 
 
 /** The same prompt for a model that the server runs. It answers with decisions and has no swarm tools. */
 export function withoutHostTools(prompt: string): string {
-  return [HOST_TOOLS, HOST_PLAN_OUTPUT, HOST_TEAM_OUTPUT, " via `swarm_dispatch`", " via `swarm_review`"]
-    .reduce((text, part) => text.replace(part, ""), prompt);
+  // The mission may quote these lines. The server's own come after it, so take the last match.
+  return [[HOST_TOOLS, ""], [HOST_PLAN_OUTPUT, ""], [HOST_TEAM_OUTPUT, ""],
+    ["\n3. Dispatch tasks via `swarm_dispatch` (", "\n3. Dispatch tasks ("],
+    ["\n4. Review every specialist deliverable via `swarm_review` against", "\n4. Review every specialist deliverable against"]]
+    .reduce((text, [from, to]) => {
+      const at = text.lastIndexOf(from);
+      return at < 0 ? text : text.slice(0, at) + to + text.slice(at + from.length);
+    }, prompt);
 }
 
-/** One line, cut between words. */
+/** Shorten between words, or between characters when there are no spaces. */
+export function cut(text: string, max: number): string {
+  return text.length <= max ? text : text.slice(0, max - 1).replace(/\s+\S*$/, "").replace(/[\uD800-\uDBFF]$/, "") + "…";
+}
+
+/** One redacted line. */
 export function brief(text: string, max: number): string {
-  const line = redactSecrets(text).replace(/\s+/g, " ").trim();
-  return line.length <= max ? line : line.slice(0, max - 1).replace(/\s+\S*$/, "") + "…";
+  return cut(redactSecrets(text).replace(/\s+/g, " ").trim(), max);
 }
 
 export function buildUnknownDomainMetaPrompt(userRequest: string): string {

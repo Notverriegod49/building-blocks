@@ -1316,11 +1316,15 @@ describe("local pull request output", () => {
 });
 
 it("lets a specialist without tools send updates in its result", async t => {
-  const env = setup(t, () => submit(), { config: null });
+  const env = setup(t, () => ({ json: { status: "complete", deliverable: {}, assumptions: [], needs: [], self_check: { passed: true, notes: "" }, updates: "oops" } }), { config: null });
   const { swarm_id, suggested_plan } = await env.coordinator.initSwarm({ ...env.init, execution: undefined, request: "coding", profile_hint: "coding", complexity: "M" });
   env.coordinator.submitPlan(suggested_plan!);
   env.coordinator.spawnTeam(swarm_id);
-  await env.coordinator.dispatchTask({ swarm_id, team_id: "dev", specialist_role: "coder", task: { objective: "Fix", output_spec: "JSON", acceptance: ["ok"] } });
+  const task = await env.coordinator.dispatchTask({ swarm_id, team_id: "dev", specialist_role: "coder", task: { objective: "Fix", output_spec: "JSON", acceptance: ["ok"] } });
+  // A malformed update is dropped without failing or repeating the work.
+  assert.equal(task.status, "awaiting_review");
+  assert.equal(env.mock.calls.filter(c => c.ctx.tier === "specialist").length, 1);
+  assert.ok(env.coordinator.getSwarm(swarm_id).events.some(e => e.type === "update_dropped"));
   const { req } = env.mock.calls.find(c => c.ctx.tier === "specialist")!;
   const schema = JSON.stringify(req.response_format?.schema ?? req.tools);
   assert.match(schema, /"updates":\{"type":"array"/);
