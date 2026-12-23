@@ -143,9 +143,9 @@ export class SwarmCoordinator {
    * read from a checkpoint file isn't trusted, since anyone who can edit the
    * file could widen it.
    */
+  private readonly executionGrants = new Set<string>();
   /** Files each task wrote in a shared workspace. Lost on a restart, so a resumed task shows only its later changes. */
   private readonly written = new WeakMap<TaskRecord, Map<string, FileChange>>();
-  private readonly executionGrants = new Set<string>();
   private readonly merges = new Map<string, Promise<unknown>>();
   private readonly finished = new Set<string>();
   /** Called with a swarm's ID after every change, including its creation or resume. */

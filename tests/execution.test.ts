@@ -152,6 +152,17 @@ describe("autonomous work with executable gates", () => {
     assert.ok(Object.values(sw.tasks).every((task) => !task.untrusted_diff), "accepted work doesn't keep its diff");
   });
 
+  it("shows reviewers all of a new file, also when its author corrected it", async (t) => {
+    const env = setup(t, (_, turn) => turn === 1
+      ? { tool_calls: [use("fs_write", { path: "new.mjs", content: "first\n" + "same\n".repeat(20) + "wrong\n" })] }
+      : turn === 2 ? { tool_calls: [use("fs_write", { path: "new.mjs", edits: [{ find: "wrong", replace: "right" }] }), use("fs_write", { path: "../x", content: "no" })] }
+      : submit(), { claim: true });
+    fs.writeFileSync(env.file("add.mjs"), FIXED);
+    assert.equal((await env.auto()).status, "delivered");
+    const { untrusted_diff } = env.contexts.find((c) => c.text.includes("REQUEST: REVIEW")).context;
+    assert.match(untrusted_diff, /^--- \(new file\)\n\+\+\+ new\.mjs\n@@ -1 \+1 @@\n\+first\n(\+same\n){20}\+right$/);
+  });
+
   it("refuses delivery when the model claims a pass and the command fails, then shows it the evidence", async (t) => {
     const env = setup(t, () => submit({ claim: "all tests pass" }), { claim: true });
     const run = await env.auto();
