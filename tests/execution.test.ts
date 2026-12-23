@@ -152,6 +152,43 @@ describe("autonomous work with executable gates", () => {
     assert.ok(Object.values(sw.tasks).every((task) => !task.untrusted_diff), "accepted work doesn't keep its diff");
   });
 
+  it("starts a task with the files its lead names, and leaves out what it can't show whole", async (t) => {
+    const seen: string[] = [], offered: string[][] = [];
+    const env = setup(t, (req, turn, task) => {
+      if (turn === 1) {
+        seen.push(req.messages[0].content.map((c) => (c as { text: string }).text).join(""));
+        offered.push(req.tools!.map((tool) => tool.name));
+      }
+      return turn === 1 && seen.length === 1 ? { tool_calls: [write("add.mjs", FIXED, BROKEN), use("run_command", { name: "test" })] } : submit();
+    }, { claim: true, tasks: [
+      { specialist_role: "coder", objective: "Fix add", output_spec: "JSON", acceptance: ["fixed"], files: ["add.mjs", "add.mjs", "new.mjs", "long.txt", "../outside.txt"] },
+      { specialist_role: "coder", objective: "Check it", output_spec: "JSON", acceptance: ["fixed"], files: ["add.mjs"], depends_on_local: [0] },
+    ] });
+    fs.writeFileSync(env.file("long.txt"), "long line\n".repeat(3000));
+    const run = await env.auto();
+    assert.equal(run.status, "delivered", run.failure_reason ?? "");
+    const given = (text: string) => JSON.parse(text.split("# FILES\n")[1].split("<data>\n")[1].split("\n</data>")[0]);
+    assert.deepEqual(given(seen[0]).map((f: { path: string; text: string }) => [f.path, f.text]), [["add.mjs", BROKEN]]);
+    assert.equal(given(seen[1])[0].text, FIXED, "each task gets the contents as they are when it starts");
+    const sw = env.coordinator.getSwarm(run.swarm_id);
+    assert.deepEqual(sw.tool_log!.map((e) => e.tool), ["fs_read", "fs_write", "run_command", "fs_read"]);
+    assert.ok(!JSON.stringify(sw).includes("long line"), "contents stay out of the checkpoint");
+    assert.ok(offered.every((tools) => tools.includes("peer_update")));
+  });
+
+  it("gives no files to a role that may not read, and no peer tools to the only task", async (t) => {
+    let first: NormalizedRequest | undefined;
+    const env = setup(t, (req) => { first ??= structuredClone(req); return submit(); }, { claim: true,
+      tasks: [{ specialist_role: "coder", objective: "Fix add", output_spec: "JSON", acceptance: ["fixed"], files: ["add.mjs"] }] });
+    fs.writeFileSync(env.file("add.mjs"), FIXED);
+    env.init.execution.allow.coder = ["fs_list", "run_command"];
+    const run = await env.auto();
+    assert.equal(run.status, "delivered", run.failure_reason ?? "");
+    assert.ok(!JSON.stringify(first!.messages).includes("a + b"));
+    assert.ok(!first!.tools!.some((tool) => tool.name === "peer_update"));
+    assert.ok(!first!.system!.includes("Peer data"));
+  });
+
   it("refuses delivery when the model claims a pass and the command fails, then shows it the evidence", async (t) => {
     const env = setup(t, () => submit({ claim: "all tests pass" }), { claim: true });
     const run = await env.auto();

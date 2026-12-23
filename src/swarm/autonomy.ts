@@ -817,7 +817,7 @@ type PlannerMap = Awaited<ReturnType<typeof mapFor>>;
 /** Leads who know the files can name them and keep tasks apart. */
 const leadMapNotes = (project: PlannerMap) => project ? [
   MAP_NOTE + (project.code ? ", and declarations with line numbers from the files closest to your mandate" : "") + ". It is partial, and other teams may be changing it. You can't open files yourself, so have a specialist read what the map doesn't show.",
-  "Name the files each task should read and change. Two tasks must not change the same file unless one depends on the other.",
+  "List every file a task should read or change in its files. The specialist starts with their contents. Two tasks must not change the same file unless one depends on the other.",
 ] : [];
 
 async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffing?: StaffingTargets): Promise<void> {
@@ -1135,7 +1135,8 @@ function recordLeadBatch(ctx: RunContext, teamId: string, decision: LeadTasksDec
   const ids = state.lead_task_ids[teamId] ??= [];
   // Later batches choose for themselves, so rework doesn't lose its inputs.
   if (namesUpstream(ctx.sw, teamId, tasks)) ((state.chose_upstream ??= {})[teamId] ??= []).push(...tasks.map((_, i) => base + i));
-  for (const task of tasks) {
+  for (const { files, ...task } of tasks) {
+    if (files?.length) task.inputs = { ...task.inputs, files };
     const id = `task_${crypto.randomUUID()}`;
     if (request && !task.optional) {
       request.task_ids.push(id);

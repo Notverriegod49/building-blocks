@@ -56,6 +56,7 @@ import {
   buildUnknownDomainMetaPrompt,
   type MailboxMessageView,
   type UpstreamArtifactView,
+  untrustedData,
 } from "../prompts/assembler.js";
 import { MAX_REFERENCE_CHARS, MAX_REFERENCE_ITEMS, references, unknownReference } from "./reference.js";
 import { buildDataDisclosure, redactSecrets, trackSecretEnvVar, validateApiKeyEnvName, validateBaseUrl, validateSafeIdentifier } from "../security.js";
@@ -123,6 +124,16 @@ export interface SwarmDefaults {
   model_bindings?: SwarmConfig["model_bindings"];
   budgets?: Partial<NonNullable<SwarmConfig["budgets"]>>;
   limits?: Partial<NonNullable<SwarmConfig["limits"]>>;
+}
+
+/** What a task's named files may add to its first prompt. The rest it reads itself. */
+const MAX_STARTING_FILES = 40;
+const MAX_STARTING_CHARS = 24_000;
+
+/** One task in the whole swarm has nobody to tell about its work. */
+function worksAlone(sw: SwarmRecord): boolean {
+  const plans = getAutonomyState(sw)?.lead_plans;
+  return !!plans && Object.keys(sw.teams).length === 1 && Object.keys(sw.tasks).length === 1 && Object.values(plans).flat().length === 1;
 }
 
 export class SwarmCoordinator {
@@ -1580,7 +1591,8 @@ export class SwarmCoordinator {
     const tools = toolsForTask(sw, record, granted, this.executionFor(sw));
     if (!tools.required && !previewCaps?.tool_calling) tools.defs = [];
     announce(sw, record);
-    if (tools.defs.length && sw.limits.communication !== false) tools.defs.push(updateTool);
+    const talks = sw.limits.communication !== false && !worksAlone(sw);
+    if (tools.defs.length && talks) tools.defs.push(updateTool);
 
     const assembled = assembleSpecialistPrompt({
       agent,
@@ -1604,7 +1616,7 @@ export class SwarmCoordinator {
     if (withheld.length) {
       assembled.user += `\n\nPrivate upstream work is not shown: ${withheld.join(", ")}. If you can't do the task without it, say so in needs.`;
     }
-    if (sw.limits.communication !== false) {
+    if (talks) {
       // Every attempt starts a new conversation, so it needs earlier updates again.
       record.update_receipts = [];
       delete record.crew_updates;
@@ -1638,6 +1650,9 @@ export class SwarmCoordinator {
     }
 
     try {
+      const files = await this.startingFiles(sw, record, tools);
+      if (files) userContent.push({ type: "text", text: files });
+      if (sw.final) return this.reconcileLateUsage(sw);
       const result = await this.pipeline.execute({
         swarm_id: sw.swarm_id,
         config: sw.config,
@@ -1656,7 +1671,7 @@ export class SwarmCoordinator {
           system: assembled.system,
           messages: [{ role: "user", content: userContent }],
           response_format: { type: "json", schema: record.spec.output_schema ??
-            envelopeSchema({ tools: tools.defs.length > 0, updates: sw.limits.communication !== false }) },
+            envelopeSchema({ tools: tools.defs.length > 0, updates: talks }) },
           attachments: record.spec.attachments,
           ...(tools.defs.length ? { tools: tools.defs } : {}),
         },
@@ -1853,10 +1868,7 @@ export class SwarmCoordinator {
     try {
       if (sw.final) throw new Error("The swarm has stopped.");
       // A resume replaces the record. Work still running on the old one loses its tools.
-      const runtime = this.executionFor(sw);
-      const isolated = sw.execution?.isolation === "task" && (tools.granted.has("fs_write") || tools.granted.has("run_command"));
-      const workspace = runtime && sw.execution ? () => isolated
-        ? this.taskCopy(sw, task).then(copy => copy.ws) : runtime.workspace(sw.execution!.workspace) : undefined;
+      const { isolated, workspace } = this.workspaceFor(sw, task, tools);
       const outcome = await callTool(sw, tools, workspace, call.name, call.input, this.toolSignal(sw), !!getAutonomyState(sw)?.change_review, isolated ? undefined : written);
       ({ result, summary: detail, mutated } = outcome);
       if (isolated) mutated = false;
@@ -1874,6 +1886,48 @@ export class SwarmCoordinator {
     this.emit(sw, "tool_called", { task_id: task.task_id, agent_id: agent.agent_id, tool: call.name.slice(0, 64), ok });
     if (mutated) this.checkpoint(sw);
     return result;
+  }
+
+  private workspaceFor(sw: SwarmRecord, task: TaskRecord, tools: TaskTools) {
+    const runtime = this.executionFor(sw);
+    const isolated = sw.execution?.isolation === "task" && (tools.granted.has("fs_write") || tools.granted.has("run_command"));
+    const workspace = runtime && sw.execution ? () => isolated
+      ? this.taskCopy(sw, task).then(copy => copy.ws) : runtime.workspace(sw.execution!.workspace) : undefined;
+    return { isolated, workspace };
+  }
+
+  /**
+   * Contents of the files a task names in inputs.files, so its first step can
+   * be work instead of reading. Only what the specialist could read itself.
+   */
+  private async startingFiles(sw: SwarmRecord, task: TaskRecord, tools: TaskTools): Promise<string | undefined> {
+    const named = task.spec.inputs?.files;
+    if (!Array.isArray(named) || !tools.granted.has("fs_read") || !tools.defs.length) return undefined;
+    const paths = [...new Set(named.filter((p): p is string => typeof p === "string" && !!p))].slice(0, MAX_STARTING_FILES);
+    const { workspace } = this.workspaceFor(sw, task, tools);
+    if (!paths.length || !workspace) return undefined;
+    const files: Array<{ path: string; sha256: string; text: string }> = [];
+    try {
+      const ws = await workspace();
+      let room = MAX_STARTING_CHARS;
+      await ws.exclusive(() => {
+        for (const path of paths) {
+          try {
+            const { path: shown, sha256, text, next_offset } = ws.read(path);
+            // Part of a file would invite edits to text the specialist hasn't seen.
+            if (next_offset !== null || text.length > room) continue;
+            room -= text.length;
+            files.push({ path: shown, sha256, text });
+          } catch { /* Not there yet, or not readable. The specialist finds out if it tries. */ }
+        }
+      });
+    } catch { return undefined; }
+    if (!files.length) return undefined;
+    for (const { path, sha256 } of files) {
+      (sw.tool_log ??= []).push({ timestamp: nowIso(), task_id: task.task_id, agent_id: task.agent_id, attempt: task.execution_attempts ?? 1,
+        tool: "fs_read", ok: true, duration_ms: 0, detail: { path, sha256, given: true } });
+    }
+    return `\n\n# FILES\nCurrent contents, as fs_read returns them. Don't read these again unless they change.\n${untrustedData(files)}`;
   }
 
   private toolSignal(sw: SwarmRecord): AbortSignal {
