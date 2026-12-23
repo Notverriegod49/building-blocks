@@ -165,7 +165,7 @@ Confirmed defects create mandatory follow-ups for the original specialists throu
 
 ### Call budget and mock measurements
 
-For P whole-change passes (zero in team mode), a sweep has at most B = 64 + 64P groups. Smaller changes use only the groups they need. Each group gets one initial decision, up to three follow-ups after full answers, and at most one second opinion. At three attempts each, the ceiling is 15B guarded review admissions per sweep, subject to `max_model_calls`. Unchanged groups cost nothing on later sweeps or after a resume. Specialist fixes, ordinary lead reviews and transport retries are separate.
+For P whole-change passes (zero in team mode), a sweep has at most B = 64 + 64P groups. Smaller changes use only the groups they need. Each group gets one initial decision, up to three follow-ups after full answers, and at most one second opinion. At three attempts each, the ceiling is 15B guarded review admissions per sweep, subject to `max_model_calls`. Unchanged groups with a finished review cost nothing on later sweeps or after a resume. Specialist fixes, ordinary lead reviews and transport retries are separate.
 
 Run `npm run bench:efficiency -- --review` for eight teams with scripted empty findings. Estimated extra tokens use serialized request and response characters divided by four, rounded to whole tokens. These numbers measure cost and coverage on this fixture only.
 
