@@ -6,6 +6,7 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ### Added
 
+- `claude_code` provider: agents can [run through your installed Claude Code](README.md#use-your-claude-code-without-an-api-key) with its own sign-in instead of an API key. It works as a plain model inside the swarm's own tools and limits. Operators can allow web search with `local_agents`.
 - A `code_change` profile for work on existing code, staffed with engineers who each own one part. Requests such as "refactor the parser" used to match no profile. `npm run bench:sizes` measures the [suggested staffing](README.md#how-big-should-a-swarm-be).
 - `swarm_plan` accepts `swarm_id` with optional `teams` to use or resize the suggested plan. The autonomous planner can do the same with `adjust_suggested`.
 - `defaults` in the server config for models, budgets and limits, so a swarm can [start with only a request](README.md#start-swarms-with-only-a-request).

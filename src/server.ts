@@ -1,7 +1,7 @@
 import { offerTools, type ToolSet } from "./tool-list.js";
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { scopeAdapters, ProviderPolicy, type Credential, createDefaultAdapterRegistry, type AdapterRegistry, type McpSamplingBridge } from "./adapters/index.js";
+import { localAgentConfig, type LocalAgentConfig, scopeAdapters, ProviderPolicy, type Credential, createDefaultAdapterRegistry, type AdapterRegistry, type McpSamplingBridge } from "./adapters/index.js";
 import { MEDIEVAL_KNIGHT_EXAMPLE } from "./profiles/examples.js";
 import { ProfileRegistry } from "./profiles/registry.js";
 import { SwarmCoordinator, defaultCheckpoint, parseBroadcastAddress, resolveSafeCheckpointPath, type SwarmDefaults } from "./swarm/coordinator.js";
@@ -55,7 +55,7 @@ const ModelEntrySchema = z.object({
       max_tokens: z.number().int().positive().optional(),
       top_p: z.number().optional(),
       stop: z.array(z.string()).optional(),
-      thinking_level: z.enum(["minimal", "low", "medium", "high", "xhigh"]).optional().describe("Google models only."),
+      thinking_level: z.enum(["minimal", "low", "medium", "high", "xhigh"]).optional().describe("Google and claude_code only."),
     })
     .optional(),
   tags: z.array(z.string()).optional(),
@@ -171,6 +171,8 @@ export interface CreateServerOptions {
   defaults?: SwarmDefaults;
   /** Which tools to list. All by default. */
   tools?: ToolSet;
+  /** Operator settings for the claude_code provider. */
+  localAgents?: LocalAgentConfig;
   adapters?: AdapterRegistry;
   profiles?: ProfileRegistry;
   credentials?: Credential[];
@@ -213,7 +215,8 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
 
   const { registry: defaultRegistry, inheritAdapter } = createDefaultAdapterRegistry(
     opts.samplingBridge ?? defaultBridge,
-    new ProviderPolicy(opts.initialModels, opts.credentials)
+    new ProviderPolicy(opts.initialModels, opts.credentials),
+    { config: localAgentConfig(opts.localAgents), agentFolders: opts.execution ? [opts.execution.root] : [] }
   );
   const adapters = opts.adapters && (opts.initialModels || opts.credentials)
     ? scopeAdapters(opts.adapters, defaultRegistry)
@@ -269,7 +272,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
             context_window: z.number().int().positive().optional(),
           })
           .optional()
-          .describe("Shorthand: one model for all specialists. Expanded into models + tiers.specialist."),
+          .describe('Shorthand: one model for all specialists. Expanded into models + tiers.specialist. {"provider":"claude_code","model":"sonnet"} uses the Claude Code on this computer without an API key.'),
         models: z.record(z.string(), ModelEntrySchema).optional().describe("Named model registry (alias -> entry). Credentials use api_key_env names only."),
         model_bindings: z
           .object({

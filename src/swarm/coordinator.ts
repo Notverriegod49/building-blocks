@@ -330,7 +330,7 @@ export class SwarmCoordinator {
         entry.provider === "inherit"
           ? true
           : !entry.api_key_env
-            ? entry.provider === "openai_compatible"
+            ? ["openai_compatible", "claude_code"].includes(entry.provider)
             : Boolean(process.env[entry.api_key_env]);
       return {
         alias,
@@ -460,6 +460,7 @@ export class SwarmCoordinator {
       const bindings = this.defaults.model_bindings ?? (this.hostCanRun() ? { tiers: { orchestrator: "host", team_lead: "host", specialist: "host" } } : undefined);
       if (!bindings) {
         throw new Error("Which model should do the work? A swarm requires either `specialist_model` (shorthand) or both `models` and `model_bindings`. " +
+          (this.adapters.has("claude_code") ? 'To use the Claude Code installed on this computer, with its own sign-in and no API key, pass specialist_model {"provider":"claude_code","model":"sonnet"}. ' : "") +
           "To set this once for every swarm, the operator can add `defaults.model_bindings` to the server config file.");
       }
       input = { ...input, model_bindings: structuredClone(bindings) };

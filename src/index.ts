@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import type { LocalAgentConfig } from "./adapters/local-agent.js";
 import type { Credential } from "./adapters/policy.js";
 import fs from "node:fs";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -16,12 +17,13 @@ function loadConfigFile(): {
   profiles?: RoleProfile[];
   execution?: ExecutionConfig;
   defaults?: SwarmDefaults;
+  local_agents?: LocalAgentConfig;
 } {
   const idx = process.argv.indexOf("--config");
   const configPath = idx !== -1 ? process.argv[idx + 1] : process.env.BUILDING_BLOCKS_CONFIG;
   if (!configPath) return {};
   const raw = fs.readFileSync(configPath, "utf-8");
-  const parsed = JSON.parse(raw) as { credentials?: Credential[]; swarm?: { models?: Record<string, ModelEntry> }; models?: Record<string, ModelEntry>; profiles?: RoleProfile[]; execution?: ExecutionConfig; defaults?: SwarmDefaults };
+  const parsed = JSON.parse(raw) as { credentials?: Credential[]; swarm?: { models?: Record<string, ModelEntry> }; models?: Record<string, ModelEntry>; profiles?: RoleProfile[]; execution?: ExecutionConfig; defaults?: SwarmDefaults; local_agents?: LocalAgentConfig };
   const models = parsed.swarm?.models ?? parsed.models;
   if (models) {
     for (const [alias, entry] of Object.entries(models)) {
@@ -47,6 +49,7 @@ function loadConfigFile(): {
     credentials: parsed.credentials,
     profiles: parsed.profiles,
     execution: parsed.execution,
+    local_agents: parsed.local_agents,
   };
 }
 
@@ -69,6 +72,7 @@ async function main() {
     credentials: cfg.credentials,
     initialModels: cfg.models,
     execution: cfg.execution,
+    localAgents: cfg.local_agents,
     viewer: { mode: viewerMode() },
     tools: toolSet(),
     defaults: cfg.defaults,

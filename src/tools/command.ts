@@ -35,11 +35,14 @@ const ENV_NAMES = ["PATH", "Path", "PATHEXT", "SystemRoot", "windir", "ComSpec",
 const ENGINE_ENV_NAMES = ["DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY",
   "CONTAINER_HOST", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "DBUS_SESSION_BUS_ADDRESS", "ProgramData", "ProgramFiles", "SystemDrive"];
 
-function commandEnv(engine = false): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { CI: "1", NO_COLOR: "1" };
-  for (const name of engine ? [...ENV_NAMES, ...ENGINE_ENV_NAMES] : ENV_NAMES) if (process.env[name] !== undefined) env[name] = process.env[name];
+/** The variables programs need to run, plus the named ones. */
+export function baseEnv(names: string[] = []): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { NO_COLOR: "1" };
+  for (const name of [...ENV_NAMES, ...names]) if (process.env[name] !== undefined) env[name] = process.env[name];
   return env;
 }
+
+const commandEnv = (engine = false) => ({ CI: "1", ...baseEnv(engine ? ENGINE_ENV_NAMES : []) });
 
 /** Longest wait for a stopped command to be confirmed gone. */
 const STOP_GRACE_MS = 10_000;
@@ -47,7 +50,7 @@ const STOP_GRACE_MS = 10_000;
 const DRAIN_MS = 2_000;
 
 /** Kill the command and its descendants. Resolves to false when that can't be confirmed. */
-function killTree(child: ChildProcess): Promise<boolean> {
+export function killTree(child: ChildProcess): Promise<boolean> {
   if (!child.pid) return Promise.resolve(true);
   if (process.platform !== "win32") {
     // The child leads its own process group, so this also reaches its descendants.
