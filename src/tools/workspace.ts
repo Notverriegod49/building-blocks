@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -18,6 +19,7 @@ const MAX_FILE_BYTES = 2 * 1024 * 1024;
 export const MAX_READ_CHARS = 20_000;
 const MAX_GUARDED = 200;
 const MAX_ENTRIES = 500;
+const MAX_EDITS = 100;
 const MAX_MATCHES = 100;
 const MAX_SEARCH_FILES = 5_000;
 const NAME = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
@@ -285,6 +287,28 @@ export class Workspace {
       throw e;
     }
     return { path: this.display(target), sha256: sha256(data), bytes: data.length, created: !stat };
+  }
+
+  /** Replace exact pieces of text. Either every edit applies or the file stays as it was. */
+  edit(input: string, edits: unknown, expected?: string) {
+    if (!Array.isArray(edits) || !edits.length || edits.length > MAX_EDITS) throw new Error(`edits must hold 1 to ${MAX_EDITS} changes.`);
+    const { data } = this.load(input);
+    const current = sha256(data);
+    if (expected && expected !== current) throw new Error(`"${input}" changed since you read it. Read it again before writing.`);
+    if (!isUtf8(data)) throw new Error(`"${input}" is not a UTF-8 text file.`);
+    let text = data.toString("utf8");
+    // Models write \n even when the file uses Windows line endings.
+    const windows = /\r\n/.test(text) && !/(?<!\r)\n/.test(text);
+    const lines = (value: string) => windows ? value.replace(/\r?\n/g, "\r\n") : value;
+    for (const [i, edit] of edits.entries()) {
+      if (!edit || typeof edit.find !== "string" || !edit.find || typeof edit.replace !== "string") throw new Error(`edits[${i}] needs find and replace strings, and find can't be empty.`);
+      const find = lines(edit.find), at = text.indexOf(find);
+      if (at < 0) throw new Error(`edits[${i}].find is not in "${input}". Nothing was changed. Read the file again and copy the text exactly.`);
+      if (text.indexOf(find, at + 1) >= 0) throw new Error(`edits[${i}].find matches several places in "${input}". Nothing was changed. Include more of the text around it.`);
+      text = text.slice(0, at) + lines(edit.replace) + text.slice(at + find.length);
+      if (text.length > MAX_FILE_BYTES) break; // write() reports the size.
+    }
+    return this.write(input, text, current);
   }
 
   /**

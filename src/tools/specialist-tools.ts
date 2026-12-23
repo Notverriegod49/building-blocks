@@ -11,12 +11,15 @@ const count = (description: string) => ({ type: "integer", description });
 export const WORKSPACE_TOOLS: Record<string, ToolDef> = {
   fs_list: { name: "fs_list", description: "List files and folders in the workspace.",
     input_schema: schema({ path: text("Folder, relative to the workspace. Defaults to the top."), recursive: { type: "boolean" } }) },
-  fs_read: { name: "fs_read", description: "Read a text file. Returns its sha256, which fs_write needs to replace it. Continue from next_offset for long files.",
+  fs_read: { name: "fs_read", description: "Read a text file. Returns its sha256, which fs_write needs to replace it in full. Continue from next_offset for long files.",
     input_schema: schema({ path: text("File path"), offset: count("Character offset"), limit: count("Maximum characters") }, ["path"]) },
   fs_search: { name: "fs_search", description: "Find lines containing an exact string.",
     input_schema: schema({ query: text("Exact text"), path: text("File or folder to search") }, ["query"]) },
-  fs_write: { name: "fs_write", description: "Create a text file, or replace one in full. To replace a file, pass the sha256 from your latest read.",
-    input_schema: schema({ path: text("File path"), content: text("Complete new contents"), expected_sha256: text("sha256 of the file being replaced") }, ["path", "content"]) },
+  fs_write: { name: "fs_write", description: "Change a file with edits, or pass content to create it or replace it in full. Prefer edits, which send only what changes. To replace a file, pass the sha256 from your latest read.",
+    input_schema: schema({ path: text("File path"),
+      edits: { type: "array", description: "Applied in order. Each find must match exactly one place.",
+        items: schema({ find: text("Exact current text, with enough around it to be unique"), replace: text("New text") }, ["find", "replace"]) },
+      content: text("Complete new contents"), expected_sha256: text("sha256 of the file being replaced. Optional with edits") }, ["path"]) },
   run_command: { name: "run_command", description: "Run a command the operator configured, such as the tests.",
     input_schema: schema({ name: text("Configured command name") }, ["name"]) },
 };
@@ -159,11 +162,13 @@ export async function callTool(
     }
     case "fs_write": {
       const file = str(at, "path");
-      const content = str(input.content, "content");
+      const { edits } = input;
+      if ((edits === undefined || edits === null) === (input.content === undefined || input.content === null)) throw new Error("Pass either edits or content.");
+      const content = edits ? undefined : str(input.content, "content");
       const expected = optional(input.expected_sha256, "string", "expected_sha256");
       const result = await ws.exclusive(() => {
         if (signal.aborted) throw new Error("The swarm has stopped.");
-        return ws.write(file, content, expected);
+        return content === undefined ? ws.edit(file, edits, expected) : ws.write(file, content, expected);
       });
       return { result, summary: { ...result }, mutated: true };
     }
