@@ -15,6 +15,7 @@ import { mayMap } from "../src/swarm/project-map.js";
 import { TaskCopy } from "../src/tools/task-workspace.js";
 import { runCommand } from "../src/tools/command.js";
 import { ExecutionRuntime, sha256, type ExecutionConfig } from "../src/tools/workspace.js";
+import { SwarmAdapterError } from "../src/types.js";
 import type { AcceptanceGate, NormalizedRequest, RoleProfile, ToolCall } from "../src/types.js";
 
 const SUBMIT = "__submit_structured_output";
@@ -154,26 +155,41 @@ describe("autonomous work with executable gates", () => {
 
   it("starts a task with the files its lead names, and leaves out what it can't show whole", async (t) => {
     const seen: string[] = [], offered: string[][] = [];
+    const given = (text: string) => JSON.parse(text.split("# FILES\n")[1].split("<data>\n")[1].split("\n</data>")[0]);
     const env = setup(t, (req, turn, task) => {
       if (turn === 1) {
         seen.push(req.messages[0].content.map((c) => (c as { text: string }).text).join(""));
         offered.push(req.tools!.map((tool) => tool.name));
       }
-      return turn === 1 && seen.length === 1 ? { tool_calls: [use("fs_write", { path: "add.mjs", content: FIXED, expected_sha256: sha256(BROKEN) }), use("run_command", { name: "test" })] } : submit();
+      return turn === 1 && seen.length === 1 ? { tool_calls: [use("fs_write", { path: "add.mjs", content: FIXED, expected_sha256: given(seen[0])[0].sha256 }), use("run_command", { name: "test" })] } : submit();
     }, { claim: true, tasks: [
-      { specialist_role: "coder", objective: "Fix add", output_spec: "JSON", acceptance: ["fixed"], files: ["add.mjs", "add.mjs", "new.mjs", "long.txt", "../outside.txt"] },
+      { specialist_role: "coder", objective: "Fix add", output_spec: "JSON", acceptance: ["fixed"], files: ["add.mjs", "./add.mjs", "new.mjs", "long.txt", "../outside.txt"] },
       { specialist_role: "coder", objective: "Check it", output_spec: "JSON", acceptance: ["fixed"], files: ["add.mjs"], depends_on_local: [0] },
     ] });
     fs.writeFileSync(env.file("long.txt"), "long line\n".repeat(3000));
     const run = await env.auto();
     assert.equal(run.status, "delivered", run.failure_reason ?? "");
-    const given = (text: string) => JSON.parse(text.split("# FILES\n")[1].split("<data>\n")[1].split("\n</data>")[0]);
     assert.deepEqual(given(seen[0]).map((f: { path: string; text: string }) => [f.path, f.text]), [["add.mjs", BROKEN]]);
     assert.equal(given(seen[1])[0].text, FIXED, "each task gets the contents as they are when it starts");
     const sw = env.coordinator.getSwarm(run.swarm_id);
     assert.deepEqual(sw.tool_log!.map((e) => e.tool), ["fs_read", "fs_write", "run_command", "fs_read"]);
-    assert.ok(!JSON.stringify(sw).includes("long line"), "contents stay out of the checkpoint");
+    assert.ok(!JSON.stringify(sw).includes("a - b;"), "contents stay out of the checkpoint");
     assert.ok(offered.every((tools) => tools.includes("peer_update")));
+  });
+
+  it("shows a retry the files as the failed attempt left them", async (t) => {
+    const seen: string[] = [];
+    const env = setup(t, (req, turn) => {
+      if (turn !== 2) seen.push(JSON.stringify(req.messages));
+      if (turn === 1) return { tool_calls: [use("fs_write", { path: "add.mjs", edits: [{ find: "a - b", replace: "a + b" }] })] };
+      if (turn === 2) throw new SwarmAdapterError({ code: "server_error", message: "busy", retryable: true });
+      return submit();
+    }, { claim: true, tasks: [{ specialist_role: "coder", objective: "Fix add", output_spec: "JSON", acceptance: ["fixed"], files: ["add.mjs"] }] });
+    const run = await env.auto();
+    assert.equal(run.status, "delivered", run.failure_reason ?? "");
+    assert.equal(seen.length, 2);
+    assert.ok(seen[0].includes("a - b") && !seen[0].includes("a + b"));
+    assert.ok(seen[1].includes("a + b") && !seen[1].includes("a - b"));
   });
 
   it("gives no files to a role that may not read, and no peer tools to the only task", async (t) => {

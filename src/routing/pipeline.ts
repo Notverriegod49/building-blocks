@@ -803,6 +803,8 @@ export interface PipelineCallbacks {
   onFallback?: (info: { from: string; to: string; reason: string; agent_id: string; task_id?: string }) => void;
   onBudgetThreshold?: (level: 80 | 95, snapshot: BudgetSnapshot) => void;
   resetTools?: () => Promise<void>;
+  /** Brings the request up to date before a new attempt, because tools may have changed what it shows. */
+  refreshRequest?: (req: NormalizedRequest) => Promise<void>;
   toolExecutor?: ToolExecutor;
   peerDigest?: () => string;
 }
@@ -1051,7 +1053,10 @@ export class CallPipeline {
           let switchToNext = false;
           for (let attempt = 1; attempt <= retryPolicy.max_attempts_per_model; attempt++) {
             if (abortSignal.aborted) throw abortedError();
-            if (attempt > 1 || isFallback) await callbacks?.resetTools?.();
+            if (attempt > 1 || isFallback) {
+              await callbacks?.resetTools?.();
+              await callbacks?.refreshRequest?.(adaptedReq);
+            }
             const ctx: CallContext = {
               swarm_id: opts.swarm_id,
               agent_id: agent.agent_id,

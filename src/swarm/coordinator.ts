@@ -126,6 +126,7 @@ export interface SwarmDefaults {
   limits?: Partial<NonNullable<SwarmConfig["limits"]>>;
 }
 
+const FILES_HEADING = "\n\n# FILES\n";
 /** What a task's named files may add to its first prompt. The rest it reads itself. */
 const MAX_STARTING_FILES = 40;
 const MAX_STARTING_CHARS = 24_000;
@@ -1703,6 +1704,12 @@ export class SwarmCoordinator {
             await this.releaseCopy(sw, record);
             delete record.workspace_changes;
           } : undefined,
+          refreshRequest: files ? async (req) => {
+            const { content } = req.messages[0];
+            const at = content.findIndex((c) => c.type === "text" && c.text.startsWith(FILES_HEADING));
+            const fresh = await this.startingFiles(sw, record, tools);
+            content.splice(at < 0 ? content.length : at, 1, ...(fresh ? [{ type: "text" as const, text: fresh }] : []));
+          } : undefined,
           // A malformed update is dropped later. It must not fail the work.
           replySchema: record.spec.output_schema ?? SPECIALIST_ENVELOPE_SCHEMA,
           toolExecutor: (call) => this.executeTool(sw, record, agent, tools, call),
@@ -1915,7 +1922,7 @@ export class SwarmCoordinator {
           try {
             const { path: shown, sha256, text, next_offset } = ws.read(path);
             // Part of a file would invite edits to text the specialist hasn't seen.
-            if (next_offset !== null || text.length > room) continue;
+            if (next_offset !== null || text.length > room || files.some((f) => f.path === shown)) continue;
             room -= text.length;
             files.push({ path: shown, sha256, text });
           } catch { /* Not there yet, or not readable. The specialist finds out if it tries. */ }
@@ -1927,7 +1934,7 @@ export class SwarmCoordinator {
       (sw.tool_log ??= []).push({ timestamp: nowIso(), task_id: task.task_id, agent_id: task.agent_id, attempt: task.execution_attempts ?? 1,
         tool: "fs_read", ok: true, duration_ms: 0, detail: { path, sha256, given: true } });
     }
-    return `\n\n# FILES\nCurrent contents, as fs_read returns them. Don't read these again unless they change.\n${untrustedData(files)}`;
+    return `${FILES_HEADING}Current contents, as fs_read returns them. Don't read these again unless they change.\n${untrustedData(files)}`;
   }
 
   private toolSignal(sw: SwarmRecord): AbortSignal {
