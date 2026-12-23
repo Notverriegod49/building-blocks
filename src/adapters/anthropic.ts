@@ -12,11 +12,13 @@ import type {
 import { SwarmAdapterError } from "../types.js";
 import { ProviderPolicy } from "./policy.js";
 import {
+  cachesPrompt,
   contentToPlainText,
   effectiveMaxOutputTokens,
   estimateOutputTokens,
   estimateRequestTokens,
   httpJsonPost,
+  tokenCount,
   mapHttpError,
   mergeCapabilities,
 } from "./base.js";
@@ -36,8 +38,48 @@ const DEFAULT_ANTHROPIC_CAPS: Capabilities = {
   token_counting: "local_estimate",
 };
 
+/**
+ * Newer models refuse to be forced to call a tool, and refuse sampling
+ * settings. Some proxies don't know cache_control.
+ */
+type Refusable = "tool_choice" | "temperature" | "top_p" | "cache_control";
+
+function adapt(body: Record<string, unknown>, refused: ReadonlySet<Refusable>): Record<string, unknown> {
+  const out = { ...body };
+  if (refused.has("temperature")) delete out.temperature;
+  if (refused.has("top_p")) delete out.top_p;
+  if (refused.has("cache_control")) delete out.cache_control;
+  const choice = body.tool_choice as { type?: string; name?: string } | undefined;
+  if (refused.has("tool_choice") && choice?.type === "tool") {
+    out.tool_choice = { type: "auto" };
+    // Ask in the last message, so the beginning stays the same for the cache.
+    const note = { type: "text", text: `Call ${choice.name} now. Reply with that tool call only.` };
+    const messages = [...(body.messages as Array<{ role: string; content: unknown[] }>)];
+    const last = messages.at(-1);
+    if (last?.role === "user") messages[messages.length - 1] = { ...last, content: [...last.content, note] };
+    else messages.push({ role: "user", content: [note] });
+    out.messages = messages;
+  }
+  // Forcing a tool makes the cached conversation unusable, so don't pay to store it again.
+  if ((out.tool_choice as { type?: string } | undefined)?.type === "tool") delete out.cache_control;
+  return out;
+}
+
+/** Words for a setting the model doesn't take at all, as opposed to a bad value for it. */
+const UNSUPPORTED = /not supported|unsupported|deprecated|not (be )?(permitted|allowed|accepted)|unknown|unrecognized|removed/i;
+
+/** The setting a 400 says the model doesn't take, if this request sent it. */
+function refusedSetting(err: unknown, sent: Record<string, unknown>): Refusable | undefined {
+  const { status, message } = (err ?? {}) as { status?: number; message?: string };
+  if (status !== 400 || !message || !UNSUPPORTED.test(message)) return undefined;
+  if ((sent.tool_choice as { type?: string } | undefined)?.type === "tool" && message.includes("tool_choice")) return "tool_choice";
+  return (["temperature", "top_p", "cache_control"] as const).find((name) => sent[name] !== undefined && message.includes(name));
+}
+
 export class AnthropicAdapter implements ProviderAdapter {
   readonly id = "anthropic";
+  /** Settings a model has refused, so later calls don't repeat the mistake. */
+  private readonly refused = new Map<string, Set<Refusable>>();
 
   constructor(readonly policy = new ProviderPolicy()) {}
 
@@ -105,14 +147,32 @@ export class AnthropicAdapter implements ProviderAdapter {
       }
     }
 
+    if (cachesPrompt(req)) body.cache_control = { type: "ephemeral" };
+
+    const model = `${baseUrl} ${entry.model}`;
+    const refused = this.refused.get(model) ?? new Set<Refusable>();
+    this.refused.set(model, refused);
+
     try {
-      const raw = (await httpJsonPost(
-        `${baseUrl}/v1/messages`,
-        { "x-api-key": key, "anthropic-version": "2023-06-01" },
-        body,
-        ctx,
-        [key]
-      )) as Record<string, unknown>;
+      let raw: Record<string, unknown>;
+      for (;;) {
+        const sent = adapt(body, refused);
+        try {
+          raw = (await httpJsonPost(
+            `${baseUrl}/v1/messages`,
+            { "x-api-key": key, "anthropic-version": "2023-06-01" },
+            sent,
+            ctx,
+            [key]
+          )) as Record<string, unknown>;
+          break;
+        } catch (e) {
+          // adapt() leaves out what was refused, so each setting is retried once.
+          const setting = refusedSetting(e, sent);
+          if (!setting) throw e;
+          refused.add(setting);
+        }
+      }
 
       const blocks = Array.isArray(raw.content) ? (raw.content as Array<Record<string, unknown>>) : [];
       const textParts: string[] = [];
@@ -131,9 +191,17 @@ export class AnthropicAdapter implements ProviderAdapter {
 
       const text = textParts.join("\n");
       const rawUsage = raw.usage as Record<string, unknown> | undefined;
+      // Anthropic's input_tokens leaves out what it read from or wrote to the cache.
+      const cached = tokenCount(rawUsage?.cache_read_input_tokens) ?? 0;
+      const written = tokenCount(rawUsage?.cache_creation_input_tokens) ?? 0;
       const usage =
         rawUsage && typeof rawUsage.input_tokens === "number" && typeof rawUsage.output_tokens === "number"
-          ? { input_tokens: rawUsage.input_tokens, output_tokens: rawUsage.output_tokens }
+          ? {
+              input_tokens: rawUsage.input_tokens + cached + written,
+              output_tokens: rawUsage.output_tokens,
+              ...(cached ? { cached_input_tokens: cached } : {}),
+              ...(written ? { cache_write_tokens: written } : {}),
+            }
           : { input_tokens: estimateRequestTokens(req), output_tokens: estimateOutputTokens(text, toolCalls), estimated: true };
 
       if (String(raw.stop_reason ?? "") === "refusal") {

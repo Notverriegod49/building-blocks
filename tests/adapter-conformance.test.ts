@@ -390,6 +390,88 @@ describe("Adapter conformance: forced tool_choice and tool wire formats", () => 
     assert.deepEqual(captured[2].body.tool_choice, { type: "none" });
   });
 
+  const loopReq: NormalizedRequest = {
+    ...forcedReq,
+    messages: [
+      { role: "user", content: [{ type: "text", text: "hi" }] },
+      { role: "assistant", content: [{ type: "tool_use", id: "toolu_1", name: "lookup", input: { q: "x" } }] },
+      { role: "tool", tool_call_id: "toolu_1", content: [{ type: "text", text: "42" }] },
+    ],
+  };
+  const refuses = (name: string) => (_url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+    const bad = name === "tool_choice" ? (body.tool_choice as { type?: string } | undefined)?.type === "tool" : body[name] !== undefined;
+    return bad
+      ? jsonResponse({ type: "error", error: { type: "invalid_request_error", message: `${name}: not supported for this model.` } }, 400)
+      : jsonResponse(ANTHROPIC_OK);
+  };
+
+  it("anthropic asks for the tool when the model refuses to be forced, and remembers it", async () => {
+    process.env.AC_ANTHROPIC_KEY = TEST_KEY;
+    const captured = stubFetch(refuses("tool_choice"));
+    const adapter = new AnthropicAdapter(fakePolicy());
+
+    await adapter.complete(loopReq, anthropicEntry(), makeCtx());
+    await adapter.complete(forcedReq, anthropicEntry(), makeCtx());
+    assert.deepEqual(captured.map((c) => (c.body.tool_choice as { type: string }).type), ["tool", "auto", "auto"]);
+    const messages = captured[1].body.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>;
+    assert.equal(messages.length, 3);
+    assert.deepEqual(messages[2].content.map((c) => c.type), ["tool_result", "text"]);
+    assert.match(String(messages[2].content[1].text), /Call lookup now/);
+    assert.equal(captured[0].body.cache_control, undefined, "a forced call can't use the cached conversation");
+    assert.deepEqual(captured[1].body.cache_control, { type: "ephemeral" });
+    assert.equal(captured[2].body.cache_control, undefined, "nothing reads a single decision's prompt again");
+
+    // Another model may still accept it.
+    await adapter.complete(forcedReq, anthropicEntry({ model: "claude-other" }), makeCtx());
+    assert.equal((captured[3].body.tool_choice as { type: string }).type, "tool");
+  });
+
+  it("anthropic drops a setting the model refuses, and passes on any other 400", async () => {
+    process.env.AC_ANTHROPIC_KEY = TEST_KEY;
+    for (const name of ["temperature", "top_p", "cache_control"]) {
+      const captured = stubFetch(refuses(name));
+      const adapter = new AnthropicAdapter(fakePolicy());
+      await adapter.complete({ ...loopReq, tool_choice: "auto", params: { temperature: 0, top_p: 0.5 } }, anthropicEntry(), makeCtx());
+      assert.equal(captured.length, 2, name);
+      assert.equal(captured[1].body[name], undefined);
+    }
+    // A bad value or another setting is the caller's to fix, and says nothing about the model.
+    for (const message of ["temperature: Input should be less than or equal to 1", "max_tokens: not supported"]) {
+      const captured = stubFetch(() => jsonResponse({ error: { message } }, 400));
+      const adapter = new AnthropicAdapter(fakePolicy());
+      const req = { ...textRequest("hi"), params: { temperature: 3 } };
+      await assert.rejects(adapter.complete(req, anthropicEntry(), makeCtx()), { code: "invalid_request" });
+      await assert.rejects(adapter.complete(req, anthropicEntry(), makeCtx()), { code: "invalid_request" });
+      assert.deepEqual(captured.map((c) => c.body.temperature), [3, 3], message);
+    }
+  });
+
+  it("anthropic caches tool loops only", async () => {
+    process.env.AC_ANTHROPIC_KEY = TEST_KEY;
+    const captured = stubFetch(() => jsonResponse(ANTHROPIC_OK));
+    const adapter = new AnthropicAdapter(fakePolicy());
+    await adapter.complete({ ...forcedReq, tool_choice: "auto" }, anthropicEntry(), makeCtx());
+    await adapter.complete(textRequest("hi"), anthropicEntry(), makeCtx());
+    assert.deepEqual(captured.map((c) => c.body.cache_control), [{ type: "ephemeral" }, undefined]);
+  });
+
+  it("every provider counts cached tokens as part of the prompt", async () => {
+    process.env.AC_ANTHROPIC_KEY = process.env.AC_OPENAI_KEY = process.env.AC_GOOGLE_KEY = TEST_KEY;
+    stubFetch(() => jsonResponse({ ...ANTHROPIC_OK, usage: { input_tokens: 10, cache_read_input_tokens: 900, cache_creation_input_tokens: 90, output_tokens: 5 } }));
+    assert.deepEqual((await new AnthropicAdapter(fakePolicy()).complete(textRequest("hi"), anthropicEntry(), makeCtx())).usage, {
+      input_tokens: 1000, output_tokens: 5, cached_input_tokens: 900, cache_write_tokens: 90,
+    });
+    stubFetch(() => jsonResponse({ ...OPENAI_OK, usage: { prompt_tokens: 1000, completion_tokens: 5, prompt_tokens_details: { cached_tokens: 900 } } }));
+    assert.deepEqual((await new OpenAiAdapter(fakePolicy()).complete(textRequest("hi"), openaiEntry(), makeCtx())).usage, {
+      input_tokens: 1000, output_tokens: 5, cached_input_tokens: 900,
+    });
+    stubFetch(() => jsonResponse({ ...GOOGLE_OK, usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 5, cachedContentTokenCount: 900 } }));
+    assert.deepEqual((await new GoogleAdapter(fakePolicy()).complete(textRequest("hi"), googleEntry(), makeCtx())).usage, {
+      input_tokens: 1000, output_tokens: 5, cached_input_tokens: 900,
+    });
+  });
+
   it("google forces ANY mode with allowedFunctionNames and converts declaration schemas", async () => {
     process.env.AC_GOOGLE_KEY = TEST_KEY;
     const captured = stubFetch(() => jsonResponse(GOOGLE_OK));
