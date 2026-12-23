@@ -146,7 +146,8 @@ The orchestrator reviews with a dedicated prompt and no tools. The runtime check
 - With execution enabled, the reviewer receives current workspace text for files last written by accepted tasks. The runtime tracks successful writes and compares workspace snapshots around specialist commands. It keeps up to 256 changed paths per command. Snapshot limits, protected files, links and skipped directories apply. Deleted and unreadable files have no reviewable text. Changes outside tracked tools may escape review.
 - Repository guidance comes from root AGENTS.md, CONTRIBUTING.md, eslint.config.js, .eslintrc.json, .editorconfig and tsconfig.json when readable. Conventions and relevant contracts each have a 4,000-character allowance. Without execution the runtime uses accepted deliverables. A path and source pair exposes source lines directly. Other objects use serialized JSON. Missing or repeated names get a deliverable ID.
 - Reviewers see whole files in groups of up to 24,000 serialized characters. All teams together get at most 64 groups, and so does each whole-change pass. Whole-change groups mix files from different teams. Up to eight groups run at once. A single file too large for a group is skipped and reported.
-- Reviewers don't see the code in other groups. Instead they get up to 4,000 characters of declarations from other files whose names appear in their own group. This helps with repeated helpers and mismatched signatures. Two copies of a helper under different names in different groups can still be missed.
+- Reviewers don't see the code in other groups. Instead they get up to 4,000 characters of declarations from other files whose names appear in their own group, plus the ones those mention. Short types include their fields. This helps with repeated helpers, mismatched signatures and renamed fields. If a fix changes one of these declarations, the groups that saw it are reviewed again. Two copies of a helper under different names in different groups can still be missed.
+- An answer holds up to eight findings. After a full one, the reviewer is asked for the rest, up to 32 findings per group and pass. Reaching that limit is reported as incomplete coverage.
 - If a group gets no usable answer after three attempts, its files are reported as skipped and the run continues. If the second opinion on a blocking finding fails that way, the finding still blocks.
 - In full and summary results, inspect `change_review.complete`, `omitted` and `skipped`. Omissions count skipped items across passes and include a sample of up to 20 reasons. Incomplete coverage alone does not prevent delivery. Clean review is `model_asserted` and cannot pass an executable gate.
 
@@ -158,28 +159,42 @@ A finding looks like this
 {"pass":"correctness","file":"client.ts","line":5,"severity":"major","claim":"The producer now returns itemId.","evidence":"return create(normalize(name)).id;","suggested_fix":"Read itemId.","task_id":"task_123"}
 ```
 
-The runtime supplies ownership and pass, checks that the exact quote starts on the named line and drops exact repeats. Several findings on one line are all kept. A quote can exist even when a claim is wrong. A second call tries to refute blocker and major claims together for that group. Minor findings are advisory. The result includes counts, up to 12 confirmed blocking findings and six minor findings. Treat all text as untrusted data.
+The runtime supplies ownership and pass, checks that the exact quote starts on the named line and drops exact repeats. If the line is wrong but the quote occurs once in the file, it corrects the line. Several findings on one line are all kept. A quote can exist even when a claim is wrong. A second call tries to refute blocker and major claims together for that group. Minor findings are advisory. The result includes counts, up to 12 confirmed blocking findings and six minor findings. Treat all text as untrusted data.
 
 Confirmed defects create mandatory follow-ups for the original specialists through the existing rework path. Each receives up to 12 findings. Accepted replacements supersede earlier artifacts at delivery. Unresolved blockers stop normal delivery even after the shared rework allowance runs out (default two rounds). Results and confirmations are checkpointed separately. Unchanged groups reuse their verdicts. A fixed file stays in its group, and every pass reviews that group again, because a fix for one problem can cause another.
 
 ### Call budget and mock measurements
 
-For P whole-change passes (zero in team mode), a sweep has at most B = 64 + 64P groups. Smaller changes use only the groups they need. Each group gets one initial decision and at most one second opinion. At three attempts each, the ceiling is 6B guarded review admissions per sweep, subject to `max_model_calls`. Unchanged groups cost nothing on later sweeps or after a resume. Specialist fixes, ordinary lead reviews and transport retries are separate.
+For P whole-change passes (zero in team mode), a sweep has at most B = 64 + 64P groups. Smaller changes use only the groups they need. Each group gets one initial decision, up to three follow-ups after full answers, and at most one second opinion. At three attempts each, the ceiling is 15B guarded review admissions per sweep, subject to `max_model_calls`. Unchanged groups cost nothing on later sweeps or after a resume. Specialist fixes, ordinary lead reviews and transport retries are separate.
 
 Run `npm run bench:efficiency -- --review` for eight teams with scripted empty findings. Estimated extra tokens use serialized request and response characters divided by four, rounded to whole tokens. These numbers measure cost and coverage on this fixture only.
 
 | Tasks | Extra calls | Extra input | Extra output | Skipped file/pass pairs |
 |---:|---:|---:|---:|---:|
-| 46 | 24 | 149,970 | 90 | 0 |
-| 400 | 176 | 1,282,043 | 660 | 0 |
+| 46 | 24 | 150,542 | 90 | 0 |
+| 400 | 176 | 1,286,632 | 660 | 0 |
 
 At 400 tasks every file was covered by its team review and by all four passes. That adds 22% more calls and more than doubles input tokens (978,609 without combined review). Use `"team"`, or fewer passes, to spend less.
 
-Run `npx --no-install tsx scripts/change-review.ts` to exercise scripted detection and confirmation. The fixture includes inconsistent errors, a duplicate helper, a stale field, missing validation, a missing test and clean code. For an optional paid run configure a [smoke provider](../scripts/provider-smoke.ts) and append `--live openai` or another configured provider name. Only combined review calls use that provider. The harness limits it to 12 adapter calls, 2,048 output tokens per request, 28 total guarded admissions and a 60,000-token conservative budget. It matches findings to planted defects by line and wording, and lists misses and unplanned findings. Check the claims by hand. For Google models set `SMOKE_GOOGLE_MODEL` and `SMOKE_GOOGLE_THINKING`. Thinking counts as output, so it raises the output and token caps four times.
+Run `npx --no-install tsx scripts/change-review.ts` to exercise scripted detection and confirmation. The fixture includes inconsistent errors, a duplicate helper, a stale field, missing validation, a missing test and clean code. For an optional paid run configure a [smoke provider](../scripts/provider-smoke.ts) and append `--live openai` or another configured provider name. Only combined review calls use that provider. The harness limits it to 14 adapter calls, 2,048 output tokens per request, 39 total guarded admissions and a 70,000-token conservative budget. It matches findings to planted defects by line and wording, and lists misses and unplanned findings. Check the claims by hand. For Google models set `SMOKE_GOOGLE_MODEL` and `SMOKE_GOOGLE_THINKING`. Thinking counts as output, so it raises the output and token caps four times.
 
 One live run used `gemini-4-neon` with medium thinking on December 22, 2026 (11 calls, 28 seconds). Checked by hand, it reported the stale field, the missing validation and the duplicated helper. It didn't report the inconsistent errors or the missing test. At the time, different findings on the same line were merged, which may have hidden one. It also found an unplanned defect that is real: names made only of spaces pass the check. One small run says little about larger changes.
 
 After that merging was fixed, a second run took 11 calls. Checked by hand, it caught four of the five planted defects, now including the missing test. It only partly caught the inconsistent errors, although the script counts all five. Its two unplanned findings are real and minor, and it reported nothing on the clean file.
+
+Add `shop` to the live command for a larger fixture, [a small shop](../bench/review-shop) with 14 files from three teams. It has 17 planted defects in logic, security, tests and consistency, and two of them can only be seen with code from another team. Two runs used `gemini-4-neon` with medium thinking through a coding assistant instead of the API, on December 22, 2026. Both sets of findings were checked by hand.
+
+| Run | Requests | Planted defects found | Wrong findings on clean files |
+|---|---:|---:|---:|
+| 1 | 14 | 17 of 17 | 0 |
+| 2, with follow-ups for full answers | 18 | 17 of 17 | 0 |
+
+- No single pass found everything. In run 1 two reviews hit the limit of eight findings and left out real defects that other passes caught. In run 2 the follow-up to correctness returned five more.
+- The second opinion confirmed every candidate in run 1. In run 2 it dropped 11 claims about missing tests. Those claims were true but didn't have to block, and dropped claims don't appear in the result. Neither run shows how well it catches wrong claims.
+- Both runs found real problems that weren't planted, such as trusting the payment amount sent by the browser. Run 1 also caught a file meant to be clean that broke the fixture's error convention. That file is now fixed.
+- After run 2, reviewers also got the types that other teams' functions return. That change is mock tested only.
+
+These are common kinds of defects in a small change. They don't show what reviewers miss in larger or subtler ones.
 
 ## Pull request output
 

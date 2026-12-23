@@ -1,0 +1,13 @@
+import { ShopError } from "./errors";
+
+/** Parse "12.50" into 1250. */
+export function toCents(amount: string): number {
+  if (!/^\d{1,9}(\.\d{1,2})?$/.test(amount)) throw new ShopError("invalid_amount", "Enter an amount such as 12.50.");
+  const [whole, part = ""] = amount.split(".");
+  return Number(whole) * 100 + Number(part.padEnd(2, "0"));
+}
+
+/** Format 1250 as "$12.50". Takes whole, non-negative cents. */
+export function formatCents(cents: number): string {
+  return "$" + Math.floor(cents / 100) + "." + String(cents % 100).padStart(2, "0");
+}

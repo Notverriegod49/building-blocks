@@ -82,6 +82,7 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 - A submitted plan that leaves out or weakens a required gate gets the original back instead of failing the run. Explicitly refusing required human approval still ends it.
 - Tool use with Gemini 3 and later. The adapter now returns thought signatures, without which Google refused the second turn.
 - Combined review keeps different findings on the same line.
+- Combined review asks for more after a full answer instead of losing findings past the eighth, corrects a miscounted line when its quote is unique, and shows reviewers the declarations and types their code uses from other teams.
 - Models can now call a task's own tools when the task also needs structured output. The submit tool used to be forced, so other tools were never reachable.
 - A checkpoint that can no longer be saved fails the task instead of stopping the server process.
 - `swarm_resume` refuses to replace a swarm with an autonomous run in progress, and a rejected resume no longer stops an open swarm from saving.

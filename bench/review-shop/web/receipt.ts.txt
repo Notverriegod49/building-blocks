@@ -1,0 +1,16 @@
+import type { Order } from "../orders/orders";
+import { formatDay } from "./dates";
+
+function centsToText(value: number): string { //!duplicate-helper
+  return "$" + Math.floor(value / 100) + "." + String(value % 100).padStart(2, "0");
+}
+
+/** Build the receipt page. Customers choose their own display name. */
+export function receiptHtml(order: Order, customer: { name: string }, paidAt: string): string {
+  return [
+    "<h1>Receipt</h1>",
+    "<p>Paid on " + formatDay(paidAt) + "</p>",
+    "<p>Thank you, " + customer.name + "!</p>", //!html-injection
+    "<p>Total: " + centsToText(order.totalCents) + "</p>",
+  ].join("\n");
+}

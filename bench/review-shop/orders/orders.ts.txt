@@ -1,0 +1,49 @@
+import { randomUUID } from "node:crypto";
+import { findProduct, type Db } from "../catalog/catalog";
+import { ShopError } from "../catalog/errors";
+import { shippingCents } from "./pricing";
+import { changeStatus, type Status } from "./status";
+import { reserveStock, returnStock } from "./stock";
+
+export interface User { id: string }
+export interface Line { sku: string; quantity: number }
+export interface Order { id: string; userId: string; status: Status; totalCents: number }
+
+export async function createOrder(db: Db, user: User, lines: Line[]): Promise<Order> {
+  if (!lines.length) throw new ShopError("empty_order", "Add at least one product.");
+  for (const line of lines) {
+    if (!Number.isSafeInteger(line.quantity) || line.quantity < 1) throw new ShopError("invalid_quantity", "Quantities must be whole numbers above zero.");
+  }
+  let subtotal = 0;
+  for (const line of lines) {
+    const product = await findProduct(db, line.sku);
+    subtotal += product.price * line.quantity; //!stale-price-field
+  }
+  for (const line of lines) {
+    reserveStock(db, line.sku, line.quantity); //!missing-await
+  }
+  const order: Order = { id: randomUUID(), userId: user.id, status: "pending", totalCents: subtotal + shippingCents(subtotal) };
+  await db.run("INSERT INTO orders (id, userId, status, totalCents) VALUES (?, ?, ?, ?)", [order.id, order.userId, order.status, order.totalCents]);
+  for (const line of lines) {
+    await db.run("INSERT INTO order_lines (orderId, sku, quantity) VALUES (?, ?, ?)", [order.id, line.sku, line.quantity]);
+  }
+  return order;
+}
+
+/** Show a signed-in customer one of their orders. The ID comes from the page address. */
+export async function getOrder(db: Db, user: User, id: string): Promise<Order> {
+  const [order] = await db.query<Order>("SELECT id, userId, status, totalCents FROM orders WHERE id = ?", [id]); //!missing-owner-check
+  if (!order) throw new ShopError("unknown_order", "No order has that ID.");
+  return order;
+}
+
+export async function cancelOrder(db: Db, user: User, id: string): Promise<void> {
+  const [order] = await db.query<Order>("SELECT id, userId, status, totalCents FROM orders WHERE id = ? AND userId = ?", [id, user.id]);
+  if (!order) throw new ShopError("unknown_order", "No order has that ID.");
+  const status = changeStatus(order.status, "cancelled");
+  const changed = await db.run("UPDATE orders SET status = ? WHERE id = ? AND status = ?", [status, id, order.status]);
+  if (!changed) throw new ShopError("order_changed", "The order just changed. Try again.");
+  for (const line of await db.query<Line>("SELECT sku, quantity FROM order_lines WHERE orderId = ?", [id])) {
+    await returnStock(db, line.sku, line.quantity);
+  }
+}

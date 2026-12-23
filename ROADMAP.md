@@ -148,7 +148,7 @@ Autonomous runs can [review accepted work together](docs/execution.md#combined-c
 | R3 Review the whole change with separate passes for correctness, security, tests and consistency | Mock tested |
 | R4 Record each finding with its file, line, severity and evidence, confirm it, send it to the author and check the fix | Mock tested |
 | R5 [Produce a branch with clean commits, a PR description and the evidence behind it](docs/execution.md#pull-request-output) | ✅ Opt in. You push it |
-| R6 A benchmark of planted defects, including ones that only show up across teams | Cross-team harness mock tested. Two small live runs, larger changes unmeasured. |
+| R6 A benchmark of planted defects, including ones that only show up across teams | Two live runs each found all 17 planted defects in a [14-file fixture](docs/execution.md#call-budget-and-mock-measurements). Larger changes and subtler defects unmeasured. |
 
 Reviewers get the repository's own conventions and the relevant contracts. A clean review never replaces a passing build and test run.
 

@@ -1,0 +1,31 @@
+import { ShopError } from "./errors";
+
+export interface Db {
+  /** Values in params replace the ? marks and are escaped by the driver. */
+  query<T>(sql: string, params?: unknown[]): Promise<T[]>;
+  /** Resolves to the number of rows changed. */
+  run(sql: string, params?: unknown[]): Promise<number>;
+}
+
+export interface Product {
+  sku: string;
+  name: string;
+  unitCents: number;
+  stock: number;
+}
+
+export async function findProduct(db: Db, sku: string): Promise<Product> {
+  const [product] = await db.query<Product>("SELECT sku, name, unitCents, stock FROM products WHERE sku = ?", [sku]);
+  if (!product) throw new ShopError("unknown_product", "No product has SKU " + sku + ".");
+  return product;
+}
+
+/** Find products for the public search box. */
+export async function searchProducts(db: Db, term: string): Promise<Product[]> {
+  return db.query<Product>("SELECT sku, name, unitCents, stock FROM products WHERE name LIKE '%" + term + "%'"); //!sql-injection
+}
+
+/** One page of a list. The first page is 1. */
+export function pageOf<T>(items: T[], page: number, size: number): T[] {
+  return items.slice(page * size, (page + 1) * size); //!page-offset
+}

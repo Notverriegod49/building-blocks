@@ -1,0 +1,11 @@
+/** Take a percentage off a price in cents. Staff type the percentage, from 0 to 100, into a form. */
+export function applyDiscount(cents: number, percent: number): number {
+  return cents - Math.round((cents * percent) / 100); //!discount-range
+}
+
+export const SHIPPING_CENTS = 499;
+
+/** Orders of $50.00 or more ship free. */
+export function shippingCents(subtotalCents: number): number {
+  return subtotalCents > 5000 ? 0 : SHIPPING_CENTS; //!free-shipping-boundary
+}

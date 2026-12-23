@@ -1,0 +1,21 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { cancelOrder, createOrder } from "./orders";
+import type { Db } from "../catalog/catalog";
+
+const user = { id: "u1" };
+function fakeDb(rows: Record<string, unknown[]>): Db {
+  return {
+    query: async (sql: string) => (Object.entries(rows).find(([table]) => sql.includes("FROM " + table))?.[1] ?? []) as never[],
+    run: async () => 1,
+  };
+}
+
+test("rejects an empty order", async () => {
+  assert.rejects(createOrder(fakeDb({}), user, []), { code: "empty_order" }); //!unawaited-assertion
+});
+
+test("refuses to cancel a shipped order", async () => {
+  const db = fakeDb({ orders: [{ id: "o1", userId: "u1", status: "shipped", totalCents: 100 }] });
+  await assert.rejects(cancelOrder(db, user, "o1"), { code: "invalid_status" });
+});

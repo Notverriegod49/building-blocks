@@ -1,0 +1,8 @@
+import { ShopError } from "../catalog/errors";
+
+/** Format an ISO timestamp as "2026-03-09" in UTC. */
+export function formatDay(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) throw new ShopError("bad_date", "Not a date: " + iso);
+  return date.toISOString().slice(0, 10);
+}
