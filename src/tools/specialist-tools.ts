@@ -108,7 +108,7 @@ const optional = <T extends "string" | "number" | "boolean">(v: unknown, type: T
 
 /** Execute one allowed call. Throws on refusal; the caller turns that into a tool result. */
 export async function callTool(
-  sw: SwarmRecord, tools: TaskTools, workspace: (() => Workspace) | undefined,
+  sw: SwarmRecord, tools: TaskTools, workspace: (() => Workspace | Promise<Workspace>) | undefined,
   name: string, input: Record<string, unknown>, signal: AbortSignal, trackChanges = false
 ): Promise<ToolOutcome> {
   if (name === "artifact_read" && tools.refs.size) {
@@ -119,7 +119,7 @@ export async function callTool(
     return { result: { artifact_ref: ref, ...result }, summary: { artifact_ref: ref, offset: result.offset }, mutated: false };
   }
   if (!tools.granted.has(name) || !workspace) throw new Error(`Tool "${name}" is not allowed for this specialist.`);
-  const ws = workspace();
+  const ws = await workspace();
   const at = optional(input.path, "string", "path");
   switch (name) {
     case "fs_list": {

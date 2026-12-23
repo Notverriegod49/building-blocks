@@ -121,7 +121,12 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
         } catch { /* Optional repository file. */ }
       }
       const owners = new Map<string, string>();
-      for (const log of sw.tool_log ?? []) {
+      if (sw.execution?.isolation === "task") {
+        for (const task of tasks.sort((a, b) => (a.workspace_changes?.merged_revision ?? 0) - (b.workspace_changes?.merged_revision ?? 0))) {
+          for (const file of task.workspace_changes?.paths ?? []) owners.set(file, task.task_id);
+          if (task.workspace_changes?.omitted) skip("Merge omitted paths: " + task.task_id);
+        }
+      } else for (const log of sw.tool_log ?? []) {
         if (log.tool === "run_command") {
           if (!Array.isArray(log.detail.paths)) skip("Command changes unknown: " + log.task_id);
           else {

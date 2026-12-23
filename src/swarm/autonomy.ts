@@ -485,7 +485,10 @@ async function driveRun(
     if (!sw.final && !pauseForRework(ctx)) await integrationLoop(ctx);
   } catch (e) {
     if (!(e instanceof AdmissionCancelled)) await internals.waitForPump(sw.swarm_id);
-    if (e instanceof ReviewUnavailable) {
+    if (Object.values(sw.tasks).some(t => t.pending_merge)) {
+      state.status = "awaiting_human";
+      state.notes.push("Workspace merge incomplete. Resume the checkpoint with the same execution settings. " + boundedReason((e as Error).message));
+    } else if (e instanceof ReviewUnavailable) {
       state.status = "awaiting_human";
       state.notes.push(e.message);
     } else if (e instanceof AutonomyLimitError && e.kind === "call_cap") {
@@ -1572,6 +1575,7 @@ function reviewContext(sw: SwarmRecord, task: TaskRecord, review: ReviewCall) {
     round: task.review_rounds + 1,
     max_rounds: sw.limits.max_review_rounds,
     prior_reviews: task.reviews,
+    ...(task.workspace_changes ? { runtime_workspace_changes: task.workspace_changes } : {}),
     // Recorded by the runtime, so the lead can compare claims with actions.
     ...(sw.execution ? { tool_activity: (sw.tool_log ?? [])
       .filter((t) => t.task_id === task.task_id && t.attempt === task.execution_attempts)
@@ -1689,6 +1693,12 @@ async function reviewAndDrain(ctx: RunContext, teamId: string): Promise<void> {
 
   while (passes++ < maxPasses) {
     const teamTasks = team.tasks.map((id) => sw.tasks[id]).filter(Boolean);
+    for (const task of teamTasks) {
+      if (task.status === "revision_requested" && task.reviews.at(-1)?.merge_conflicts) {
+        const { team_id, task_id, specialist_role, agent_id } = task;
+        await ctx.guard.run(sw, () => ctx.coordinator.dispatchTask({ swarm_id: sw.swarm_id, team_id, task_id, specialist_role, agent_id, task: task.spec }));
+      }
+    }
     const awaiting = teamTasks.filter((t) => t.status === "awaiting_review");
     if (awaiting.length === 0) {
       const executed = await drainQueue(ctx);
