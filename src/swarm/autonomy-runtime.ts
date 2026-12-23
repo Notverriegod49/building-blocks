@@ -490,6 +490,7 @@ export const LEAD_TASKS_SCHEMA: JSONSchema = {
           output_spec: { type: "string" },
           acceptance: { type: "array", items: { type: "string" } },
           inputs: { type: "object" },
+          files: { type: "array", items: { type: "string" } },
           reference_material: { type: "array", items: { type: "integer", minimum: 0 } },
           constraints: { type: "array", items: { type: "string" } },
           depends_on_local: { type: "array", items: { type: "integer", minimum: 0 } },
@@ -578,6 +579,8 @@ export interface LeadTask {
   output_spec: string;
   acceptance: string[];
   inputs?: Record<string, unknown>;
+  /** Files to read or change. Stored as inputs.files. */
+  files?: string[];
   reference_material?: number[];
   constraints?: string[];
   depends_on_local?: number[];

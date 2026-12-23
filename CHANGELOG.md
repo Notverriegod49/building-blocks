@@ -61,6 +61,7 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 - A lead whose inputs all come from unfinished teams isn't asked to plan before they arrive. In a live comparison, 10 of 22 lead calls only answered that they needed input.
 
 - Checkpoints of large active runs now append only what changed, to the same file. Every save still reaches the disk before the run continues. Older server versions can't read a checkpoint copied mid-run. See [checkpoint storage](docs/checkpoints.md).
+- Specialists take fewer steps. A task starts with the contents of the files its lead lists in `files`, up to 24,000 characters, and specialists are asked to check their work in the same step as their last change. The only task in a run gets no instructions for talking to peers, and what a specialist announced it would do is dropped once its task has finished. Its decisions, warnings and interface changes stay visible.
 - Anthropic models read the conversation of a tool loop from the prompt cache instead of paying the full price again at every step. Usage shows `cached_input_tokens` for every provider that reports them, and `budgets.cost_units` accepts a `cached_in` rate.
 
 - On Windows, a save no longer fails because another program, such as the viewer, briefly has the checkpoint open.

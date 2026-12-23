@@ -307,7 +307,7 @@ export function assembleSpecialistPrompt(opts: {
     opts.agent.persona,
     "",
     "# [L2] CONTEXT",
-    brief(opts.missionOneLiner, 220),
+    (opts.missionOneLiner.length > 220 ? "Your task is part of this request, shortened here: " : "Your task is part of this request: ") + brief(opts.missionOneLiner, 220),
     "",
     "# [L3] RULES",
     "- Do only this task. Do not expand scope.",
@@ -354,6 +354,7 @@ export function assembleSpecialistPrompt(opts: {
       opts.privateCopy
         ? "- You work in a private copy. Accepted changes are merged with other specialists' work, so change only what your task needs. Checks can still fail on files that others are changing."
         : "- Other specialists may share this workspace. Change only the files your task needs.",
+      "- Calls in one reply run in order. Read everything you need in one reply, and check your work in the same reply as your last changes.",
       "- Report only work your tool results confirm. List the files you changed in the deliverable."
     );
   }

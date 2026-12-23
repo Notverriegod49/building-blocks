@@ -76,7 +76,7 @@ describe("decisions from models without enforced schemas", () => {
       assert.deepEqual(call.body.response_format, format);
       if (SCHEMAS[call.kind]) assert.equal(times(call.system, json(SCHEMAS[call.kind])), 1, call.kind);
       assert.equal(times(call.system, "must match this JSON Schema"), 1, call.kind);
-      if (call.kind === "SPECIALIST") assert.ok(call.system.includes(json(envelopeSchema({ tools: false, updates: true }))));
+      if (call.kind === "SPECIALIST") assert.ok(call.system.includes(json(envelopeSchema({ tools: false, updates: false }))));
     }
   });
 
@@ -87,7 +87,7 @@ describe("decisions from models without enforced schemas", () => {
     assert.equal((await env.run()).status, "delivered");
     assert.equal(env.calls.length, 5);
     for (const call of env.calls) {
-      const schema = SCHEMAS[call.kind] ?? envelopeSchema({ tools: false, updates: true });
+      const schema = SCHEMAS[call.kind] ?? envelopeSchema({ tools: false, updates: false });
       assert.ok(!call.system.includes("JSON Schema"), call.kind);
       assert.equal(times(json(call.body), json(schema)), 1, call.kind);
     }

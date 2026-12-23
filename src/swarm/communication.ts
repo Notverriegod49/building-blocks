@@ -196,6 +196,8 @@ export function digest(sw: SwarmRecord, t: TaskRecord, review = false) {
   for (const u of [...direct.reverse().sort(byWeight), ...news.reverse().sort(byWeight)]) {
     if (extra.has(u) && room <= 0) break;
     if (seen.has(u.id) || (review && !["interface_change", "answer", "unanswered"].includes(u.kind))) continue;
+    // An intent says what someone is working on, so it ends with the work.
+    if (u.kind === "intent" && ["accepted", "rejected"].includes(sw.tasks[u.task]?.status)) continue;
     const row = JSON.stringify({
       id: u.id,
       from: u.from,

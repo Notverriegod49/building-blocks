@@ -118,6 +118,14 @@ In a small live check, `gemini-4-neon` with medium thinking planned three change
 
 File names and declarations go to the planning models. If any task is private, planners stop getting the map, unless `privacy.default_private` keeps every model private.
 
+### What specialists start with
+
+A task whose `inputs.files` lists paths starts with their contents, so it can begin with a change instead of a round of reading. Autonomous leads list the files when they plan. If you dispatch tasks yourself, set `inputs.files`.
+
+- It works for roles that may use `fs_read`, and gives them the same text and `sha256`.
+- Up to 40 files and 24,000 characters are included, in the order listed. A file that doesn't fit whole is left for the specialist to read.
+- The contents are read when the task starts, and aren't saved in the checkpoint.
+
 ### What reviewers see
 
 A lead reviewing a task gets a diff of the files the author wrote, next to the author's report and the list of tool calls.
