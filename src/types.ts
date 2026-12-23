@@ -883,6 +883,8 @@ export interface SwarmRecord {
     gates: AcceptanceGate[];
     /** The profile's tool limits, when it has any. An empty list is a role without one. */
     tool_limits?: ToolLimit[];
+    /** The same for the profile that the plan names, recorded when the plan is accepted. */
+    plan_tool_limits?: ToolLimit[];
   };
   reference_material: string[];
   constraints?: {
