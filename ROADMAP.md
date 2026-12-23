@@ -25,7 +25,7 @@ Code comes first. The other built-in profiles stay, but new work is judged by wh
 
 | Phase | Outcome | Status |
 |---|---|---|
-| [0. Hygiene](#phase-0-hygiene) | Runs explain their failures and save their progress | ✅ Built, not yet tested on real providers |
+| [0. Hygiene](#phase-0-hygiene) | Runs explain their failures and save their progress | ✅ Built. Live runs on one provider so far |
 | [1. Execution](#phase-1-execution) | Specialists can read, write, build and test | 🔨 Task copies and merging available. Containers remain open |
 | [2. Verification and trust](#phase-2-verification-and-trust) | Gates rest on evidence, not a model's claim | 🔨 Current phase |
 | [Communication](#communication-at-scale) | Hundreds of agents share context cheaply | C1–C5 implemented, mock tested |
@@ -68,7 +68,7 @@ Done: security hardening, the first efficiency changes, safer failure handling, 
 | 0.6 Opt-in smoke test for real providers | ✅ Built. Google has been tried live through the review and swarm scripts |
 | 0.7 Changelog and [compatibility policy](docs/compatibility.md) | ✅ No release tagged yet |
 
-**Done when** an autonomous run completes on a real provider, and any failure explains itself in one field. The first half is still open.
+**Done when** an autonomous run completes on a real provider, and any failure explains itself in one field. The first half is met on Google only.
 
 ## Phase 1: Execution
 
@@ -81,7 +81,7 @@ Done: security hardening, the first efficiency changes, safer failure handling, 
 | 1.3 On-disk artifact store with retention rules | 🗓️ |
 | 1.4 Merge before acceptance and return conflicts to the author | ✅ |
 
-**Done when** a swarm can change several modules of a small repository in parallel and produce a merged result that builds, with no copy-pasting.
+**Done when** a swarm can change several modules of a small repository in parallel and produce a merged result that builds, with no copy-pasting. [One small live run](docs/communication.md#live-runs) merged two agents' edits to a single file. Several modules at once are untested live.
 
 Configured commands currently run with your user's permissions and are not sandboxed.
 
