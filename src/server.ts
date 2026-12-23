@@ -274,7 +274,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
             must_exclude_teams: z.array(z.string()).optional(),
           })
           .optional(),
-        reference_material: z.array(z.string()).optional(),
+        reference_material: z.array(z.string()).max(100).optional().describe("Texts the work depends on. Planner and lead prompts show up to 24,000 characters in total. Each task lists the items its specialist gets."),
         skip_validation_pings: z.boolean().optional().describe("Skip adapter validate() checks during init (useful for offline planning)"),
         checkpoint_path: z.string().optional().describe("Optional JSON file path to checkpoint swarm state after each phase"),
         message_policy: z
@@ -384,8 +384,9 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
         task: z.object({
           objective: z.string().min(1),
           inputs: z.record(z.string(), z.unknown()).optional(),
+          reference_material: z.array(z.number().int().nonnegative()).max(100).optional().describe("Items of the swarm's reference_material this specialist needs, by position from 0"),
           constraints: z.array(z.string()).optional(),
-          output_spec: z.string().min(1),
+          output_spec: z.string().min(1).describe("What the deliverable holds. It is always a JSON object, so put a list or plain text in a named field."),
           output_schema: z.record(z.string(), z.unknown()).optional(),
           acceptance: z.array(z.string()).min(1),
           depends_on: z.array(z.string()).optional(),
@@ -725,7 +726,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
         privacy: z.object({ default_private: z.boolean().optional() }).optional(),
         retry: z.record(z.string(), z.unknown()).optional(),
         prompt_adapters: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
-        reference_material: z.array(z.string()).optional(),
+        reference_material: z.array(z.string()).max(100).optional().describe("Texts the work depends on. Planner and lead prompts show up to 24,000 characters in total. Each task lists the items its specialist gets."),
         skip_validation_pings: z.boolean().optional(),
         checkpoint_path: z.string().optional().describe("Checkpoint filename. New runs get an automatic auto-*.json checkpoint when omitted."),
         checkpoint: z.boolean().optional().describe("Set false to disable the automatic checkpoint for a new run. Mutually exclusive with checkpoint_path."),

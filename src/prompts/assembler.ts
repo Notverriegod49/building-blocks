@@ -1,4 +1,5 @@
 import { redactData, redactSecrets } from "../security.js";
+import type { ReferenceItem } from "../swarm/reference.js";
 import type {
   AgentInstance,
   InterfaceContract,
@@ -53,6 +54,9 @@ export function envelopeSchema(opts: { tools: boolean; updates: boolean }): JSON
   }
   return { ...SPECIALIST_ENVELOPE_SCHEMA, properties };
 }
+
+/** For whoever writes or reviews a task. The envelope allows nothing else, so asking for it can never succeed. */
+export const DELIVERABLE_RULE = 'A specialist\'s deliverable is always a JSON object. For a list or plain text, name the field that holds it, such as {"items": [...]}.';
 
 // Only a host that drives the swarm itself has these tools.
 const HOST_TOOLS = `# AVAILABLE TOOLS
@@ -244,6 +248,7 @@ export function assembleTeamLeadPrompt(opts: {
     ] : [
     "1. Break your mandate into specialist tasks. Each task must be completable in one pass.",
     "2. Write each task with: objective, inputs, constraints, output format, acceptance criteria.",
+    `   ${DELIVERABLE_RULE}`,
     "3. Dispatch tasks via `swarm_dispatch` (parallel where independent, sequential where dependent).",
     `4. Review every specialist deliverable via \`swarm_review\` against its acceptance criteria. Return concrete feedback if it fails (max ${opts.maxReviewRounds} rounds).`,
     "5. Ensure internal consistency across your team's output (style, naming, units, conventions).",
@@ -285,6 +290,8 @@ export function assembleSpecialistPrompt(opts: {
   priorFeedback?: string[];
   includeActionsConvention?: boolean;
   upstreamArtifacts?: UpstreamArtifactView[];
+  /** Items of the user's reference material that this task names. */
+  referenceMaterial?: ReferenceItem[];
   messages?: MailboxMessageView[];
   /** Names of callable tools offered with this request. */
   tools?: string[];
@@ -327,6 +334,8 @@ export function assembleSpecialistPrompt(opts: {
     "",
     "# [L6] OUTPUT FORMAT (strict JSON envelope)",
     opts.task.output_spec,
+    // A host's own output_schema replaces the envelope.
+    ...(opts.task.output_schema ? [] : ['That describes "deliverable", which is always a JSON object. Put a list or plain text in a named field.']),
     // With tools, the final result goes through a submit tool instead of a plain reply.
     opts.tools?.length ? "Your final result must match:" : "Return ONLY valid JSON matching:",
     '{"status":"complete|blocked|partial","deliverable":{},"assumptions":[],"needs":[],"self_check":{"passed":true,"notes":""}}'
@@ -358,6 +367,10 @@ export function assembleSpecialistPrompt(opts: {
     "# INPUTS",
     opts.task.inputs ? untrustedData(opts.task.inputs) : "{}",
   ];
+
+  if (opts.referenceMaterial?.length) {
+    userLines.push("", "# REFERENCE MATERIAL (from the user)", untrustedData(opts.referenceMaterial));
+  }
 
   if (opts.upstreamArtifacts && opts.upstreamArtifacts.length > 0) {
     userLines.push(

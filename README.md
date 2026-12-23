@@ -428,11 +428,11 @@ Consented retries reuse the **same task ID, spec, review history, and artifact l
 
 | Tool | Primary Caller | Purpose |
 |---|---|---|
-| `swarm_init` | User / Client | Start a swarm. Accepts shorthand `specialist_model` or full `models` + `model_bindings`. Classifies request, runs 7-point validation, returns data disclosure, orchestrator prompt, and `suggested_plan` (or `meta_prompt`). |
+| `swarm_init` | User / Client | Start a swarm. Accepts shorthand `specialist_model` or full `models` + `model_bindings`. Classifies request, runs 7-point validation, returns data disclosure, orchestrator prompt, and `suggested_plan` (or `meta_prompt`). `reference_material` takes up to 100 texts the work depends on. In autonomous runs, planners and leads see up to 24,000 characters in total, with longer items cut and marked, and leads choose the items for each task. |
 | `swarm_plan` | Orchestrator | Validate and lock a `SwarmPlan` (teams, specialist counts, contracts, integration order, gates, style guide). Supports `strict_staffing: true`. |
 | `swarm_validate_plan` | Orchestrator | Check a candidate plan without installing it. Returns `valid`, every error with its field path, warnings and the active limits. |
 | `swarm_spawn_team` | Orchestrator | Instantiate one `team_id` or all planned teams, previewing resolved model aliases and assembling Team Lead prompts. |
-| `swarm_dispatch` | Team Lead | Assign a task to a specialist (`depends_on`, `model` override, `private`, `optional`, `requires_vision`, `output_schema`, `execute: true\|false`). With `execute: true` (default) the scheduler runs the task and returns it settled (`awaiting_review`/`blocked`/`failed`/`frozen_budget`); `execute: false` only enqueues and assembles the prompt. |
+| `swarm_dispatch` | Team Lead | Assign a task to a specialist (`depends_on`, `model` override, `private`, `optional`, `requires_vision`, `reference_material`, `output_schema`, `execute: true\|false`). With `execute: true` (default) the scheduler runs the task and returns it settled (`awaiting_review`/`blocked`/`failed`/`frozen_budget`); `execute: false` only enqueues and assembles the prompt. |
 | `swarm_status` | Any | Inspect phase, team counts, task statuses, open issues, token/cost budget snapshot, admission mode (`budget_mode`), in-flight reservations (`budget_reserved`), outstanding overshoot exposure (`budget_exposure`), cumulative truthful overspend (`budget_overspend`), and fallbacks taken. |
 | `swarm_review` | Lead / Orchestrator | Submit `accept`, `revise` (optional `auto_redispatch: true`), or `reject` with `feedback[]`. Only `awaiting_review` tasks with a deliverable are reviewable. On `accept`, dependent tasks are unblocked **and executed automatically** with upstream artifacts injected. |
 | `swarm_message` | Any (within rules) | Send a message along an allowed channel; mechanically enforced and logged to the blackboard. `to: "team:{id}"` reaches the lead only; `to: "team:{id}:all"` fans out to one direct record per recipient with independent receipts. External senders are provenance-checked: autonomous swarms accept only `from: "user"`; host-driven swarms mark host-asserted agent senders (`sender_provenance`). |
@@ -712,8 +712,8 @@ For JSON-formatted calls (such as specialist envelopes), `CallPipeline` picks th
 
 1. **`native_schema`** — Provider-enforced JSON schema (`openai`, `google`).
 2. **`tool_forced`** — Registers an internal `__submit_structured_output` tool and forces the model to call it (`anthropic`, tool-capable models).
-3. **`json_mode`** — Provider guarantees valid JSON syntax.
-4. **`prompt_only`** — Appends strict JSON-only instructions (default for `openai_compatible` and `inherit`).
+3. **`json_mode`** — Provider guarantees valid JSON syntax. The schema goes into the prompt.
+4. **`prompt_only`** — Appends the schema and strict JSON-only instructions (default for `openai_compatible` and `inherit`).
 
 Every rank still strips markdown code fences, parses JSON, validates with **Ajv**, and re-prompts **once** on the same model with the exact error if validation fails before escalating down the fallback chain.
 

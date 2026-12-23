@@ -567,6 +567,8 @@ export interface AgentInstance {
 export interface TaskSpec {
   objective: string;
   inputs?: Record<string, unknown>;
+  /** Items of the swarm's reference_material that the specialist gets, by position from 0. */
+  reference_material?: number[];
   constraints?: string[];
   output_spec: string;
   output_schema?: JSONSchema;

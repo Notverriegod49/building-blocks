@@ -56,6 +56,7 @@ import {
   type MailboxMessageView,
   type UpstreamArtifactView,
 } from "../prompts/assembler.js";
+import { MAX_REFERENCE_CHARS, MAX_REFERENCE_ITEMS, references, unknownReference } from "./reference.js";
 import { buildDataDisclosure, redactSecrets, trackSecretEnvVar, validateApiKeyEnvName, validateBaseUrl, validateSafeIdentifier } from "../security.js";
 import { BudgetTracker, CallPipeline, checkEmbeddedSchemas, checkSchemaPatterns, budgetTrackerOptionsFromConfig } from "../routing/pipeline.js";
 import { DEFAULT_LIMITS, limitErrors, MODEL_CEILINGS, ModelRouter, normalizeSwarmConfig } from "../routing/router.js";
@@ -489,6 +490,11 @@ export class SwarmCoordinator {
       warnings.push(
         `Specialists can use files in workspace "${execution.workspace}". Contents they read are sent to the providers listed in data_disclosure.`
       );
+    }
+    if ((input.reference_material?.length ?? 0) > MAX_REFERENCE_ITEMS) throw new Error(`reference_material allows up to ${MAX_REFERENCE_ITEMS} items.`);
+    const referenceChars = input.reference_material?.reduce((sum, text) => sum + text.length, 0) ?? 0;
+    if (referenceChars > MAX_REFERENCE_CHARS) {
+      warnings.push(`reference_material has ${referenceChars} characters, and one prompt shows up to ${MAX_REFERENCE_CHARS}. Long items are cut there. Split them so each task can name the parts it needs.`);
     }
     const requiredGates = [...(profile?.acceptance_gates ?? []), ...(execution?.required_gates ?? [])];
 
@@ -1131,6 +1137,8 @@ export class SwarmCoordinator {
     const sw = this.getSwarm(params.swarm_id);
     this.assertOpen(sw);
     this.assertExecutionAuthorized(sw);
+    const missing = unknownReference(sw, params.task.reference_material);
+    if (missing) throw new Error(missing);
     const team = sw.teams[params.team_id];
     if (!team) throw new Error(`Unknown team_id "${params.team_id}".`);
 
@@ -1349,6 +1357,7 @@ export class SwarmCoordinator {
       conventions: sw.blackboard.style_guide,
       outOfScope: team.does_not_own,
       relevantContracts,
+      referenceMaterial: record.spec.reference_material && references(sw, record.spec.reference_material),
       upstreamArtifacts: this.collectUpstreamArtifacts(sw, record),
     });
     return `${assembled.system}\n\n---\n\n${assembled.user}`;
@@ -1458,6 +1467,7 @@ export class SwarmCoordinator {
       privateCopy: sw.execution?.isolation === "task",
       priorFeedback: feedback,
       includeActionsConvention: previewCaps ? !previewCaps.tool_calling : false,
+      referenceMaterial: record.spec.reference_material && references(sw, record.spec.reference_material),
       upstreamArtifacts,
       messages,
     });

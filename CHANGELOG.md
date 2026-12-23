@@ -82,6 +82,9 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ### Fixed
 
+- Models without enforced schemas now get the schema in the prompt. This covers `prompt_only`, the default for `openai_compatible`, and `json_mode`. They had to guess the fields of each decision and could use up their attempts.
+- `reference_material` now reaches planners, leads, and the specialists and reviewers of tasks that name its items. It was stored and never used.
+- Leads and reviewers are told that a deliverable is always a JSON object. A lead could ask for a bare array, which specialists could never return.
 - Autonomous runs led by Gemini. It rejected the plan schema, returned open objects such as deliverables empty, and left out fields that only one action needs.
 - A submitted plan that leaves out or weakens a required gate gets the original back instead of failing the run. Explicitly refusing required human approval still ends it.
 - Tool use with Gemini 3 and later. The adapter now returns thought signatures, without which Google refused the second turn.

@@ -1328,6 +1328,13 @@ export class CallPipeline {
         strategy = "json_mode";
       } else {
         strategy = "prompt_only";
+      }
+      if (strategy === "json_mode" || strategy === "prompt_only") {
+        // The provider won't enforce the schema, so the model has to read it.
+        if (schema) {
+          req.system += "\n\nYour reply must match this JSON Schema:\n" + JSON.stringify(schema);
+          req.response_format = { type: "json" }; // It is in the text now, so don't count it twice.
+        }
         req.system += "\n\nRespond with ONLY valid JSON. No markdown code fences, no preamble, no trailing commentary.";
       }
     }
