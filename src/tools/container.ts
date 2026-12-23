@@ -75,6 +75,9 @@ export function containerArgs(c: ContainerSettings, name: string, root: string, 
     "--workdir", "/workspace", "--entrypoint", argv[0], c.image, ...argv.slice(1)];
 }
 
+/** Shorter than the time a stopped command gets, so the result still counts. */
+const REMOVE_MS = 8_000;
+
 export const containerName = () => "bb-" + randomUUID();
 
 /**
@@ -101,16 +104,21 @@ export function findEngine(engine: string, agentFolders: string[], PATH = proces
  * confirm it is gone. The client asks for a container and only then starts it,
  * so one that doesn't exist yet can never start. The second look usually
  * removes one that the engine was still creating. If creating takes longer, a
- * container that never ran stays behind.
+ * container that never ran stays behind. Errors are tried again, because the
+ * engine reports one while it is already removing the container itself.
  */
 export async function removeContainer(engine: string, name: string, env: NodeJS.ProcessEnv): Promise<boolean> {
+  const deadline = Date.now() + REMOVE_MS;
   const remove = () => new Promise<"removed" | "absent" | "failed">(resolve => {
-    execFile(engine, ["rm", "--force", name], { cwd: path.dirname(engine), env, windowsHide: true, timeout: 4_000 }, (error, _out, stderr) =>
+    execFile(engine, ["rm", "--force", name], { cwd: path.dirname(engine), env, windowsHide: true, timeout: Math.max(1, Math.min(4_000, deadline - Date.now())) }, (error, _out, stderr) =>
       // Podman succeeds without an ID when there is nothing to remove.
       resolve(error ? /no such container|no container with/i.test(String(stderr)) ? "absent" : "failed" : String(_out).trim() ? "removed" : "absent"));
   });
-  const first = await remove();
-  if (first !== "absent") return first === "removed";
-  await new Promise(resolve => setTimeout(resolve, 1_000));
-  return await remove() !== "failed";
+  for (let absent = 0; ;) {
+    const result = await remove();
+    if (result === "removed" || (result === "absent" && ++absent === 2)) return true;
+    const wait = result === "absent" ? 1_000 : 250;
+    if (Date.now() + wait >= deadline) return false;
+    await new Promise(resolve => setTimeout(resolve, wait));
+  }
 }

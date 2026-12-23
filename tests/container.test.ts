@@ -92,6 +92,23 @@ describe("commands with a container configured", () => {
     assert.equal(findEngine("docker", [app], [...PATH, bin].join(path.delimiter)), path.join(bin, program));
   });
 
+  it("keep trying while the engine is already removing the container", { skip: process.platform === "win32" && "needs a script as the engine" }, async t => {
+    const root = folder(t), bin = path.join(folder(t), "app"), PATH = process.env.PATH;
+    fs.writeFileSync(path.join(bin, "docker"), `#!/bin/sh
+if [ "$1" != rm ]; then exec sleep 30; fi
+echo x >> "${bin}/tries"
+if [ $(wc -l < "${bin}/tries") -lt 3 ]; then echo "removal of container bb is already in progress" >&2; exit 1; fi
+echo "Error: No such container: bb" >&2; exit 1
+`, { mode: 0o755 });
+    process.env.PATH = bin + path.delimiter + PATH;
+    t.after(() => { process.env.PATH = PATH; });
+    const ws = new ExecutionRuntime({ root, container: { image }, commands: { slow: { argv: ["x"], timeout_ms: 200 } } }).workspace("app");
+    const result = await ws.run("slow");
+    assert.match(result.error!, /timed out/);
+    assert.equal(ws.unsafe, false);
+    assert.equal(fs.readFileSync(path.join(bin, "tries"), "utf8"), "x\n".repeat(4));
+  });
+
   it("lock the workspace when a container can't be confirmed gone", { skip: process.platform === "win32" && "needs a script as the engine" }, async t => {
     const root = folder(t), bin = path.join(folder(t), "app"), PATH = process.env.PATH;
     fs.writeFileSync(path.join(bin, "docker"), '#!/bin/sh\nif [ "$1" = rm ]; then echo "cannot reach the engine" >&2; exit 1; fi\nexec sleep 30\n', { mode: 0o755 });
@@ -212,10 +229,12 @@ for (const engine of (process.env.BUILDING_BLOCKS_TEST_CONTAINERS ?? "").split("
       assert.equal(size(), after);
 
       // Stopping while the engine is still starting must leave nothing behind either.
-      for (const wait of [0, 40, 120, 250]) {
+      for (const wait of [0, 40, 80, 120, 160, 200, 250, 300, 400]) {
         const early = new AbortController();
         setTimeout(() => early.abort(), wait);
-        assert.match((await ws.run("go", early.signal)).error!, /cancelled/);
+        const stopped = await ws.run("go", early.signal);
+        assert.match(stopped.error!, /cancelled/);
+        assert.equal(stopped.still_running, undefined, `stopped after ${wait} ms`);
       }
       await new Promise(resolve => setTimeout(resolve, 1_000));
       assert.equal(left(), "");
