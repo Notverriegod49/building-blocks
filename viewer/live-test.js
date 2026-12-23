@@ -131,13 +131,39 @@ try {
   await page.locator("#menu button", { hasText: "CSV import" }).click();
   await until("#run span", id);
   assert.ok((await page.locator(".node").count()) >= count);
-  await until("#run small", "DELIVER", 60000);
-  await shot("live-done");
   // Pausing stops updates and resuming catches up.
   await page.click("#pause");
+  const calls = await text("#stats");
+  await wait(2500);
+  assert.equal(await text("#stats"), calls);
   assert.equal(await text("#state"), "Paused");
   await page.click("#pause");
   await until("#state", "Live");
+  await page.waitForFunction((old) => document.querySelector("#stats").textContent !== old, calls);
+  await until("#run small", "DELIVER", 60000);
+  await shot("live-done");
+  // One record per change, even when it is newer than the list, and a swarm
+  // picked while another loads still appears.
+  let fetches = 0;
+  await page.route("**/run?id=*", async (route) => {
+    fetches++;
+    const response = await route.fetch();
+    const body = await response.json();
+    body.version += 1000;
+    await wait(400);
+    await route.fulfill({ response, json: body });
+  });
+  const pick = async (title) => {
+    await page.click("#run");
+    await page.locator("#menu button", { hasText: title }).click();
+  };
+  await pick("release notes");
+  await pick("CSV import");
+  await until("#run span", id);
+  await page.waitForFunction((v) => document.querySelector("#run small").textContent === v, "DELIVER");
+  await wait(1500);
+  assert.ok(fetches <= 3, `${fetches} fetches`);
+  await page.unroute("**/run?id=*");
   await page.setViewportSize({ width: 390, height: 800 });
   await shot("live-phone");
   assert.deepEqual(errors, []);

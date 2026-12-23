@@ -444,7 +444,10 @@ canvas.onpointerup = () => {
   drag = null;
   if (live) sync();
 };
-canvas.onpointercancel = () => (drag = null);
+canvas.onpointercancel = () => {
+  drag = null;
+  if (live) sync();
+};
 $("#cards").onclick = (e) => {
   if (e.detail === 0)
     select(data.nodes[e.target.closest(".node").dataset.i].id);
@@ -658,7 +661,8 @@ async function sync() {
   const next =
     live.swarms.find((s) => s.id === live.chosen) || live.swarms.at(-1);
   if (!next) return;
-  if (next.id === live.shown && next.version === live.version) return;
+  // The record can be newer than the list that announced it.
+  if (next.id === live.shown && next.version <= live.version) return;
   live.busy = true;
   const v = version;
   let ok = false;
@@ -679,7 +683,8 @@ async function sync() {
   } finally {
     live.busy = false;
   }
-  if (ok) sync();
+  // Also covers a swarm picked while this one was loading.
+  if (ok || v !== version) sync();
 }
 if (live) {
   load({

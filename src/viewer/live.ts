@@ -81,11 +81,25 @@ export function viewerRecord(sw: SwarmRecord): unknown {
     orchestrator: agent(sw.orchestrator),
     teams: each(sw.teams, team => ({ ...team, lead: agent(team.lead), specialists: team.specialists.map(agent), deliverable: undefined })),
     tasks: each(sw.tasks, task => ({
-      ...task,
+      task_id: task.task_id,
+      agent_id: task.agent_id,
+      team_id: task.team_id,
+      status: task.status,
+      resolved_alias: task.resolved_alias,
+      produced_by: task.produced_by,
+      reviews: task.reviews,
+      created_at: task.created_at,
+      updated_at: task.updated_at,
+      completed_at: task.completed_at,
       spec: { objective: task.spec.objective, depends_on: task.spec.depends_on },
-      prompt_used: undefined, raw_text: undefined, workspace_changes: undefined,
+      // A custom output_schema can put the work in any field, so name the ones to send.
       // The page only asks whether there is a deliverable.
-      envelope: task.envelope && { ...task.envelope, deliverable: Boolean(task.envelope.deliverable) },
+      raw_text: Boolean(task.raw_text),
+      envelope: task.envelope && {
+        status: task.envelope.status,
+        self_check: task.envelope.self_check && { passed: task.envelope.self_check.passed, notes: task.envelope.self_check.notes },
+        deliverable: Boolean(task.envelope.deliverable),
+      },
     })),
     blackboard: {
       plan: blackboard.plan && { gates: blackboard.plan.gates },
@@ -95,7 +109,15 @@ export function viewerRecord(sw: SwarmRecord): unknown {
     },
     events: sw.events,
     call_logs: sw.call_logs,
-    final: final && { ...final, team_deliverables: undefined, pull_request: undefined },
+    final: final && {
+      status: final.status,
+      gate_results: final.gate_results,
+      usage: final.usage,
+      created_at: final.created_at,
+      team_deliverables: final.team_deliverables.map(team => ({
+        team_id: team.team_id, artifacts: team.artifacts.map(({ task_id }) => ({ task_id })),
+      })),
+    },
     updates: sw.updates,
     artifacts: each(sw.artifacts, artifact => ({ ...artifact, deliverable: undefined })),
     budget_snapshot: sw.budget_snapshot,
@@ -113,9 +135,13 @@ export function viewerRecord(sw: SwarmRecord): unknown {
  */
 export class LiveViewer {
   private readonly token = crypto.randomBytes(32).toString("base64url");
+  /** Swarm ID to the number of its latest change. Numbers never repeat, even if an ID comes back. */
   private readonly versions = new Map<string, number>();
+  private revision = 0;
   private readonly cache = new Map<string, { version: number; body: string }>();
   private readonly pages = new Set<http.ServerResponse>();
+  /** Pages that missed a push because they were still receiving an earlier one. */
+  private readonly behind = new Set<http.ServerResponse>();
   private readonly log: (message: string) => void;
   private listening?: Promise<string | undefined>;
   private server?: http.Server;
@@ -132,9 +158,9 @@ export class LiveViewer {
   /** The coordinator calls this after every change. The first one for an ID is a new or resumed swarm. */
   changed(id: string): void {
     if (this.closed || this.opts.mode === "off") return;
-    const version = this.versions.get(id);
-    this.versions.set(id, (version ?? 0) + 1);
-    if (version === undefined) void this.show();
+    const started = !this.versions.has(id);
+    this.versions.set(id, ++this.revision);
+    if (started) this.show().catch(() => { /* A viewer problem must not reach the swarm. */ });
     this.schedule();
   }
 
@@ -156,6 +182,7 @@ export class LiveViewer {
 
   private async show(): Promise<void> {
     const url = await (this.listening ??= this.listen());
+    this.prune();
     if (!url || this.closed || this.opts.mode !== "open") return;
     if (this.pages.size || performance.now() - this.openedAt < OPENING_MS) return;
     this.openedAt = performance.now();
@@ -169,8 +196,9 @@ export class LiveViewer {
       const html = (await fs.promises.readFile(PAGE, "utf8")).replace(/\r\n?/g, "\n");
       // Tells the page to connect here instead of starting a demo.
       const page = html.replace("<body>", "<body data-live>");
-      const script = /<script>([\s\S]*)<\/script>/.exec(page)?.[1];
-      if (page === html || script === undefined) throw new Error("unexpected page");
+      const start = page.indexOf("<script>") + "<script>".length;
+      const script = page.slice(start, page.lastIndexOf("</script>"));
+      if (page === html || !page.includes("<script>") || !script) throw new Error("unexpected page");
       const policy = [
         "default-src 'none'", "connect-src 'self'", "img-src data:", "style-src 'unsafe-inline'",
         `script-src 'sha256-${crypto.createHash("sha256").update(script).digest("base64")}'`,
@@ -223,7 +251,7 @@ export class LiveViewer {
       res.writeHead(200, { ...headers, "Content-Type": "text/event-stream; charset=utf-8" });
       res.write(this.listing());
       this.pages.add(res);
-      res.on("close", () => this.pages.delete(res));
+      res.on("close", () => { this.pages.delete(res); this.behind.delete(res); });
       return;
     }
     if (route === "run") {
@@ -252,10 +280,15 @@ export class LiveViewer {
     return body;
   }
 
-  /** Newest last, as a server-sent event. */
-  private listing(): string {
+  /** Forgets swarms that the coordinator has dropped. */
+  private prune(): void {
     const known = new Set(this.swarms.listSwarms());
     for (const id of this.versions.keys()) if (!known.has(id)) { this.versions.delete(id); this.cache.delete(id); }
+  }
+
+  /** Newest last, as a server-sent event. */
+  private listing(): string {
+    this.prune();
     const items = [...this.versions].map(([id, version]) => {
       const { request, phase } = this.swarms.getSwarm(id);
       return { id, version, phase, title: redactSecrets(request).slice(0, TITLE_CHARS) };
@@ -271,7 +304,13 @@ export class LiveViewer {
       this.nextPush = performance.now() + Math.max(MIN_PUSH_MS, this.buildMs * 20);
       try {
         const listing = this.listing();
-        for (const page of this.pages) if (!page.writableNeedDrain) page.write(listing);
+        for (const page of this.pages) {
+          if (!page.writableNeedDrain) page.write(listing);
+          else if (!this.behind.has(page)) {
+            this.behind.add(page);
+            page.once("drain", () => { this.behind.delete(page); this.schedule(); });
+          }
+        }
       } catch { /* The next change tries again. */ }
     }, Math.max(0, this.nextPush - performance.now())).unref();
   }

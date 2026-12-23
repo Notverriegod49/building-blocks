@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -11,7 +12,7 @@ import { MockAdapter } from "../src/adapters/mock.js";
 import { createDefaultAdapterRegistry } from "../src/adapters/index.js";
 import { trackSecretEnvVar } from "../src/security.js";
 import { createBuildingBlocksServer } from "../src/server.js";
-import { viewerMode, type LiveViewerOptions } from "../src/viewer/live.js";
+import { LiveViewer, viewerMode, viewerRecord, type LiveViewerOptions } from "../src/viewer/live.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const MODEL = { provider: "mock", model: "mock-fast" };
@@ -65,7 +66,7 @@ async function follow(url: string) {
 }
 
 describe("Live viewer", () => {
-  it("opens the page for the first swarm and links it from tool results", async () => {
+  it("opens the page for the first swarm and links it from tool results", async t => {
     const opened: string[] = [];
     const s = await session({ mode: "open", open: url => opened.push(url) });
     try {
@@ -79,11 +80,23 @@ describe("Live viewer", () => {
       assert.equal(page.headers["referrer-policy"], "no-referrer");
       assert.equal((await s.call("swarm_status", { swarm_id: first.swarm_id })).viewer_url, first.viewer_url);
       // A second swarm shows up in the page that is already open.
-      const page2 = await follow(first.viewer_url);
+      const events = await follow(first.viewer_url);
+      await events.next();
+      // Past the pause that covers a browser still starting.
+      let later = 60_000;
+      const now = performance.now.bind(performance);
+      t.mock.method(performance, "now", () => now() + later);
       const second = await s.init("Build a second parser");
       assert.equal(second.viewer_url, first.viewer_url);
       assert.equal(opened.length, 1);
-      page2.close();
+      assert.deepEqual((await events.next())!.map(item => item.id), [first.swarm_id, second.swarm_id]);
+      // With the page closed, the next swarm opens it again.
+      events.close();
+      while (await events.next());
+      await new Promise(resolve => setTimeout(resolve, 50));
+      later *= 2;
+      await s.init("Build a third parser");
+      assert.equal(opened.length, 2);
     } finally { await s.close(); }
   });
 
@@ -123,6 +136,68 @@ describe("Live viewer", () => {
       assert.doesNotMatch((await events.next())![0].title, /viewer-test-secret/);
       events.close();
     } finally { delete process.env.VIEWER_TEST_KEY; await s.close(); }
+  });
+
+  it("names the fields it sends from finished work", async () => {
+    const s = await session();
+    try {
+      const { swarm_id } = await s.init();
+      const sw = s.coordinator.getSwarm(swarm_id);
+      const body = "SECRET_WORK";
+      const task = { task_id: "t1", agent_id: "a1", team_id: "x", status: "awaiting_review", reviews: [], raw_text: body, prompt_used: body,
+        spec: { objective: "Write it", output_spec: body, acceptance: [body], inputs: { body } }, workspace_changes: { untrusted_diff: body },
+        envelope: { status: "complete", source_code: body, deliverable: { body }, self_check: { passed: true, notes: "ok", extra: body } } };
+      const artifact = { task_id: "t1", deliverable: body, objective: body };
+      Object.assign(sw, { tasks: { t1: task }, artifacts: { t1: { ...artifact, objective: "Write it", version: 1 } },
+        reference_material: [body], final: { status: "delivered", summary: body, gate_results: [], pull_request: { body },
+          team_deliverables: [{ team_id: "x", summary: body, artifacts: [artifact] }] } });
+      const record = viewerRecord(sw) as any;
+      assert.doesNotMatch(JSON.stringify(record), /SECRET_WORK/);
+      // Still enough for the page's integrity checks.
+      const { derive } = await import("../viewer/observability.js" as string);
+      assert.ok(derive(record).flags.some((flag: { id: string }) => flag.id === "unreviewed-merged"));
+    } finally { await s.close(); }
+  });
+
+  it("reports model activity that has no checkpoint", async () => {
+    const s = await session({ mode: "link" });
+    try {
+      const { swarm_id, viewer_url } = await s.init();
+      const events = await follow(viewer_url);
+      const [before] = (await events.next())!;
+      const coordinator = s.coordinator as any;
+      coordinator.emit(coordinator.getSwarm(swarm_id), "model_call_started", { alias: "mock" });
+      const [after] = (await events.next())!;
+      assert.ok(after.version > before.version);
+      assert.match((await get(`${viewer_url}run?id=${swarm_id}`)).body, /model_call_started/);
+      events.close();
+    } finally { await s.close(); }
+  });
+
+  it("sends the latest list to a slow page once it drains, and forgets dropped swarms", async () => {
+    const swarms = new Map([["a", { request: "A", phase: "PLAN" }]]);
+    const viewer = new LiveViewer({ getSwarm: id => swarms.get(id) as any, listSwarms: () => [...swarms.keys()] }, { mode: "link", log: () => {} }) as any;
+    try {
+      viewer.changed("a");
+      await viewer.url();
+      const sent: string[] = [];
+      const page = Object.assign(new EventEmitter(), { writableNeedDrain: true, write: (text: string) => sent.push(text), end() {} });
+      viewer.pages.add(page);
+      swarms.get("a")!.phase = "DELIVER";
+      viewer.changed("a");
+      while (!page.listenerCount("drain")) await new Promise(resolve => setTimeout(resolve, 10));
+      assert.equal(sent.length, 0);
+      page.writableNeedDrain = false;
+      page.emit("drain");
+      while (!sent.length) await new Promise(resolve => setTimeout(resolve, 10));
+      assert.match(sent[0], /DELIVER/);
+      viewer.pages.clear();
+      swarms.clear();
+      swarms.set("b", { request: "B", phase: "PLAN" });
+      viewer.changed("b");
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual([...viewer.versions.keys()], ["b"]);
+    } finally { viewer.close(); }
   });
 
   it("answers only loopback requests that carry the token", async () => {

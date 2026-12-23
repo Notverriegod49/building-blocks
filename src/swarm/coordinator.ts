@@ -3444,6 +3444,8 @@ export class SwarmCoordinator {
       type,
       payload,
     });
+    // Model calls report their start and progress without a checkpoint.
+    if (this.swarms.get(sw.swarm_id) === sw) this.onChange?.(sw.swarm_id);
   }
 
   /**
