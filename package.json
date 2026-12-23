@@ -10,6 +10,7 @@
   "files": [
     "dist",
     "assets",
+    "viewer/index.html",
     "README.md",
     "docs",
     "CHANGELOG.md",

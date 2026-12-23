@@ -6,6 +6,7 @@ import { createBuildingBlocksServer } from "./server.js";
 import { validateApiKeyEnvName, validateBaseUrl, validateSafeIdentifier } from "./security.js";
 import type { ModelEntry, RoleProfile } from "./types.js";
 import type { ExecutionConfig } from "./tools/workspace.js";
+import { viewerMode } from "./viewer/live.js";
 
 function loadConfigFile(): {
   credentials?: Credential[];
@@ -56,6 +57,7 @@ async function main() {
     credentials: cfg.credentials,
     initialModels: cfg.models,
     execution: cfg.execution,
+    viewer: { mode: viewerMode() },
   });
 
   if (cfg.profiles) {

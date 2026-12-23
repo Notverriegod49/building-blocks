@@ -132,6 +132,23 @@ label,
   padding: 12px;
   width: 100%;
 }
+#menu button.on {
+  background: #2c303b;
+}
+#menu button > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: min(420px, 60vw);
+}
+#menu button > small {
+  margin-left: auto;
+  opacity: 0.7;
+}
+#menu p {
+  margin: 0;
+  padding: 12px;
+}
 #notice {
   background: #553441;
   bottom: 20px;

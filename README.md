@@ -90,7 +90,25 @@ The **Kira XL demo** simulates one orchestrator, 10 team leads, and 40 specialis
 - **Run** is an observability dashboard backed only by recorded checkpoint fields: lifecycle-state census, model calls by tier (from `call_logs`), the persisted budget snapshot, message delivery evidence (recipient consumption receipts), reviews and artifact versions, gate results, and integrity flags for states the runtime is designed to prevent (e.g., delivery despite failed gates). A configured tier model is shown as configuration only — it does not imply the tier ran.
 - **Activity** is the event timeline with filter chips (Messages, Tasks, Reviews, Calls, Gates, System) and search. A `model_call_started` event with no matching call log shows as **in flight — no completion recorded**. Select a message to trace its route. Pausing the viewer leaves the swarm running.
 
-### Follow your own run
+### Watch a swarm live
+
+When a swarm starts, the stdio MCP server opens this viewer in your browser and shows the agents as they work. Nothing to set up. Tool results include the link as `viewer_url`, so you can reopen the page or ask your agent for it.
+
+The page follows the newest swarm. Pick another one from the run menu. Later swarms use the page that is already open. When the MCP server stops, the page says **Disconnected** and keeps the last state it received.
+
+Set `BUILDING_BLOCKS_VIEWER` in the MCP server's environment to change this:
+
+| Value | Behavior |
+| --- | --- |
+| `open` (default) | Open the page when a swarm starts. In CI, over SSH, or on Linux without a display, only return the link. |
+| `link` | Return the link without opening a browser. |
+| `off` | Don't serve the page. |
+
+The page is read-only and is served only on `127.0.0.1`, at an address with a random token. Anyone on this computer who has the link can read the swarm, so treat it like a password. While the browser starts, other accounts on the same computer may be able to see the link in the process list. On a shared computer, use `link` or `off`. Secrets are redacted, and prompts, reference texts and deliverables are never sent to the page. The HTTP gateway doesn't serve it.
+
+### Follow a checkpoint file
+
+Use this for a swarm on another computer, or to look at a finished run.
 
 1. Add `"checkpoint_path": "run.json"` to your `swarm_init` arguments.
 2. In the viewer, select **Open run** and choose `.building-blocks-checkpoints/run.json` in the MCP server's working directory. If you set `BUILDING_BLOCKS_CHECKPOINT_DIR`, look there instead.
@@ -562,11 +580,12 @@ building-blocks/
 │   │   ├── command.ts                # Fixed-argv command runner with timeout and process-tree cleanup
 │   │   ├── workspace.ts              # Path confinement, file operations, operator execution settings
 │   │   └── specialist-tools.ts       # Tool definitions, per-role grants, artifact references
-│   └── swarm/
-│       ├── gate-checks.ts            # Executable gate checks and evidence freshness
-│       ├── coordinator.ts            # SwarmCoordinator lifecycle, task state machine, scheduler, artifacts, messaging, checkpoints & resume
-│       ├── autonomy.ts               # Autonomous runtime: orchestrator planning/integration, lead decompose/dispatch/review loops
-│       └── autonomy-runtime.ts       # Shared call guard, mailboxes, artifact propagation, decision schemas, persisted autonomy state
+│   ├── swarm/
+│   │   ├── gate-checks.ts            # Executable gate checks and evidence freshness
+│   │   ├── coordinator.ts            # SwarmCoordinator lifecycle, task state machine, scheduler, artifacts, messaging, checkpoints & resume
+│   │   ├── autonomy.ts               # Autonomous runtime: orchestrator planning/integration, lead decompose/dispatch/review loops
+│   │   └── autonomy-runtime.ts       # Shared call guard, mailboxes, artifact propagation, decision schemas, persisted autonomy state
+│   └── viewer/live.ts                # Serves the viewer page with live swarm data on loopback
 ├── viewer/                           # Standalone swarm viewer: demos, source, checkpoint fixtures, and tests
 ├── tests/
 │   ├── routing.test.ts               # Precedence, hints, privacy, cycles, assisted mode, redaction
@@ -598,6 +617,7 @@ building-blocks/
 │   ├── roundtrip-observability.test.ts # Generated all-tier checkpoint on disk fed through the viewer's derive/timeline
 │   ├── roundtrip-routing.test.ts     # Spawn preview aliases equal executed/logged aliases for the whole roster
 │   ├── execution.test.ts             # Workspace confinement, tool grants, commands, executable gates, artifact references
+│   ├── live-viewer.test.ts           # Live viewer page: access checks, updates, redaction, shutdown
 │   ├── phase0.test.ts                # Failure reasons, automatic checkpoints, plan validation, provider smoke runner
 │   └── roundtrip-sampling.test.ts    # MCP sampling round trips: dispatch, all-tier orchestration, repair accounting, fail-closed without sampling
 ├── package.json
