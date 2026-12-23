@@ -672,18 +672,18 @@ building-blocks/
 
 Swarms pay off when the work splits into parts that don't wait for each other, such as migrating many files or auditing a repository. A single agent usually makes one small change for fewer tokens. Each extra team adds planning and review calls, so the server suggests the fewest teams that fit:
 
-- **Changing existing code** uses `code_change`: engineers who each take one part from edit to test. The size follows how much code the request touches. The planner splits a wide change into areas.
+- **Changing existing code** uses `code_change`: engineers who each take one part from edit to test. The size follows how much code the request touches. Its lead splits the work by file, and more engineers join when parts can run side by side. For a wide change, the planner may first split it into areas.
 - **Building something new** uses `software_project`. Small and medium projects leave out departments the request doesn't mention, such as infrastructure, docs and observability. `L` and `XL` include them.
 
 Set `complexity`, `profile_hint`, `staffing` or `constraints.must_include_teams` to choose for yourself. `npm run bench:sizes` shows what the suggested staffing costs for typical requests, using a mock model that gives every specialist one task. Tokens are estimated as characters divided by four:
 
 | Request | Calls before | Calls now | Estimated input tokens before | Now |
 |---|---:|---:|---:|---:|
-| Fix a typo | 60 | 4 | 73,706 | 4,072 |
-| Add input validation | 51 | 4 | 62,200 | 4,064 |
-| Migrate 60 components | 60 | 19 | 73,517 | 18,399 |
-| Build a REST API | 51 | 34 | 62,194 | 40,233 |
-| Build a full-stack app | 60 | 43 | 73,486 | 51,449 |
+| Fix a typo | 60 | 4 | 73,706 | 4,114 |
+| Add input validation | 51 | 4 | 62,200 | 4,105 |
+| Migrate 60 components | 60 | 13 | 73,517 | 13,465 |
+| Build a REST API | 51 | 25 | 62,194 | 41,381 |
+| Build a full-stack app | 60 | 31 | 73,486 | 53,053 |
 
 When you drive the swarm yourself, `swarm_plan` takes the suggested plan with only `swarm_id`. Add `teams` to resize it, for example `[{ "team_id": "ui", "specialists": 4 }, { "team_id": "core", "after": ["ui"] }]`. A new ID copies the suggested team named in `like`, with its people, tool limits and gates. In an autonomous run, a team with `after` starts only when those teams' work is accepted, also during rework. If you dispatch tasks yourself, keep that order yourself.
 

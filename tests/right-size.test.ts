@@ -264,10 +264,17 @@ describe("autonomous runs", () => {
       assert.deepEqual(coordinator.getSwarm(run.swarm_id).blackboard.plan!.gates[0].teams, ["changes", "core"]);
     }));
 
+  it("size a change by the places it names", async () => {
+    const registry = new ProfileRegistry();
+    const size = (request: string) => registry.classify(request, undefined, "auto").complexity;
+    assert.equal(size("Migrate the 24 handlers in src/orders and src/users to async functions, and add a test that an error rejects"), "L");
+    assert.equal(size("Fix the crash in the order handler"), size("Fix the crash in the order service"));
+  });
+
   it("return an unusable adjustment to the planner with the reason", () => {
     let tries = 0;
     return withServer(() => ({ action: "adjust_suggested", rationale: "Go", teams: tries++ ? [{ team_id: "changes" }] : [] }), async (call, seen) => {
-      const run = await call("swarm_run_autonomous", { request: "Refactor the parser module", ...MODELS });
+      const run = await call("swarm_run_autonomous", { request: "Refactor the parser module", complexity: "L", ...MODELS });
       assert.equal(run.status, "delivered", JSON.stringify(run));
       assert.match(seen[1].text, /List at least one team/);
     });

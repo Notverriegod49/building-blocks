@@ -148,13 +148,27 @@ describe("compact host results", () => {
 });
 
 describe("autonomous assignment", () => {
-  it("spreads a wave larger than the roster instead of piling overflow on one agent", async (t) => {
+  it("adds specialists when more tasks are ready than the team has", async (t) => {
     const { call, coordinator } = await env(t, { tasks: 6 });
     const run = await call("swarm_run_autonomous", base);
     assert.equal(run.status, "delivered", run.failure_reason);
-    const counts: Record<string, number> = {};
-    for (const task of Object.values(coordinator.getSwarm(run.swarm_id).tasks)) counts[task.agent_id] = (counts[task.agent_id] ?? 0) + 1;
-    assert.deepEqual(Object.values(counts), [2, 2, 2]);
+    const sw = coordinator.getSwarm(run.swarm_id);
+    assert.equal(new Set(Object.values(sw.tasks).map((x) => x.agent_id)).size, 6);
+    const added = sw.events.filter((e) => e.type === "specialist_added").map((e) => e.payload.agent_id);
+    assert.deepEqual(added, ["copy_writer_4", "copy_writer_5", "copy_writer_6"]);
+    const [first, , , fourth] = sw.teams.copy.specialists;
+    assert.deepEqual({ ...fourth, agent_id: first.agent_id }, first);
+  });
+
+  it("spreads a wave larger than a team that can't grow instead of piling overflow on one agent", async (t) => {
+    for (const fixed of [{ limits: { max_specialists_per_team: 3 } }, { staffing: { target_specialists: 3 } }]) {
+      const { call, coordinator } = await env(t, { tasks: 6 });
+      const run = await call("swarm_run_autonomous", { ...base, ...fixed });
+      assert.equal(run.status, "delivered", run.failure_reason);
+      const counts: Record<string, number> = {};
+      for (const task of Object.values(coordinator.getSwarm(run.swarm_id).tasks)) counts[task.agent_id] = (counts[task.agent_id] ?? 0) + 1;
+      assert.deepEqual(Object.values(counts), [2, 2, 2]);
+    }
   });
 
   it("keeps an explicit assignment and routes implicit work around it", async (t) => {

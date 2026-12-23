@@ -31,7 +31,7 @@ const NEW_SYSTEM = /\bfrom scratch\b|^\W*(please |can you |could you |help me |i
 /** Code words that other subjects use too. On their own they don't outweigh another subject. */
 const SHARED_WORDS = new Set(["fix", "typo", "class", "method", "function", "module", "performance", "component", "flag", "regression", "rename"]);
 const PLACE = "(bug|file|function|method|line|flag|test|field|button|endpoint|route|message|label|import|constant|option|parameter|column|comment|check|hook|script|error|warning|call ?site|place)";
-const PLACES = "(bugs|files|functions|methods|classes|modules|components|lines|flags|tests|fields|buttons|endpoints|routes|messages|labels|imports|constants|options|parameters|columns|comments|checks|hooks|scripts|pages|screens|packages|services|queries|errors|warnings|usages|call ?sites|calls|places|typos)";
+const PLACES = "(bugs|files|functions|methods|classes|modules|components|lines|flags|tests|fields|buttons|endpoints|routes|messages|labels|imports|constants|options|parameters|columns|comments|checks|hooks|scripts|pages|screens|packages|services|queries|errors|warnings|usages|call ?sites|calls|places|typos|handlers|controllers|views|models|tables)";
 /** One named place to change. */
 const ONE_PLACE = /\b(typo|one[- ]line(r)?|off[- ]by[- ]one|bump)\b/;
 const NARROW_CHANGE = new RegExp(`\\b(a|an|one|single|this|the) ([\\w-]+ ){0,2}${PLACE}\\b`);

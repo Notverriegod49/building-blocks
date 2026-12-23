@@ -835,11 +835,11 @@ async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffin
 
   const mail = collectMailWindow(sw, orchestrator.agent_id, state.mailbox_cursors);
   // One team for a small job leaves nothing to decide. Its lead still sees the files before splitting the work.
-  if (plan?.profile_id === "code_change" && plan.teams.length === 1 && plan.complexity === "S" && !mail.messages.length && sw.config.model_selection !== "assisted" &&
+  if (plan?.profile_id === "code_change" && plan.teams.length === 1 && ["S", "M"].includes(plan.complexity) && !mail.messages.length && sw.config.model_selection !== "assisted" &&
       (staffing?.target_teams ?? 1) === 1) {
     try {
       internals.validatePlan(sw, plan, ctx.opts, true);
-      installAutonomousPlan(ctx, plan, "approve_suggested", "Small job for one team, so no planning call was needed.");
+      installAutonomousPlan(ctx, plan, "approve_suggested", "One team can do this, so no planning call was needed.");
       return;
     } catch (e) {
       if (!(e instanceof InvalidDecision)) throw e;
@@ -940,6 +940,8 @@ function leadContext(ctx: RunContext, teamId: string, mail: MailWindow, project:
   );
   const required_rework = unassignedRework(state, teamId)?.instruction;
   const others = Object.values(sw.teams).filter((t) => t !== team);
+  const commands = team.specialists.some((s) => s.tool_allowlist.includes("run_command")) &&
+    Object.fromEntries(Object.entries(ctx.internals.executionFor(sw)?.commands ?? {}).map(([name, c]) => [name, brief(c.description ?? c.argv.join(" "), 100)]));
   // The system prompt already holds the mandate, inputs, outputs and mission.
   return {
     team_id: teamId,
@@ -951,6 +953,7 @@ function leadContext(ctx: RunContext, teamId: string, mail: MailWindow, project:
     specialists: team.specialists.map((s) => ({ agent_id: s.agent_id, role_id: s.role_id, ...(s.status === "idle" ? {} : { status: s.status }) })),
     roles: Object.fromEntries(team.specialists.map((s) => [s.role_id, brief(`${s.title}: ${s.skills.join(", ")}`, 160)])),
     ...(sw.execution ? { tools_by_role: Object.fromEntries(team.specialists.map((s) => [s.role_id, s.tool_allowlist])) } : {}),
+    ...(commands ? { commands } : {}),
     contracts: contracts.map((c) => ({ contract_id: c.contract_id, from_team: c.from_team, to_team: c.to_team, artifact: c.artifact, format: c.format,
       ...(ctx.leads.has(c.from_team) && c.from_team !== teamId ? { upstream_still_working: true } : {}) })),
     upstream_artifacts: collectUpstreamArtifacts(sw, teamId, 8_000),
@@ -968,6 +971,7 @@ const leadContextNotes = (context: ReturnType<typeof leadContext>) => [
   ...(context.other_teams ? ["other_teams shows what the other teams own. Leave that work to them, and use messages to tell a lead about anything that affects it."] : []),
   ...(context.tools_by_role && !Object.values(context.tools_by_role).some(tools => tools.includes("run_command")) ?
     ["Your specialists can't run commands or tests. Ask them to write tests, never to report test results."] : []),
+  ...(context.commands ? ["commands lists the only commands your specialists can run, exactly as they are. Don't ask for others."] : []),
   ...(context.required_rework ? ["When required_rework is present, dispatch new mandatory tasks to fulfill it."] : []),
   ...(Object.keys(context.upstream_artifacts).length ? ["upstream_artifacts holds accepted work from teams you build on. Put the task_ids that a task needs in its depends_on. Its specialist gets those in full, and no others. If no task names any, every specialist gets short previews of all."] : []),
   ...(context.contracts.some(c => "upstream_still_working" in c) ? ["upstream_still_working marks a contract whose producer has not finished. Dispatch what does not need it, or choose request_input to wait for the accepted result."] : []),
