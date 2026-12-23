@@ -29,7 +29,7 @@ export interface CoordinatorInternals {
   installPlan(plan: SwarmPlan, opts: { strict_staffing: boolean }, autonomous: true): ReturnType<SwarmCoordinator["submitPlan"]>;
   validatePlan(sw: SwarmRecord, plan: SwarmPlan, opts: { strict_staffing: boolean }, autonomous: true): unknown;
   autonomousOwners: Set<string>;
-  completeMerge: SwarmCoordinator["mergeSwarm"];
+  finishDelivery(params: Parameters<SwarmCoordinator["mergeSwarm"]>[0], draft?: OrchestratorIntegrationDecision["pull_request"]): Promise<unknown>;
   completeTermination: SwarmCoordinator["terminateSwarm"];
   budgets: Map<string, BudgetTracker>;
   emit(sw: SwarmRecord, type: string, payload: Record<string, unknown>): void;
@@ -556,6 +556,14 @@ export const ORCHESTRATOR_INTEGRATION_SCHEMA: JSONSchema = {
   else: { properties: { rework: { type: "array", maxItems: 0 } } },
 };
 
+export const PR_INTEGRATION_SCHEMA: JSONSchema = {
+  ...ORCHESTRATOR_INTEGRATION_SCHEMA,
+  properties: {
+    ...ORCHESTRATOR_INTEGRATION_SCHEMA.properties as Record<string, unknown>,
+    pull_request: { type: "object", properties: { title: { type: "string" }, summary: { type: "string" } } },
+  },
+};
+
 export interface OrchestratorPlanDecision {
   action: "approve_suggested" | "submit_plan" | "abort";
   plan?: Record<string, unknown>;
@@ -591,6 +599,7 @@ export interface LeadReviewDecision {
 }
 
 export interface OrchestratorIntegrationDecision {
+  pull_request?: { title?: string; summary?: string };
   action: "deliver" | "rework" | "escalate_human" | "terminate";
   gate_results?: Array<{ gate_id: string; passed: boolean; notes?: string }>;
   rework?: Array<{ team_id: string; instruction: string }>;

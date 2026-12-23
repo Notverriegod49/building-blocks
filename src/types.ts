@@ -386,6 +386,7 @@ export type ExecutionInput = Omit<SwarmExecution, "allow" | "required_gates"> & 
 
 /** Per-swarm opt-in to the server's operator-configured execution root. */
 export interface SwarmExecution {
+  pull_request?: { branch?: string };
   isolation?: "shared" | "task";
   /** Existing directory, relative to the execution root. */
   workspace: string;
@@ -812,7 +813,19 @@ export interface BudgetSnapshot {
   by_tier: Record<string, UsageBucket>;
 }
 
+export interface PullRequestOutput {
+  base: string;
+  branch: string;
+  problem?: string;
+  commit?: string;
+  title?: string;
+  body?: string;
+  commits?: string[];
+  files?: number;
+}
+
 export interface FinalDeliverable {
+  pull_request?: PullRequestOutput;
   /** Explicit verification report for opted-in early termination. */
   delivered?: boolean;
   partial?: boolean;
@@ -844,6 +857,7 @@ export interface ClassificationResult {
 }
 
 export interface SwarmRecord {
+  git_output?: { base: string; branch: string; tree?: string; pending?: string };
   updates?: import("./swarm/communication.js").Update[];
   answer_calls?: number;
   swarm_id: string;

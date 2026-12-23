@@ -4,6 +4,7 @@ import { estimateRequestTokens } from "../adapters/base.js";
 import { NoCapableModelError } from "../routing/router.js";
 import { checkReviewer, reviewPolicy, reviewAliases, ReviewUnavailable } from "./review.js";
 import type { ProducedBy } from "../types.js";
+import { withoutBody } from "./pull-request.js";
 import { deliveryState, type PartialDelivery } from "./partial.js";
 import { ForbiddenDecision, InvalidDecision } from "../decision-errors.js";
 import crypto from "node:crypto";
@@ -41,6 +42,7 @@ import {
   LEAD_REVIEW_SCHEMA,
   LEAD_TASKS_SCHEMA,
   ORCHESTRATOR_INTEGRATION_SCHEMA,
+  PR_INTEGRATION_SCHEMA,
   ORCHESTRATOR_PLAN_SCHEMA,
   boundedDeliverable,
   collectMailWindow,
@@ -125,6 +127,7 @@ export interface AutonomyResult {
   /** Cumulative settled usage beyond reservations; truthful overshoot, never clamped. */
   budget_overspend?: { tokens: number; cost: number; calls: number };
   integration_rounds: number;
+  pull_request?: FinalDeliverable["pull_request"];
   change_review?: ReturnType<typeof report>;
   rework_rounds: number;
   escalations: AutonomyState["escalations"];
@@ -605,7 +608,7 @@ async function reasoningCall<T>(
         }
       }
     }
-    if (schema === ORCHESTRATOR_INTEGRATION_SCHEMA) {
+    if (schema === ORCHESTRATOR_INTEGRATION_SCHEMA || schema === PR_INTEGRATION_SCHEMA) {
       if (d?.action === "rework") pending.rework = true;
       if (pending.rework && d?.action !== "rework") throw new ForbiddenDecision('Integration repair must preserve action "rework".');
       // Claims about human or checked gates need no refusal here. evaluateGates
@@ -1998,12 +2001,13 @@ async function integrationLoop(ctx: RunContext): Promise<void> {
         "INTEGRATE",
         [
           "All team lead loops have settled. Decide: deliver (with gate_results evidence for every entry in gates), rework (targeted team instructions), escalate_human, or terminate.",
+          ...(sw.git_output ? ["On delivery you may include pull_request with a plain text title and summary. The server adds evidence."] : []),
           "The runtime runs every gate that has a check when you choose deliver. Its result decides that gate, so use rework to fix a failed check.",
           "Omit human_gates from gate_results. Only recorded human decisions can pass them, and the runtime refuses delivery while they are pending or any gate fails.",
         ],
         integrationContext(ctx, mail)
       ),
-      ORCHESTRATOR_INTEGRATION_SCHEMA, d => {
+      sw.git_output ? PR_INTEGRATION_SCHEMA : ORCHESTRATOR_INTEGRATION_SCHEMA, d => {
         indexGateResults(sw.blackboard.plan!.gates, d.gate_results);
         const seen = new Set<string>();
         for (const target of d.rework ?? []) {
@@ -2114,12 +2118,12 @@ async function integrationLoop(ctx: RunContext): Promise<void> {
         handoffNotes[msg.from.slice(0, -5)] = msg.body;
       }
     }
-    internals.completeMerge({
+    await internals.finishDelivery({
       swarm_id: sw.swarm_id,
       summary: decision.summary,
       gate_results: gateEval.results,
       handoff_notes: handoffNotes,
-    });
+    }, decision.pull_request);
     state.status = "delivered";
     saveAutonomyState(sw, state, internals);
     return;
@@ -2204,6 +2208,7 @@ function buildResult(
     pending_human_gates: pendingHumanGates(sw, state),
     gate_results: state.last_gate_results ?? sw.final?.gate_results ?? null,
     minimum_gate_trust: sw.config.minimum_gate_trust,
+    ...(sw.final?.pull_request && { pull_request: withoutBody(sw.final.pull_request) }),
     ...deliveryState(sw),
     decision_retries: state.decision_retries ?? 0,
     final: sw.final ?? null,

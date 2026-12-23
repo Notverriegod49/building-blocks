@@ -29,7 +29,7 @@ Code comes first. The other built-in profiles stay, but new work is judged by wh
 | [1. Execution](#phase-1-execution) | Specialists can read, write, build and test | 🔨 Task copies and merging available. Containers remain open |
 | [2. Verification and trust](#phase-2-verification-and-trust) | Gates rest on evidence, not a model's claim | 🔨 Current phase |
 | [Communication](#communication-at-scale) | Hundreds of agents share context cheaply | C1–C5 implemented, mock tested |
-| [Review](#review-to-pr-ready-code) | The whole change is consistent and ready for a PR | Combined review mock tested. PR assembly remains open. |
+| [Review](#review-to-pr-ready-code) | The whole change is consistent and ready for a PR | Combined review mock tested. A delivery can become a branch and PR description. |
 | [Security hardening](#security-hardening) | Safe defaults when content is untrusted | ✅ First round done, threat model later |
 | [Efficiency](#efficiency) | Less context, fewer tokens, fewer disk writes | 🔨 First set done |
 | [3. Adaptive orchestration](#phase-3-adaptive-orchestration) | Swarms replan and recover | 🗓️ Later |
@@ -44,7 +44,7 @@ Done: security hardening, the first efficiency changes, safer failure handling, 
 1. **Cheaper context and proactive communication** (C1 to C5), with the benchmark that measures both.
 2. **Container isolation** (1.2). Task copies and acceptance-time merging are available.
 3. **Measure review quality** (R6) with live models on planted defects.
-4. **PR-ready output** (R5) and [verified approvals](docs/approvals.md) (2.3).
+4. **PR-ready output** (R5) and [verified approvals](docs/approvals.md) (2.3). Both are available.
 5. **A code migration profile** (6.1) as the first flagship.
 6. **Durable state** (4.1), then the rest of phases 3 and 4, guided by benchmark results.
 
@@ -75,7 +75,7 @@ Done: security hardening, the first efficiency changes, safer failure handling, 
 | Item | Status |
 |---|---|
 | 1.1 Tool runtime: scoped file access and operator-configured commands, granted per role | ✅ See the [execution guide](docs/execution.md) |
-| 1.1 Git tools, and calling other MCP servers | 🗓️ |
+| 1.1 Git tools for specialists, and calling other MCP servers | 🗓️ |
 | 1.2 [Separate task workspaces](docs/execution.md#separate-task-workspaces) | ✅ Opt in. Containers remain open |
 | 1.3 Full upstream deliverables by `artifact_ref` | ✅ |
 | 1.3 On-disk artifact store with retention rules | 🗓️ |
@@ -147,7 +147,7 @@ Autonomous runs can [review accepted work together](docs/execution.md#combined-c
 | R2 Review each team's combined work for consistent naming, patterns, error handling and duplicated code | Mock tested |
 | R3 Review the whole change with separate passes for correctness, security, tests and consistency | Mock tested |
 | R4 Record each finding with its file, line, severity and evidence, confirm it, send it to the author and check the fix | Mock tested |
-| R5 Produce a branch with clean commits, a PR description and the evidence behind it | ⏭️ Needs Git tools (1.1) |
+| R5 [Produce a branch with clean commits, a PR description and the evidence behind it](docs/execution.md#pull-request-output) | ✅ Opt in. You push it |
 | R6 A benchmark of planted defects, including ones that only show up across teams | Cross-team harness mock tested. Two small live runs, larger changes unmeasured. |
 
 Reviewers get the repository's own conventions and the relevant contracts. A clean review never replaces a passing build and test run.

@@ -381,6 +381,8 @@ The default session allows 4 concurrent background runs, 32 pending and 128 reta
 
 **Combined code review.** For autonomous code changes, we recommend `"change_review": "full"` alongside required build and test gates. It adds team reviews, then separate correctness, security, tests and consistency passes. Off by default. Check the [coverage limits, findings and mock costs](docs/execution.md#combined-code-review) before budgeting a run.
 
+**Pull request output.** Set `execution.pull_request` to turn a delivery into a local branch with one commit per team and a [description backed by evidence](docs/execution.md#pull-request-output). You review and push it.
+
 **Batched review.** Set `"limits": { "review_batch_size": 4 }` on a new autonomous run to review up to four ready tasks per lead call. The default is 1. Private work and revisions stay separate. The 46-task mock benchmark used 72 calls instead of 102. Review quality on live models remains unmeasured. See [batching and the optional quality check](docs/execution.md#batched-review).
 
 **Independent review.** The default `review_policy` is `different_agent`. Each task keeps its authors across revisions and handoffs. A host-supplied reviewer is an asserted identity. Choose `different_family` for autonomous review on a model family distinct from every recorded author. This requires known families and excludes manual verdicts. Repeat it on resume. See [review routing and evidence](docs/execution.md#independent-review).

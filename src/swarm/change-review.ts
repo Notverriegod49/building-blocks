@@ -36,6 +36,27 @@ export function report(state: ChangeReview) {
     minor: state.findings.filter(f => f.severity === "minor").slice(0, 6) };
 }
 
+export function fileOwners(sw: SwarmRecord, skip: (reason: string) => void = () => {}) {
+  const tasks = Object.values(sw.tasks).filter(t => t.status === 'accepted');
+  const owners = new Map<string, string>();
+  if (sw.execution?.isolation === "task") {
+    for (const task of tasks.sort((a, b) => (a.workspace_changes?.merged_revision ?? 0) - (b.workspace_changes?.merged_revision ?? 0))) {
+      for (const file of task.workspace_changes?.paths ?? []) owners.set(file, task.task_id);
+      if (task.workspace_changes?.omitted) skip("Merge omitted paths: " + task.task_id);
+    }
+  } else for (const log of sw.tool_log ?? []) {
+    if (log.tool === "run_command") {
+      if (!Array.isArray(log.detail.paths)) skip("Command changes unknown: " + log.task_id);
+      else {
+        for (const path of log.detail.paths) if (typeof path === "string") owners.set(path, log.task_id);
+        if (log.detail.omitted) skip(log.task_id + " command omitted paths: " + log.detail.omitted);
+      }
+    }
+    if (log.ok && log.tool === "fs_write") owners.set(String(log.detail.path), log.task_id);
+  }
+  return owners;
+}
+
 const FILE_BUDGET = 24_000;
 /** Groups for all teams together, and for each whole-change pass. */
 export const MAX_GROUPS = 64;
@@ -120,22 +141,7 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
           else skip("Convention too large: " + name);
         } catch { /* Optional repository file. */ }
       }
-      const owners = new Map<string, string>();
-      if (sw.execution?.isolation === "task") {
-        for (const task of tasks.sort((a, b) => (a.workspace_changes?.merged_revision ?? 0) - (b.workspace_changes?.merged_revision ?? 0))) {
-          for (const file of task.workspace_changes?.paths ?? []) owners.set(file, task.task_id);
-          if (task.workspace_changes?.omitted) skip("Merge omitted paths: " + task.task_id);
-        }
-      } else for (const log of sw.tool_log ?? []) {
-        if (log.tool === "run_command") {
-          if (!Array.isArray(log.detail.paths)) skip("Command changes unknown: " + log.task_id);
-          else {
-            for (const path of log.detail.paths) if (typeof path === "string") owners.set(path, log.task_id);
-            if (log.detail.omitted) skip(log.task_id + " command omitted paths: " + log.detail.omitted);
-          }
-        }
-        if (log.ok && log.tool === "fs_write") owners.set(String(log.detail.path), log.task_id);
-      }
+      const owners = fileOwners(sw, skip);
       for (const [file, task_id] of owners) {
         const owner = sw.tasks[task_id];
         if (owner?.status !== "accepted") { skip("Unaccepted owner: " + file); continue; }
