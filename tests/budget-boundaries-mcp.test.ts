@@ -501,7 +501,8 @@ describe("Budget boundaries over MCP: conservative opt-in via swarm_run_autonomo
       assert.equal(result.status, "budget_exhausted");
       assert.equal(tight.mock.calls.length, 1, "only the affordable worst case reaches the provider");
       const budget = result.budget as { total_tokens: number; token_budget_total: number };
-      assert.equal(budget.total_tokens, firstCallCost);
+      // The prompt states the budget, so its size depends on the number of digits.
+      assert.equal(budget.total_tokens, estimateRequestTokens(tight.mock.calls[0].req) + WORST);
       assert.ok(budget.total_tokens <= budget.token_budget_total, "settled totals stay within the ceiling");
       assert.deepEqual(result.budget_exposure, { tokens: 0, cost: 0 });
       assert.deepEqual(result.budget_overspend, { tokens: 0, cost: 0, calls: 0 });

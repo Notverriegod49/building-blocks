@@ -45,6 +45,7 @@ import type {
 import type { AdapterRegistry, InheritAdapter } from "../adapters/index.js";
 import { ProfileRegistry } from "../profiles/registry.js";
 import {
+  envelopeSchema,
   SPECIALIST_ENVELOPE_SCHEMA,
   assembleOrchestratorPrompt,
   assembleReviewerPrompt,
@@ -493,6 +494,7 @@ export class SwarmCoordinator {
 
     const pool = this.router.getApprovedPool(config);
     const orchPrompt = assembleOrchestratorPrompt({
+      tokenBudget: config.budgets?.token_budget_total,
       profile,
       domain: classification.domain,
       userRequest: input.request,
@@ -1453,6 +1455,7 @@ export class SwarmCoordinator {
       outOfScope: team.does_not_own,
       relevantContracts,
       tools: tools.defs.map((t) => t.name),
+      privateCopy: sw.execution?.isolation === "task",
       priorFeedback: feedback,
       includeActionsConvention: previewCaps ? !previewCaps.tool_calling : false,
       upstreamArtifacts,
@@ -1467,7 +1470,7 @@ export class SwarmCoordinator {
     if (sw.limits.communication !== false) {
       // Every attempt starts a new conversation, so it needs earlier updates again.
       record.update_receipts = [];
-      assembled.system += "\n" + instructions;
+      assembled.system += "\n" + instructions(tools.defs.length > 0);
       assembled.user += receive(sw, record);
     }
     record.prompt_used = `${assembled.system}\n\n---\n\n${assembled.user}`;
@@ -1514,7 +1517,8 @@ export class SwarmCoordinator {
         request: {
           system: assembled.system,
           messages: [{ role: "user", content: userContent }],
-          response_format: { type: "json", schema: record.spec.output_schema ?? SPECIALIST_ENVELOPE_SCHEMA },
+          response_format: { type: "json", schema: record.spec.output_schema ??
+            envelopeSchema({ tools: tools.defs.length > 0, updates: sw.limits.communication !== false }) },
           attachments: record.spec.attachments,
           ...(tools.defs.length ? { tools: tools.defs } : {}),
         },
@@ -1546,6 +1550,8 @@ export class SwarmCoordinator {
             await this.releaseCopy(sw, record);
             delete record.workspace_changes;
           } : undefined,
+          // A malformed update is dropped later. It must not fail the work.
+          replySchema: record.spec.output_schema ?? SPECIALIST_ENVELOPE_SCHEMA,
           toolExecutor: (call) => this.executeTool(sw, record, agent, tools, call),
         },
       });

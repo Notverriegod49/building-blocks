@@ -31,7 +31,7 @@ import type {
 import { SwarmAdapterError } from "../types.js";
 import type { BudgetTracker } from "../routing/pipeline.js";
 import { scalePlanStaffing, type StaffingTargets } from "../profiles/staffing.js";
-import { buildModelCatalogText } from "../prompts/assembler.js";
+import { brief, buildModelCatalogText, withoutHostTools } from "../prompts/assembler.js";
 import { redactData, redactSecrets, validateSafeIdentifier } from "../security.js";
 import { checkpointName, isInterruptedTask, type SwarmCoordinator } from "./coordinator.js";
 import {
@@ -675,7 +675,7 @@ async function reasoningCall<T>(
 
 function decisionRequest(agent: AgentInstance, userText: string, schema: JSONSchema): NormalizedRequest {
   return {
-    system: (schema === LEAD_REVIEW_SCHEMA || schema === BATCH_REVIEW_SCHEMA
+    system: withoutHostTools(schema === LEAD_REVIEW_SCHEMA || schema === BATCH_REVIEW_SCHEMA
       ? agent.review_prompt ?? agent.system_prompt : agent.system_prompt) + AUTONOMY_ADDENDUM,
     messages: [{ role: "user", content: [{ type: "text", text: userText }] }],
     response_format: { type: "json", schema },
@@ -826,7 +826,7 @@ async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffin
         mission: sw.request,
         swarm_id: sw.swarm_id,
         classification: sw.classification,
-        limits: sw.limits,
+        limits: { ...sw.limits, token_budget_total: coordinator.getBudget(sw.swarm_id).token_budget_total },
         suggested_plan: plan ?? null,
         required_gates: plan ? undefined : sw.plan_requirements?.gates,
         requires_meta_prompt: sw.classification.requires_meta_prompt,
@@ -1439,7 +1439,7 @@ async function dispatchWave(
         for (const depId of localDepIds) {
           const dep = sw.tasks[depId];
           if (dep?.status === "accepted" && dep.envelope && (!dep.spec.private || sw.config.privacy?.default_private)) {
-            upstream[depId] = { objective: redactSecrets(dep.spec.objective).slice(0, 200), deliverable: boundedDeliverable(dep.envelope.deliverable) };
+            upstream[depId] = { objective: brief(dep.spec.objective, 200), deliverable: boundedDeliverable(dep.envelope.deliverable) };
           }
         }
         const contractInputs = collectUpstreamArtifacts(sw, teamId);
@@ -1898,6 +1898,10 @@ function integrationContext(ctx: RunContext, mail: MailWindow): Record<string, u
       for (const task of tasks) byStatus[task.status] = (byStatus[task.status] ?? 0) + 1;
       return { team_id: t.team_id, optional: t.optional, status: t.status, task_count: tasks.length, by_status: byStatus };
     }),
+    // Something to base the pull request summary on. Bounded, and never private work.
+    ...(sw.git_output ? { accepted_work: Object.values(sw.tasks)
+      .filter(t => t.status === "accepted" && !t.spec.private && !sw.config.privacy?.default_private).slice(0, 24)
+      .map(t => ({ team_id: t.team_id, objective: brief(t.spec.objective, 200), files: t.workspace_changes?.paths.slice(0, 8) })) } : {}),
     gates: sw.blackboard.plan?.gates.filter(g => !g.requires_human && !g.rubric) ?? [],
     // The reasons for a failure are what rework has to act on.
     rubric_results: state.rubric_results?.results.map(({ gate_id, passed, notes, scores }) =>
@@ -2000,8 +2004,8 @@ async function integrationLoop(ctx: RunContext): Promise<void> {
       decisionUserText(
         "INTEGRATE",
         [
-          "All team lead loops have settled. Decide: deliver (with gate_results evidence for every entry in gates), rework (targeted team instructions), escalate_human, or terminate.",
-          ...(sw.git_output ? ["On delivery you may include pull_request with a plain text title and summary. The server adds evidence."] : []),
+          "All team lead loops have settled. Decide: deliver (with gate_results evidence for each gate that has no check), rework (targeted team instructions), escalate_human, or terminate.",
+          ...(sw.git_output ? ["On delivery include pull_request with a plain text title and a summary for reviewers: what changed and why. The server adds the evidence."] : []),
           "The runtime runs every gate that has a check when you choose deliver. Its result decides that gate, so use rework to fix a failed check.",
           "Omit human_gates from gate_results. Only recorded human decisions can pass them, and the runtime refuses delivery while they are pending or any gate fails.",
         ],

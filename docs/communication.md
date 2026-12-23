@@ -48,8 +48,8 @@ Run `npm run bench:efficiency -- --large` for single and batched reviews. The be
 
 | Tasks | Original input/task | Short reviews only | Short reviews and communication | Calls |
 |---:|---:|---:|---:|---:|
-| 46 | 2,927 | 2,719 | 2,842 | 102 |
-| 400 | 4,071 | 2,324 | 2,447 | 810 |
+| 46 | 2,927 | 2,719 | 2,726 | 102 |
+| 400 | 4,071 | 2,324 | 2,329 | 810 |
 
 Run `npm run bench:efficiency -- --change` for a different workload. Each of eight teams has one producer and the rest depend on it. The mock producer changes the import path from v1 to v2 when it finishes. It returns the same module in both runs and announces the change only when enabled. Consumers choose v2 exactly when their team's marker is in their prompt. Reviews are scripted to accept either version. The run tests delivery to later tasks. It does not measure whether real models notice, communicate or fix a change.
 
@@ -81,3 +81,5 @@ In all three, the store specialist announced the new field and the new error wit
 Five earlier runs failed. They exposed problems that are now fixed: Gemini rejected the plan schema, plans lost required gates, a lead that asked for input never got it, and Gemini left out fields that only one action needs. Three specialists are far from hundreds.
 
 Add `--scenario same-file` for a smaller run. Two agents fix different functions in one file at the same time, each in a [private copy](execution.md#separate-task-workspaces) that merges on acceptance. The same model delivered the only run so far, on December 22, 2026, in 83 seconds with 14 calls for $0.23. Both agents rewrote the file while the other was working, and the merged file passed the test. One run on one tiny file says nothing about how often real agents conflict.
+
+Two more runs that day used the same model through a coding agent instead of the API, so their times aren't comparable. The first repeated the same-file scenario. The second gave both teams private copies. Both delivered with tests passing and produced a [pull request branch](execution.md#pull-request-output), with one commit per team. In the second, the store specialist again announced the new field and error unprompted, and both client specialists received it before editing.

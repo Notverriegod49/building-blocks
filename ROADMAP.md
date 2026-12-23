@@ -81,7 +81,7 @@ Done: security hardening, the first efficiency changes, safer failure handling, 
 | 1.3 On-disk artifact store with retention rules | 🗓️ |
 | 1.4 Merge before acceptance and return conflicts to the author | ✅ |
 
-**Done when** a swarm can change several modules of a small repository in parallel and produce a merged result that builds, with no copy-pasting. [One small live run](docs/communication.md#live-runs) merged two agents' edits to a single file. Several modules at once are untested live.
+**Done when** a swarm can change several modules of a small repository in parallel and produce a merged result that builds, with no copy-pasting. [Small live runs](docs/communication.md#live-runs) merged two agents' edits to one file, and changes to three files by two teams. Larger repositories are untested live.
 
 Configured commands currently run with your user's permissions and are not sandboxed.
 
@@ -115,7 +115,7 @@ Baseline from the mock benchmark with 8 teams, one task per specialist and singl
 | 200 | 649,534 | 3,248 | 8.0 s | 8 |
 | 400 | 1,628,584 | 4,071 | 23.4 s | 8 |
 
-[Mock results and limits](docs/communication.md) for C1–C5. With single reviews, input per task fell to 2,842 at 46 and 2,447 at 400. In a separate scripted interface-change run, enabling updates reduced stale imports from 38 to zero and 392 to zero. This verifies delivery to later tasks. In [three small live runs](docs/communication.md#live-runs), a real model announced an interface change unprompted and the affected agents received it. Larger live swarms remain unmeasured. A running specialist can receive updates only between tool turns. Checkpoint overhead remains open.
+[Mock results and limits](docs/communication.md) for C1–C5. With single reviews, input per task fell to 2,726 at 46 and 2,329 at 400. In a separate scripted interface-change run, enabling updates reduced stale imports from 38 to zero and 392 to zero. This verifies delivery to later tasks. In [three small live runs](docs/communication.md#live-runs), a real model announced an interface change unprompted and the affected agents received it. Larger live swarms remain unmeasured. A running specialist can receive updates only between tool turns. Checkpoint overhead remains open.
 
 | Item | Status |
 |---|---|
