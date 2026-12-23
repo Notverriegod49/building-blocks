@@ -146,6 +146,9 @@ describe("autonomous work with executable gates", () => {
     const sw = env.coordinator.getSwarm(run.swarm_id);
     assert.deepEqual(sw.tool_log!.map((e) => [e.tool, e.ok]), [["fs_read", true], ["fs_write", true], ["run_command", true]]);
     assert.ok(!JSON.stringify(sw.tool_log).includes("a + b"), "file contents stay out of the log");
+    const planned = env.contexts.find((c) => c.text.includes("REQUEST: DECOMPOSE"));
+    assert.deepEqual(planned.context.server_runs, ["test"]);
+    assert.match(planned.text, /Don't add a task only to run them/);
     const integrate = env.contexts.find((c) => c.text.includes("REQUEST: INTEGRATE")).context;
     assert.deepEqual(integrate.accepted_work[0].files, ["add.mjs"]);
     assert.deepEqual(integrate.command_runs, [{ command: "test", passed: true, exit_code: 0, untrusted_output: "ok" }]);
@@ -261,6 +264,63 @@ describe("autonomous work with executable gates", () => {
     assert.equal(run.status, "delivered", run.failure_reason ?? "");
     assert.equal(env.contexts.find((c) => c.text.includes("REQUEST: INTEGRATE")).context.command_runs, undefined);
     assert.deepEqual(env.contexts.find((c) => c.text.includes("REQUEST: REVIEW")).context.tool_activity, []);
+  });
+
+  it("accepts a report sent together with a message, but not with a failed one or a question", async (t) => {
+    const cases: Array<[ToolCall, number]> = [
+      [use("swarm_message", { body: "done early" }), 1],
+      [use("peer_update", { kind: "warning", body: "add was wrong" }), 1],
+      [use("peer_update", { kind: "nonsense", body: "x" }), 2],
+      [use("peer_update", { kind: "question", to: "dev_coder_2", body: "why?" }), 2],
+      [use("fs_list"), 2],
+    ];
+    for (const [call, expected] of cases) {
+      let turns = 0;
+      const env = setup(t, (req, turn) => {
+        if (JSON.stringify(req.messages[0]).includes("Part 2")) return submit(); // Only one author has something to say.
+        turns = Math.max(turns, turn); // Answering a question later is a turn of its own.
+        return turn === 1 ? { tool_calls: [call, ...submit().tool_calls] } : submit();
+      }, { tasks: [1, 2].map((n) => ({ specialist_role: "coder", objective: `Part ${n}`, output_spec: "JSON", acceptance: ["fixed"] })) });
+      fs.writeFileSync(env.file("add.mjs"), FIXED);
+      const run = await env.auto();
+      assert.equal(run.status, "delivered", run.failure_reason ?? "");
+      assert.equal(turns, expected, JSON.stringify(call));
+      if (call.input.kind === "warning") assert.equal(env.coordinator.getSwarm(run.swarm_id).updates!.filter((u) => u.kind === "warning").length, 1);
+    }
+  });
+
+  it("shows a blocker that arrived with the report before accepting it", async (t) => {
+    const seen: string[] = [], turns: number[] = [];
+    const env = setup(t, (req, turn, task) => {
+      const sw = env.coordinator.getSwarm(env.coordinator.listSwarms()[0]);
+      const me = sw.tasks[task], peer = Object.values(sw.tasks).find((other) => other !== me)!;
+      if (me.spec.objective === "Part 1") return submit();
+      seen.push(JSON.stringify(req.messages));
+      turns.push(turn);
+      if (turn > 1) return submit();
+      // The teammate speaks up while this reply is being written.
+      (env.coordinator as any).sendUpdate(sw, peer, { kind: "blocker", to: me.agent_id, body: "stop using add" });
+      return { tool_calls: [use("swarm_message", { body: "nearly done" }), ...submit().tool_calls] };
+    }, { tasks: [1, 2].map((n) => ({ specialist_role: "coder", objective: `Part ${n}`, output_spec: "JSON", acceptance: ["fixed"] })) });
+    fs.writeFileSync(env.file("add.mjs"), FIXED);
+    const run = await env.auto();
+    assert.equal(run.status, "delivered", run.failure_reason ?? "");
+    assert.deepEqual(turns.slice(0, 2), [1, 2]);
+    assert.ok(!seen[0].includes("stop using add") && seen[1].includes("stop using add"));
+  });
+
+  it("lists a failed run first, even when many later runs passed", async (t) => {
+    const env = setup(t, (_, turn) => turn === 1 ? { tool_calls: [use("run_command", { name: "test" }),
+      ...Array.from({ length: 7 }, (_, i) => use("run_command", { name: "show", files: [`f${i}.txt`] })),
+      use("fs_write", { path: "add.mjs", edits: [{ find: "a - b", replace: "a + b" }] })] } : submit());
+    for (let i = 0; i < 7; i++) fs.writeFileSync(env.file(`f${i}.txt`), "");
+    const { coordinator } = createBuildingBlocksServer({ adapters: env.registry, execution: { root: env.root, commands: {
+      show: { argv: [process.execPath, "-e", "0", "--"], accepts_files: true }, test: { argv: [process.execPath, "check.mjs"] } } } });
+    coordinator.profiles.register(profile());
+    const run = await runAutonomousSwarm(coordinator, { request: "coding", profile_hint: "coding", complexity: "M", init: env.init });
+    assert.equal(run.status, "delivered", run.failure_reason ?? "");
+    const { command_runs } = env.contexts.find((c) => c.text.includes("REQUEST: INTEGRATE")).context;
+    assert.deepEqual([command_runs.length, command_runs[0].command, command_runs[0].passed, command_runs[0].files_changed_since], [6, "test", false, true]);
   });
 
   it("gives a retry the file that the failed attempt created", async (t) => {

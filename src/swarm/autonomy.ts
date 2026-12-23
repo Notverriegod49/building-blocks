@@ -943,6 +943,7 @@ function leadContext(ctx: RunContext, teamId: string, mail: MailWindow, project:
   const others = Object.values(sw.teams).filter((t) => t !== team);
   const commands = team.specialists.some((s) => s.tool_allowlist.includes("run_command")) &&
     Object.fromEntries(Object.entries(ctx.internals.executionFor(sw)?.commands ?? {}).map(([name, c]) => [name, brief((c.accepts_files ? "Can run on chosen files. " : "") + (c.description ?? ""), 125)]));
+  const checks = [...new Set((sw.blackboard.plan?.gates ?? []).flatMap((g) => g.check?.type === "command" ? [g.check.command] : []))];
   // The system prompt already holds the mandate, inputs, outputs and mission.
   return {
     team_id: teamId,
@@ -955,6 +956,7 @@ function leadContext(ctx: RunContext, teamId: string, mail: MailWindow, project:
     roles: Object.fromEntries(team.specialists.map((s) => [s.role_id, brief(`${s.title}: ${s.skills.join(", ")}`, 160)])),
     ...(sw.execution ? { tools_by_role: Object.fromEntries(team.specialists.map((s) => [s.role_id, s.tool_allowlist])) } : {}),
     ...(commands ? { commands } : {}),
+    ...(checks.length ? { server_runs: checks } : {}),
     contracts: contracts.map((c) => ({ contract_id: c.contract_id, from_team: c.from_team, to_team: c.to_team, artifact: c.artifact, format: c.format,
       ...(ctx.leads.has(c.from_team) && c.from_team !== teamId ? { upstream_still_working: true } : {}) })),
     upstream_artifacts: collectUpstreamArtifacts(sw, teamId, 8_000),
@@ -973,6 +975,7 @@ const leadContextNotes = (context: ReturnType<typeof leadContext>) => [
   ...(context.tools_by_role && !Object.values(context.tools_by_role).some(tools => tools.includes("run_command")) ?
     ["Your specialists can't run commands or tests. Ask them to write tests, never to report test results."] : []),
   ...(context.commands ? ["commands lists the only commands your specialists can run, exactly as they are. Don't ask for others."] : []),
+  ...(context.server_runs ? ["The server itself runs the commands in server_runs on the finished work before delivery. Don't add a task only to run them. Specialists still check their own part."] : []),
   ...(context.required_rework ? ["When required_rework is present, dispatch new mandatory tasks to fulfill it."] : []),
   ...(Object.keys(context.upstream_artifacts).length ? ["upstream_artifacts holds accepted work from teams you build on. Put the task_ids that a task needs in its depends_on. Its specialist gets those in full, and no others. If no task names any, every specialist gets short previews of all."] : []),
   ...(context.contracts.some(c => "upstream_still_working" in c) ? ["upstream_still_working marks a contract whose producer has not finished. Dispatch what does not need it, or choose request_input to wait for the accepted result."] : []),
