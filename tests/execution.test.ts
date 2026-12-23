@@ -206,17 +206,41 @@ describe("autonomous planning", () => {
 
   it("hides the project from planners without file roles, and once a task is private", async (t) => {
     const env = setup(t, () => submit());
-    await env.auto({ init: { ...env.init, execution: { ...env.init.execution, allow: { coder: ["run_command"] } } } });
-    assert.ok(env.contexts.every((c) => c.context.project === undefined && !c.text.includes("project maps")));
+    const plans = () => env.contexts.splice(0).filter((c) => /REQUEST: (PLAN|DECOMPOSE)/.test(c.text));
+    const allow = async (...tools: string[]) => {
+      await env.auto({ request: "Fix add", init: { ...env.init, execution: { ...env.init.execution, allow: { coder: tools } } } });
+      const seen = plans();
+      assert.ok(seen.length >= 2);
+      return seen;
+    };
+    for (const seen of [await allow("run_command"), await allow("fs_write")]) {
+      assert.ok(seen.every((c) => c.context.project === undefined && !c.text.includes("project maps")));
+    }
+    // Listing files doesn't include reading them.
+    for (const c of await allow("fs_list")) {
+      assert.deepEqual(c.context.project, { files: { ".": ["add.mjs", "check.mjs"] } });
+      assert.ok(!c.text.includes("declarations with line numbers"));
+    }
 
+    Object.assign(env.init.models.m, { tags: ["private"] });
     const { sw, dispatch } = await env.manual();
+    await dispatch();
     assert.equal(mayMap(sw), true);
-    await dispatch({ private: true }).catch(() => undefined);
-    assert.equal(mayMap(sw), !Object.values(sw.tasks).some((task) => task.spec.private));
-    (Object.values(sw.tasks)[0] ?? assert.fail("no task")).spec.private = true;
+    await dispatch({ private: true }, 2);
     assert.equal(mayMap(sw), false);
     sw.config.privacy = { default_private: true };
     assert.equal(mayMap(sw), true);
+  });
+
+  it("plans without a map when the workspace can't be read", async (t) => {
+    const env = setup(t, fix);
+    const lookup = env.coordinator.reviewWorkspace.bind(env.coordinator);
+    env.coordinator.reviewWorkspace = () => { throw new Error("gone"); };
+    const run = await env.auto({ change_review: "off" });
+    env.coordinator.reviewWorkspace = lookup;
+    const plan = env.contexts.find((c) => c.text.includes("REQUEST: PLAN"))!;
+    assert.equal(plan.context.project, undefined);
+    assert.ok(env.contexts.some((c) => c.text.includes("REQUEST: DECOMPOSE")), run.failure_reason);
   });
 
   for (const [name, change] of Object.entries<(gates: AcceptanceGate[]) => AcceptanceGate[]>({

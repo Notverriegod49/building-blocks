@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { redactSecrets } from "../security.js";
 import type { SwarmRecord } from "../types.js";
 import type { Workspace } from "../tools/workspace.js";
@@ -10,10 +11,15 @@ const TEST = /(?:^|\/)(?:tests?|__tests__|spec)\/|[._-](?:test|spec)\.|(?:^|\/)t
 const MAX_FILES = 5_000;
 const MAX_READS = 400;
 const MAX_BYTES = 256 * 1024;
+/** Shared by every lead that uses the same scan. */
+const SCAN_READS = 1_000;
+const SCAN_BYTES = 32 * 1024 * 1024;
+/** Files scoring below this share of the best match only take up room. */
+const RELEVANT = 0.25;
 const REUSE_MS = 1_000;
 
 interface MapFile { file: string; path: Set<string>; words: Set<string>; code?: ReturnType<typeof declarations> }
-interface Scan { at: number; files: MapFile[]; capped: boolean }
+interface Scan { at: number; files: MapFile[]; capped: boolean; reads: number; bytes: number }
 export interface ProjectMap {
   /** Folder to file names. A trailing "+N more" counts the ones left out. */
   files: Record<string, string[]>;
@@ -37,48 +43,62 @@ function scan(ws: Workspace): Scan {
   const recent = scans.get(ws);
   if (recent && Date.now() - recent.at < REUSE_MS) return recent;
   const { files: paths, truncated } = ws.files(MAX_FILES, GENERATED);
-  const result = { at: Date.now(), capped: truncated,
+  const result: Scan = { at: Date.now(), capped: truncated, reads: SCAN_READS, bytes: SCAN_BYTES,
     files: paths.map((file): MapFile => ({ file, path: terms(file), words: new Set() })) };
   scans.set(ws, result);
   return result;
 }
 
-/** Read declarations from the first files in this order that hold code. */
-function readCode(ws: Workspace, files: MapFile[]) {
+/**
+ * Read declarations from the first files in this order that hold code. Stops
+ * while anything else uses the workspace, because files may be half-written.
+ */
+async function readCode(ws: Workspace, found: Scan, files: MapFile[]) {
   let reads = 0;
   for (const row of files) {
     if (!/\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|cs|rb|php|swift|scala|c|h|cc|cpp|hpp)$/i.test(row.file)) continue;
     if (++reads > MAX_READS) break;
     if (row.code) continue;
+    if (reads % 25 === 0) await setImmediate(); // Let the server answer other calls.
+    if (ws.busy || found.reads <= 0 || found.bytes < MAX_BYTES) break;
+    found.reads--;
     row.code = [];
     try {
-      const text = redactSecrets(ws.readForCheck(row.file, MAX_BYTES).text);
+      const source = ws.readForMap(row.file, MAX_BYTES);
+      found.bytes -= source.bytes;
+      const text = redactSecrets(source.text);
       row.code = declarations({ file: row.file, text });
       row.words = terms(row.code.map(d => d.name).join(" "));
     } catch { /* Binary, too large or just removed. Its name is still listed. */ }
   }
 }
 
-/** Files ordered by how many of the topic's rarer words they mention. Files without any come last. */
-function rank(files: MapFile[], topic: string) {
-  const wanted = [...terms(topic)].map(word => {
+/** The topic's words that some file uses. Rarer words weigh more. */
+function weigh(files: MapFile[], topic: string) {
+  return new Map([...terms(topic)].flatMap(word => {
     const uses = files.filter(f => f.path.has(word) || f.words.has(word)).length;
-    return { word, weight: uses ? Math.log(1 + files.length / uses) : 0 };
-  }).filter(w => w.weight);
-  return files.map(row => ({ row, score: wanted.reduce((sum, { word, weight }) =>
+    return uses ? [[word, Math.log(1 + files.length / uses)] as const] : [];
+  }));
+}
+
+/** Files ordered by how many of the topic's rarer words they mention. Files without any come last. */
+function rank(files: MapFile[], wanted: Map<string, number>) {
+  return files.map(row => ({ row, score: [...wanted].reduce((sum, [word, weight]) =>
     sum + (row.path.has(word) ? 2 * weight : 0) + (row.words.has(word) ? weight : 0), 0) * (TEST.test(row.file) ? 0.2 : 1) }))
     .sort((a, b) => b.score - a.score);
 }
 
 const folder = (file: string) => file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : ".";
 
-export function projectMap(ws: Workspace, topic: string, fileRoom: number, codeRoom = 0): ProjectMap {
+export async function projectMap(ws: Workspace, topic: string, fileRoom: number, codeRoom = 0): Promise<ProjectMap> {
   const found = scan(ws);
-  let ranked = rank(found.files, topic);
+  let wanted = weigh(found.files, topic);
+  let ranked = rank(found.files, wanted);
   if (codeRoom) {
     // Paths decide which files are worth reading in a large project. Their names then refine the order.
-    readCode(ws, ranked.map(r => r.row));
-    ranked = rank(found.files, topic);
+    await readCode(ws, found, ranked.map(r => r.row));
+    wanted = weigh(found.files, topic);
+    ranked = rank(found.files, wanted);
   }
   const folders = new Map<string, string[]>();
   for (const { row } of ranked) {
@@ -86,8 +106,7 @@ export function projectMap(ws: Workspace, topic: string, fileRoom: number, codeR
     if (!folders.has(at)) folders.set(at, []);
     folders.get(at)!.push(row.file.slice(at === "." ? 0 : at.length + 1));
   }
-  const map: ProjectMap = { files: {} };
-  if (found.capped) map.incomplete = true;
+  const listed: Array<[string, string[]]> = [];
   let room = fileRoom;
   const others: string[] = [];
   // Ranked order puts relevant folders first, so a large project only names the others.
@@ -98,47 +117,62 @@ export function projectMap(ws: Workspace, topic: string, fileRoom: number, codeR
     const share = Math.min(room, Math.max(400, fileRoom / 3));
     for (const name of names) {
       const cost = JSON.stringify(name).length + 1;
-      if (used + cost > share) break;
+      if (used + cost > share) continue;
       shown.push(name);
       used += cost;
     }
     if (!shown.length) { others.push(`${at} (${names.length})`); continue; }
     shown.sort();
     if (shown.length < names.length) shown.push(`+${names.length - shown.length} more`);
-    map.files[at] = shown;
+    listed.push([at, shown]);
     room -= used;
   }
+  // Built from entries, so a folder named __proto__ is listed like any other.
+  const map: ProjectMap = { files: Object.fromEntries(listed) };
+  if (found.capped) map.incomplete = true;
   if (others.length) {
     others.sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b));
-    let used = 0;
-    const shown = others.filter(name => (used += name.length + 3) <= 600);
+    let used = 20; // Brackets and the last "+N more".
+    const shown = others.filter(name => {
+      const cost = JSON.stringify(name).length + 1;
+      return used + cost <= 600 && (used += cost);
+    });
     map.other_folders = shown.length < others.length ? [...shown, `+${others.length - shown.length} more`] : shown;
   }
 
-  const code: Record<string, string[]> = {};
+  const code: Array<[string, string[]]> = [];
   room = codeRoom;
-  for (const { row, score } of ranked) {
-    if (!score || !row.code?.length) continue;
-    const lines: string[] = [];
+  const enough = (ranked[0]?.score ?? 0) * RELEVANT;
+  for (const { row, score } of codeRoom ? ranked : []) {
+    if (!score || score < enough) break;
+    if (!row.code?.length) continue;
+    const shown: typeof row.code = [];
     let used = JSON.stringify(row.file).length + 4;
-    for (const d of row.code) {
-      const line = `${d.line}: ${d.code}`;
-      const cost = JSON.stringify(line).length + 1;
-      if (used + cost > Math.min(room, Math.max(400, codeRoom / 4))) break;
-      lines.push(line);
+    // In a large file, declarations that match the topic must not be cut off by the ones above them.
+    const matches = (name: string) => [...terms(name)].reduce((sum, word) => sum + (wanted.get(word) ?? 0), 0);
+    for (const { d } of row.code.map(d => ({ d, score: matches(d.name) })).sort((a, b) => b.score - a.score)) {
+      const cost = JSON.stringify(`${d.line}: ${d.code}`).length + 1;
+      if (used + cost > Math.min(room, Math.max(400, codeRoom / 4))) continue;
+      shown.push(d);
       used += cost;
     }
-    if (!lines.length) continue;
-    code[row.file] = lines;
+    if (!shown.length) continue;
+    code.push([row.file, shown.sort((a, b) => a.line - b.line).map(d => `${d.line}: ${d.code}`)]);
     room -= used;
   }
-  if (Object.keys(code).length) map.code = code;
+  if (code.length) map.code = Object.fromEntries(code);
   return map;
 }
 
+const LISTS = new Set(["fs_list", "fs_read", "fs_search"]);
+/** Grants that show file names. Writing or running commands alone doesn't. */
+export const seesFiles = (tools: readonly string[] = []) => tools.some(tool => LISTS.has(tool));
+/** Grants that show what files contain. */
+export const seesCode = (tools: readonly string[] = []) => tools.includes("fs_read") || tools.includes("fs_search");
+
 /**
- * Needs a role that may read files. Planning models may not be the private ones,
+ * Needs a role that may see file names. Planning models may not be the private ones,
  * so any private task hides the project from them.
  */
-export const mayMap = (sw: SwarmRecord) => Object.values(sw.execution?.allow ?? {}).flat().some(tool => tool.startsWith("fs_")) &&
+export const mayMap = (sw: SwarmRecord) => Object.values(sw.execution?.allow ?? {}).some(seesFiles) &&
   (Boolean(sw.config.privacy?.default_private) || !Object.values(sw.tasks).some(t => t.spec.private));

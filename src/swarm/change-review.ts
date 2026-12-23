@@ -121,12 +121,16 @@ export function verify(pass: Scope, files: Source[], rows: Finding[]) {
 /** One entry per top-level declaration, for spotting names used or repeated in other groups. Types include their fields. */
 export function declarations(file: Pick<Source, "file" | "text">) {
   const lines = file.text.split(/\r?\n/);
+  const closing = lines.flatMap((line, i) => line.startsWith("}") ? [i] : []);
+  let next = 0;
   return lines.flatMap((line, i) => {
+    while (closing[next] <= i) next++;
     const name = line.length < 1000 && /^(?:export |default |async |public |pub |abstract |static )*(?:function\*?|const|let|class|interface|type|enum|def|fn|func|struct|trait) +([A-Za-z_$][\w$]{2,})/.exec(line)?.[1];
     if (!name) return [];
-    const end = /^(?:export |default |pub )*(?:interface|type|struct|enum) .*\{\s*$/.test(line)
-      ? lines.findIndex((l, j) => j > i && /^\}/.test(l)) : -1;
-    const code = end < 0 ? line.slice(0, 160) : lines.slice(i, end + 1).join("\n").slice(0, 600);
+    const block = /^(?:export |default |pub )*(?:interface|type|struct|enum) .*\{\s*$/.test(line) && next < closing.length;
+    let code = block ? line : line.slice(0, 160);
+    if (block) for (let j = i + 1; j <= closing[next] && code.length < 600; j++) code += "\n" + lines[j];
+    code = code.slice(0, 600);
     return [{ name, file: file.file, line: i + 1, code }];
   });
 }

@@ -64,17 +64,22 @@ const UNSAFE = "This workspace is locked because an earlier command may still be
 
 export class Workspace {
   private chain: Promise<unknown> = Promise.resolve();
+  private waiting = 0;
   /** Set when a command's processes could not be confirmed gone. Cleared only by a restart. */
   unsafe = false;
 
   constructor(readonly root: string, private readonly commands: Record<string, CommandSpec>, private readonly isolated = false) {}
 
+  /** A file tool, command or gate check is running or waiting, so files may be half-written. */
+  get busy() { return this.unsafe || this.waiting > 0; }
+
   /** File tools, commands and gate checks take turns, so none sees another's half-finished change. */
   exclusive<T>(fn: () => T | Promise<T>): Promise<T> {
+    this.waiting++;
     const run = this.chain.then(() => {
       if (this.unsafe) throw new Error(UNSAFE);
       return fn();
-    });
+    }).finally(() => { this.waiting--; });
     this.chain = run.catch(() => undefined);
     return run;
   }
@@ -108,12 +113,12 @@ export class Workspace {
    * open file, and its real path is checked again after opening, so swapping the
    * path between the checks and the read doesn't redirect it.
    */
-  private readRegular(target: string, label: string): Buffer {
+  private readRegular(target: string, label: string, max = MAX_FILE_BYTES, oneName = this.isolated): Buffer {
     const fd = fs.openSync(target, OPEN_FLAGS);
     try {
       const info = fs.fstatSync(fd, { bigint: true });
-      if (!info.isFile() || (this.isolated && info.nlink !== 1n)) throw new Error(`"${label}" is not a file.`);
-      if (info.size > MAX_FILE_BYTES) throw new Error(`File "${label}" exceeds ${MAX_FILE_BYTES} bytes.`);
+      if (!info.isFile() || (oneName && info.nlink !== 1n)) throw new Error(`"${label}" is not a file.`);
+      if (info.size > max) throw new Error(`File "${label}" exceeds ${max} bytes.`);
       const real = fs.realpathSync.native(target);
       if (!inside(this.root, real) || protectedPath(this.root, real) || fs.statSync(real, { bigint: true }).ino !== info.ino) {
         throw new Error(`"${label}" changed while it was being opened. Try again.`);
@@ -127,14 +132,13 @@ export class Workspace {
     }
   }
 
-  private load(input: string, max = MAX_FILE_BYTES): { target: string; data: Buffer; text: string } {
+  private load(input: string, max?: number, oneName?: boolean): { target: string; data: Buffer; text: string } {
     const target = this.resolve(input);
     const stat = fs.statSync(target, { throwIfNoEntry: false });
     if (!stat) throw new Error(`File "${input}" does not exist.`);
     // Opening a directory reports a different error on each platform.
     if (!stat.isFile()) throw new Error(`"${input}" is not a file.`);
-    if (stat.size > max) throw new Error(`File "${input}" exceeds ${max} bytes.`);
-    const data = this.readRegular(target, input);
+    const data = this.readRegular(target, input, max, oneName);
     if (data.includes(0)) throw new Error(`File "${input}" is binary.`);
     return { target, data, text: data.toString("utf8") };
   }
@@ -149,9 +153,15 @@ export class Workspace {
   }
 
   /** Contents for a gate check, without redaction or paging. */
-  readForCheck(input: string, max?: number) {
-    const { data, text } = this.load(input, max);
+  readForCheck(input: string) {
+    const { data, text } = this.load(input);
     return { text, sha256: sha256(data) };
+  }
+
+  /** Contents for a map, without redaction. Refuses hard links, whose other name may be outside the workspace. */
+  readForMap(input: string, max: number) {
+    const { data, text } = this.load(input, max, true);
+    return { text, bytes: data.length };
   }
 
   private *walk(dir: string, recursive: boolean): Generator<{ file: string; directory: boolean }> {
@@ -176,19 +186,38 @@ export class Workspace {
     return { path: this.display(target), entries, truncated };
   }
 
-  /** File paths, nearest to the top first, without the contents of skipped folders. */
-  files(limit: number, skip: ReadonlySet<string>) {
+  /**
+   * File paths, nearest to the top first. Leaves out links, whatever task copies
+   * leave out, and the contents of skipped folders. Looks at no more than
+   * `entries` names, so a huge folder can't hold up the server.
+   */
+  files(limit: number, skip: ReadonlySet<string>, entries = limit * 4) {
     const files: string[] = [];
     const folders = [this.root];
     for (const dir of folders) {
-      let entries: Array<{ file: string; directory: boolean }>;
-      try { entries = [...this.walk(dir, false)]; } catch { continue; }
-      for (const { file, directory } of entries) {
-        if (directory) {
-          if (!skip.has(path.basename(file).toLowerCase())) folders.push(file);
-        } else if (files.length >= limit) return { files, truncated: true };
-        else files.push(this.display(file));
+      const found: fs.Dirent[] = [];
+      let full = false;
+      try {
+        const open = fs.opendirSync(dir);
+        try {
+          for (let entry; (entry = open.readSync());) {
+            if (--entries < 0) { full = true; break; }
+            found.push(entry);
+          }
+        } finally { open.closeSync(); }
+        // A folder queued earlier may have been replaced by a link since.
+        if (fs.realpathSync.native(dir) !== dir) continue;
+      } catch { continue; }
+      for (const entry of found.sort((a, b) => a.name.localeCompare(b.name))) {
+        if (excludedFromCopy(entry.name)) continue;
+        if (entry.isDirectory()) {
+          if (!skip.has(entry.name.toLowerCase())) folders.push(path.join(dir, entry.name));
+        } else if (entry.isFile()) {
+          if (files.length >= limit) return { files, truncated: true };
+          files.push(this.display(path.join(dir, entry.name)));
+        }
       }
+      if (full) return { files, truncated: true };
     }
     return { files, truncated: false };
   }

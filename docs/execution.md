@@ -62,11 +62,12 @@ File contents that a specialist reads are sent to its model provider. Specialist
 
 ### What planners see
 
-In an autonomous run, the orchestrator and team leads get a short map of the workspace when they plan, as long as some role may use a file tool. Leads name the files each task changes, and keep two tasks from changing the same file unless one depends on the other.
+In an autonomous run, the orchestrator and team leads get a short map of the workspace when they plan, as long as some role may list, search or read files. Leads name the files each task changes, and keep two tasks from changing the same file unless one depends on the other.
 
 - The orchestrator gets up to 4,000 characters of file names by folder.
-- A lead whose team has a file tool gets up to 3,000 characters of file names, plus up to 5,000 characters of declarations with line numbers. Files that share words with the team's mandate come first. The map is refreshed for each round.
-- It covers up to 5,000 files and reads up to 400 of them, 256 KB each. It skips dependency and build folders, Git metadata, dotenv files and links, and removes detected secrets. Folders that don't fit are listed with a file count, in up to 600 more characters.
+- A lead whose team may list files gets up to 3,000 characters of file names. If the team may also read or search them, the lead gets up to 5,000 characters of declarations with line numbers. Files that share words with the team's mandate come first, and weak matches are left out.
+- Each planning round builds a new map. Leads that plan within a second of each other share one scan. While a file tool or command is using the workspace, the map leaves out contents it hasn't read yet.
+- It covers up to 5,000 files. Each lead can have up to 400 read, 256 KB each, and a shared scan reads up to 1,000. It skips dependency and build folders, Git metadata, dotenv files and symbolic links, doesn't read files with hard links, and removes detected secrets. Folders that don't fit are listed with a file count, in up to 600 more characters.
 
 In a small live check, `gemini-4-neon` with medium thinking planned three changes to this repository from requests that named no files. With the map, every plan named the main source file to change. Without it, every coding task told the specialist to find the files first.
 
