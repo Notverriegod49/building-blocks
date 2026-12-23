@@ -6,6 +6,8 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ### Added
 
+- A [swarm panel inside the chat](README.md#watch-a-swarm-live) for clients that support MCP Apps. The browser page opens only if no panel appears.
+
 - [Live swarm view](README.md#watch-a-swarm-live). The stdio server opens the viewer in your browser when a swarm starts and shows the agents as they work. Tool results include the link as `viewer_url`. Set `BUILDING_BLOCKS_VIEWER` to `link` or `off` to change this.
 
 - [Commands in containers](docs/execution.md#run-commands-in-a-container) with `execution.container` in the server config, using Docker or Podman. Off by default. Commands get no network, no access outside the workspace, read-only `.git` and `node_modules`, and memory, CPU and process limits.

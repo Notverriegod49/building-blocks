@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { redactData, redactSecrets } from "../security.js";
 import type { SwarmRecord } from "../types.js";
+import { panelRecord } from "./panel.js";
 
 /** "link" serves the page without opening it. */
 export type ViewerMode = "open" | "link" | "off";
@@ -15,6 +16,8 @@ export interface LiveViewerOptions {
   mode: ViewerMode;
   /** Opens a URL on the user's screen. Replaced in tests. */
   open?: (url: string) => void;
+  /** How long a chat client gets to show its panel before the browser opens instead. */
+  panelWaitMs?: number;
   log?: (message: string) => void;
 }
 
@@ -29,6 +32,8 @@ const MIN_PUSH_MS = 1000;
 /** A new page needs a moment to connect. Don't open a second one meanwhile. */
 const OPENING_MS = 15_000;
 const TITLE_CHARS = 120;
+/** Panels ask at least this often while visible. */
+const PANEL_ACTIVE_MS = 15_000;
 
 /** Desktop variables only. A browser started here would otherwise inherit provider keys. */
 const BROWSER_ENV = ["PATH", "Path", "PATHEXT", "SystemRoot", "windir", "SystemDrive", "ComSpec", "TEMP", "TMP", "TMPDIR",
@@ -60,7 +65,7 @@ export function openInBrowser(url: string, log: (message: string) => void = () =
   child.unref();
 }
 
-/** What the page shows, redacted. Prompts, reference texts and deliverables stay in the server. */
+/** What the page shows, redacted. Leaves out the fields for prompts, reference texts and deliverables. Agents can still quote them in messages. */
 export function viewerRecord(sw: SwarmRecord): unknown {
   const agent = <T extends { system_prompt?: string; review_prompt?: string }>(a: T | undefined) =>
     a && { ...a, system_prompt: undefined, review_prompt: undefined };
@@ -149,9 +154,12 @@ export class LiveViewer {
   private nextPush = 0;
   private buildMs = 0;
   private openedAt = -Infinity;
+  /** When a chat panel last asked for each swarm. */
+  private readonly panels = new Map<string, number>();
   private closed = false;
 
-  constructor(private readonly swarms: Swarms, private readonly opts: LiveViewerOptions) {
+  /** `chatPanels` says whether the MCP client declares that it can show panels. */
+  constructor(private readonly swarms: Swarms, private readonly opts: LiveViewerOptions, private readonly chatPanels = () => false) {
     this.log = opts.log ?? (message => console.error(message));
   }
 
@@ -160,7 +168,7 @@ export class LiveViewer {
     if (this.closed || this.opts.mode === "off") return;
     const started = !this.versions.has(id);
     this.versions.set(id, ++this.revision);
-    if (started) this.show().catch(() => { /* A viewer problem must not reach the swarm. */ });
+    if (started) this.show(id).catch(() => { /* A viewer problem must not reach the swarm. */ });
     this.schedule();
   }
 
@@ -168,6 +176,15 @@ export class LiveViewer {
   async url(start = false): Promise<string | undefined> {
     if (start && !this.closed) this.listening ??= this.listen();
     return this.listening;
+  }
+
+  /** The chat panel's view of a swarm, or only its version if that is still `since`. */
+  async panel(id: string, since: number): Promise<object> {
+    const version = this.versions.get(id);
+    if (version === undefined || !this.swarms.listSwarms().includes(id)) throw new Error("This swarm is not in this session.");
+    this.panels.set(id, performance.now());
+    if (version === since) return { version };
+    return { version, viewer_url: await this.listening, run: panelRecord(this.swarms.getSwarm(id)) };
   }
 
   close(): void {
@@ -180,10 +197,15 @@ export class LiveViewer {
     this.cache.clear();
   }
 
-  private async show(): Promise<void> {
+  private async show(id: string): Promise<void> {
     const url = await (this.listening ??= this.listen());
     this.prune();
     if (!url || this.closed || this.opts.mode !== "open") return;
+    // A client can declare panels and still not show one, for example until a long call returns.
+    if (this.chatPanels()) {
+      await new Promise(resolve => setTimeout(resolve, this.opts.panelWaitMs ?? 6000).unref());
+      if (this.closed || performance.now() - (this.panels.get(id) ?? -Infinity) < PANEL_ACTIVE_MS) return;
+    }
     if (this.pages.size || performance.now() - this.openedAt < OPENING_MS) return;
     this.openedAt = performance.now();
     try { (this.opts.open ?? (target => openInBrowser(target, this.log)))(url); }
@@ -283,7 +305,7 @@ export class LiveViewer {
   /** Forgets swarms that the coordinator has dropped. */
   private prune(): void {
     const known = new Set(this.swarms.listSwarms());
-    for (const id of this.versions.keys()) if (!known.has(id)) { this.versions.delete(id); this.cache.delete(id); }
+    for (const id of this.versions.keys()) if (!known.has(id)) { this.versions.delete(id); this.cache.delete(id); this.panels.delete(id); }
   }
 
   /** Newest last, as a server-sent event. */
