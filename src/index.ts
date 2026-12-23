@@ -6,6 +6,8 @@ import { createBuildingBlocksServer } from "./server.js";
 import { validateApiKeyEnvName, validateBaseUrl, validateSafeIdentifier } from "./security.js";
 import type { ModelEntry, RoleProfile } from "./types.js";
 import type { ExecutionConfig } from "./tools/workspace.js";
+import type { SwarmDefaults } from "./swarm/coordinator.js";
+import { toolSet } from "./tool-list.js";
 import { viewerMode } from "./viewer/live.js";
 
 function loadConfigFile(): {
@@ -13,12 +15,13 @@ function loadConfigFile(): {
   models?: Record<string, ModelEntry>;
   profiles?: RoleProfile[];
   execution?: ExecutionConfig;
+  defaults?: SwarmDefaults;
 } {
   const idx = process.argv.indexOf("--config");
   const configPath = idx !== -1 ? process.argv[idx + 1] : process.env.BUILDING_BLOCKS_CONFIG;
   if (!configPath) return {};
   const raw = fs.readFileSync(configPath, "utf-8");
-  const parsed = JSON.parse(raw) as { credentials?: Credential[]; swarm?: { models?: Record<string, ModelEntry> }; models?: Record<string, ModelEntry>; profiles?: RoleProfile[]; execution?: ExecutionConfig };
+  const parsed = JSON.parse(raw) as { credentials?: Credential[]; swarm?: { models?: Record<string, ModelEntry> }; models?: Record<string, ModelEntry>; profiles?: RoleProfile[]; execution?: ExecutionConfig; defaults?: SwarmDefaults };
   const models = parsed.swarm?.models ?? parsed.models;
   if (models) {
     for (const [alias, entry] of Object.entries(models)) {
@@ -30,7 +33,16 @@ function loadConfigFile(): {
       if (urlErr) throw new Error(`Config error for model "${alias}": ${urlErr}`);
     }
   }
+  const bindings = parsed.defaults?.model_bindings;
+  if (bindings) {
+    if (!bindings.tiers?.specialist) throw new Error("Config error: defaults.model_bindings needs tiers.specialist.");
+    const aliases = [...Object.values(bindings.tiers), ...Object.values(bindings.roles ?? {}), ...Object.values(bindings.teams ?? {}).flatMap((t) => Object.values(t))];
+    for (const alias of aliases) {
+      if (alias && alias !== "host" && !Object.hasOwn(models ?? {}, alias)) throw new Error(`Config error: defaults.model_bindings names "${alias}", which isn't in models.`);
+    }
+  }
   return {
+    defaults: parsed.defaults,
     models,
     credentials: parsed.credentials,
     profiles: parsed.profiles,
@@ -58,6 +70,8 @@ async function main() {
     initialModels: cfg.models,
     execution: cfg.execution,
     viewer: { mode: viewerMode() },
+    tools: toolSet(),
+    defaults: cfg.defaults,
   });
 
   if (cfg.profiles) {

@@ -117,6 +117,13 @@ export function isInterruptedTask(task: TaskRecord): boolean {
   );
 }
 
+/** Operator choices for swarms that don't set their own. */
+export interface SwarmDefaults {
+  model_bindings?: SwarmConfig["model_bindings"];
+  budgets?: Partial<NonNullable<SwarmConfig["budgets"]>>;
+  limits?: Partial<NonNullable<SwarmConfig["limits"]>>;
+}
+
 export class SwarmCoordinator {
   private readonly approvalKeys = approvers();
   /** Set by an autonomous run, which can pay for an answer. Host-driven runs have none. */
@@ -165,6 +172,10 @@ export class SwarmCoordinator {
     roles: {},
   };
 
+  private readonly defaults: SwarmDefaults;
+  /** Whether the connected app runs model calls for this server. Many don't. */
+  readonly hostCanRun: () => boolean;
+
   constructor(opts: {
     adapters: AdapterRegistry;
     inheritAdapter?: InheritAdapter;
@@ -172,7 +183,10 @@ export class SwarmCoordinator {
     initialModels?: Record<string, ModelEntry>;
     /** Operator settings for workspaces and commands. Execution is off without them. */
     execution?: ExecutionConfig;
+    defaults?: SwarmDefaults;
   }) {
+    this.defaults = opts.defaults ?? {};
+    this.hostCanRun = () => opts.inheritAdapter?.supportsSampling() ?? false;
     if (opts.execution) this.execution = new ExecutionRuntime(opts.execution);
     this.adapters = opts.adapters;
     this.profiles = opts.profiles ?? new ProfileRegistry();
@@ -433,6 +447,16 @@ export class SwarmCoordinator {
     if (input.minimum_gate_trust !== undefined && !["executable", "executable_or_human"].includes(input.minimum_gate_trust)) {
       throw new Error("Invalid minimum_gate_trust.");
     }
+    if (!input.specialist_model && !input.model_bindings) {
+      const bindings = this.defaults.model_bindings ?? (this.hostCanRun() ? { tiers: { orchestrator: "host", team_lead: "host", specialist: "host" } } : undefined);
+      if (!bindings) {
+        throw new Error("Which model should do the work? A swarm requires either `specialist_model` (shorthand) or both `models` and `model_bindings`. " +
+          "To set this once for every swarm, the operator can add `defaults.model_bindings` to the server config file.");
+      }
+      input = { ...input, model_bindings: structuredClone(bindings) };
+    }
+    input = { ...input, budgets: { ...this.defaults.budgets, ...input.budgets } as SwarmConfig["budgets"], limits: { ...this.defaults.limits, ...input.limits } as SwarmConfig["limits"] };
+    if (!Object.keys(input.budgets!).length) input.budgets = undefined;
     const mergedModels = { ...this.globalModels, ...(input.models ?? {}) };
     const config = normalizeSwarmConfig({
       review_policy: input.review_policy,

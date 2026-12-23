@@ -276,6 +276,27 @@ Pass `--config <path>` or set `BUILDING_BLOCKS_CONFIG` to a JSON file containing
 node dist/index.js --config ./swarm.config.json
 ```
 
+#### Start swarms with only a request
+
+Add `defaults` to the same file, and swarms that don't name their own models use these. Values in a call replace them one by one.
+
+```json
+{
+  "models": { "main": { "provider": "anthropic", "model": "<model-id>", "api_key_env": "ANTHROPIC_API_KEY" } },
+  "defaults": {
+    "model_bindings": { "tiers": { "orchestrator": "main", "team_lead": "main", "specialist": "main" } },
+    "budgets": { "token_budget_total": 300000, "cost_ceiling": 10 },
+    "limits": { "max_concurrent_specialists": 8 }
+  }
+}
+```
+
+Then `swarm_run_autonomous` needs only `{ "request": "..." }`. Without defaults, a client that supports MCP sampling runs every tier on its own model. Many clients don't. There, `specialist_model` alone is enough for an autonomous run, because that model also plans and leads.
+
+#### Spend fewer tokens on tool definitions
+
+A client may load every tool definition into the conversation. All 22 take about 7,800 tokens. If you only use autonomous runs, set `BUILDING_BLOCKS_TOOLS=autonomous` to list the 10 tools they need, about 4,500 tokens. This hides the other tools but isn't a permission setting.
+
 #### Approve a custom provider
 
 Each credential is bound to an origin (scheme, host and port). The built-in pairs are `OPENAI_API_KEY` with `https://api.openai.com`, `ANTHROPIC_API_KEY` with `https://api.anthropic.com` and `GOOGLE_API_KEY` with `https://generativelanguage.googleapis.com`.
