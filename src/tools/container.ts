@@ -17,6 +17,11 @@ export interface ContainerConfig {
   /** User inside the container, for example "0:0" for a rootless Docker daemon. */
   user?: string;
 }
+export const inside = (parent: string, child: string) => {
+  const rel = path.relative(parent, child);
+  return rel === "" || (!rel.startsWith(`..${path.sep}`) && rel !== ".." && !path.isAbsolute(rel));
+};
+
 export type ContainerSettings = Required<Omit<ContainerConfig, "user">> & Pick<ContainerConfig, "user">;
 
 const KEYS = ["image", "engine", "network", "memory", "cpus", "pids", "user"];
@@ -73,18 +78,19 @@ export function containerArgs(c: ContainerSettings, name: string, root: string, 
 export const containerName = () => "bb-" + randomUUID();
 
 /**
- * Find the engine in an absolute PATH folder outside the workspace. Windows
- * would otherwise look in the working directory first, where an agent could
- * have put a program with the same name.
+ * Find the engine in an absolute PATH folder, but never in a folder agents can
+ * write to. Windows would otherwise look in the working directory first, where
+ * an agent could have put a program with the same name.
  */
-export function findEngine(engine: string, root: string, PATH = process.env.PATH ?? ""): string | undefined {
+export function findEngine(engine: string, agentFolders: string[], PATH = process.env.PATH ?? ""): string | undefined {
+  const reachable = (file: string) => agentFolders.some(folder => inside(folder, file));
   for (const dir of PATH.split(path.delimiter)) {
-    const rel = path.relative(root, dir);
-    if (!path.isAbsolute(dir) || rel === "" || !(rel.startsWith("..") || path.isAbsolute(rel))) continue;
+    if (!path.isAbsolute(dir)) continue;
     const file = path.join(dir, process.platform === "win32" ? engine + ".exe" : engine);
     try {
       fs.accessSync(file, fs.constants.X_OK);
-      if (fs.statSync(file).isFile()) return file;
+      // Return the name as found, because some programs act on the name they were started with.
+      if (fs.statSync(file).isFile() && !reachable(file) && !reachable(fs.realpathSync.native(file))) return file;
     } catch { /* Not in this folder. */ }
   }
   return undefined;
@@ -93,8 +99,9 @@ export function findEngine(engine: string, root: string, PATH = process.env.PATH
 /**
  * Remove a container once its client has ended. False means the engine didn't
  * confirm it is gone. The client asks for a container and only then starts it,
- * so one that doesn't exist yet can never start. The second look removes one
- * that the engine was still creating.
+ * so one that doesn't exist yet can never start. The second look usually
+ * removes one that the engine was still creating. If creating takes longer, a
+ * container that never ran stays behind.
  */
 export async function removeContainer(engine: string, name: string, env: NodeJS.ProcessEnv): Promise<boolean> {
   const remove = () => new Promise<"removed" | "absent" | "failed">(resolve => {

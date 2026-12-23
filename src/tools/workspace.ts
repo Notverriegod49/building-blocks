@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { redactSecrets } from "../security.js";
 import { runCommand, type CommandResult, type CommandSpec } from "./command.js";
-import { containerSettings, type ContainerConfig, type ContainerSettings, type Mount } from "./container.js";
+import { containerSettings, inside, type ContainerConfig, type ContainerSettings, type Mount } from "./container.js";
 
 /** Operator-owned settings from the server config file. Never accepted from a tool call. */
 export interface ExecutionConfig {
@@ -29,10 +29,7 @@ const OPEN_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.
 
 export const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
 
-export const inside = (parent: string, child: string) => {
-  const rel = path.relative(parent, child);
-  return rel === "" || (!rel.startsWith(`..${path.sep}`) && rel !== ".." && !path.isAbsolute(rel));
-};
+export { inside };
 
 /**
  * Git metadata can execute code on the host (hooks, config), and dotenv files
@@ -73,7 +70,7 @@ export class Workspace {
   unsafe = false;
 
   constructor(readonly root: string, private readonly commands: Record<string, CommandSpec>, private readonly isolated = false,
-    private readonly container?: ContainerSettings, private readonly modules?: string) {}
+    private readonly container?: ContainerSettings & { executionRoot: string }, private readonly modules?: string) {}
 
   /** A file tool, command or gate check is running or waiting, so files may be half-written. */
   get busy() { return this.unsafe || this.waiting > 0; }
@@ -354,7 +351,7 @@ export class Workspace {
       const at = readonly.find(m => m.target === "node_modules");
       if (at) at.source = this.modules;
     }
-    return { settings: this.container, readonly };
+    return { settings: this.container, readonly, agentFolders: [this.container.executionRoot] };
   }
 
   async run(name: string, signal?: AbortSignal): Promise<CommandResult> {
@@ -389,7 +386,7 @@ export function page(text: string, offset = 0, limit = MAX_READ_CHARS) {
 export class ExecutionRuntime {
   readonly root: string;
   readonly commands: Record<string, CommandSpec>;
-  readonly container?: ContainerSettings;
+  readonly container?: ContainerSettings & { executionRoot: string };
   private readonly open = new Map<string, Workspace>();
 
   constructor(config: ExecutionConfig) {
@@ -398,7 +395,7 @@ export class ExecutionRuntime {
     }
     if (!fs.statSync(config.root, { throwIfNoEntry: false })?.isDirectory()) throw new Error("execution.root must be an existing directory.");
     this.root = fs.realpathSync.native(config.root);
-    if (config.container !== undefined) this.container = containerSettings(config.container);
+    if (config.container !== undefined) this.container = { ...containerSettings(config.container), executionRoot: this.root };
     this.commands = Object.create(null) as Record<string, CommandSpec>;
     for (const [name, spec] of Object.entries(config.commands ?? {})) {
       if (!NAME.test(name)) throw new Error(`Invalid execution command name "${name}".`);

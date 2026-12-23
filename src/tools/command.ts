@@ -64,10 +64,10 @@ function killTree(child: ChildProcess): Promise<boolean> {
 
 /** Run a fixed argv without a shell. Resolves for every outcome. */
 export function runCommand(spec: CommandSpec, cwd: string, signal?: AbortSignal,
-    container?: { settings: ContainerSettings; readonly: Mount[] }): Promise<CommandResult> {
+    container?: { settings: ContainerSettings; readonly: Mount[]; agentFolders: string[] }): Promise<CommandResult> {
   const started = Date.now();
   const name = container && containerName();
-  const engine = container && findEngine(container.settings.engine, cwd);
+  const engine = container && findEngine(container.settings.engine, [cwd, ...container.agentFolders]);
   const env = commandEnv(Boolean(container));
   let argv = spec.argv;
   if (container) {

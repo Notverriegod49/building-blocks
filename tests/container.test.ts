@@ -81,18 +81,19 @@ describe("commands with a container configured", () => {
   it("look for the engine only in absolute folders outside the workspace", t => {
     const root = folder(t), app = path.join(root, "app"), bin = path.join(root, "bin");
     const program = process.platform === "win32" ? "docker.exe" : "docker";
-    for (const dir of [app, path.join(app, "tools"), bin]) {
+    for (const dir of [app, path.join(app, "tools"), path.join(app, "..tools"), bin]) {
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(path.join(dir, program), "", { mode: 0o755 });
     }
-    const PATH = [".", "", path.relative(process.cwd(), bin), app, path.join(app, "tools")];
-    assert.equal(findEngine("docker", app, PATH.join(path.delimiter)), undefined);
-    assert.equal(findEngine("docker", app, [...PATH, bin].join(path.delimiter)), path.join(bin, program));
+    const PATH = [".", "", path.relative(process.cwd(), bin), app, path.join(app, "tools"), path.join(app, "..tools"), path.join(root, "link")];
+    fs.symlinkSync(path.join(app, "tools"), path.join(root, "link"), "junction");
+    assert.equal(findEngine("docker", [app], PATH.join(path.delimiter)), undefined);
+    assert.equal(findEngine("docker", [app, root], bin), undefined);
+    assert.equal(findEngine("docker", [app], [...PATH, bin].join(path.delimiter)), path.join(bin, program));
   });
 
   it("lock the workspace when a container can't be confirmed gone", { skip: process.platform === "win32" && "needs a script as the engine" }, async t => {
-    const root = folder(t), bin = path.join(root, "bin"), PATH = process.env.PATH;
-    fs.mkdirSync(bin);
+    const root = folder(t), bin = path.join(folder(t), "app"), PATH = process.env.PATH;
     fs.writeFileSync(path.join(bin, "docker"), '#!/bin/sh\nif [ "$1" = rm ]; then echo "cannot reach the engine" >&2; exit 1; fi\nexec sleep 30\n', { mode: 0o755 });
     process.env.PATH = bin + path.delimiter + PATH;
     t.after(() => { process.env.PATH = PATH; });
