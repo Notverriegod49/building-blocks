@@ -1235,14 +1235,16 @@ describe("local pull request output", () => {
 
   it("delivers autonomously with inert prose, disabled hooks and recovery after a ref update", async t => {
     const env = repo(t, { onIntegrate: () => ({ action: "deliver", rationale: "done", gate_results: [],
-      pull_request: { title: "Example @team", summary: "Fix src/a_b.mjs and/or tests. Closes #23, GH-24, https://github.com/o/r/issues/25\n## Checks\n- Passed: <script> @evil ``` C:\\private\\file" } }) });
+      pull_request: { title: "Example @@team ##42", summary: "- Fix src/a_b.mjs and/or tests. Closes #23, GH-24, https://github.com/o/r/issues/25 \"/home/Jane Doe/private\" ~/private ##26 @@evil\n## Checks\n- Passed: <script> @evil ``` C:\\private\\file" } }) });
     const { git, cwd, execution } = env;
     const hook = path.join(cwd, ".git/hooks/reference-transaction");
     fs.writeFileSync(hook, "#!/bin/sh\necho ran > hook-ran\nexit 1\n", { mode: 0o755 });
     const run = await env.auto({ init: { ...env.init, execution, checkpoint_path: crypto.randomUUID() + ".json" } });
-    const pr = run.pull_request!;
+    const pr = run.final!.pull_request!;
     assert.ok(pr?.commit, JSON.stringify(pr ?? run.failure_reason));
-    assert.equal(pr.title, "Example team");
+    assert.equal(pr.title, "Example team 42");
+    assert.match(pr.body!, /^\\- Fix/m);
+    assert.equal(run.pull_request!.body, undefined);
     assert.match(pr.body!, /Fix src\/a\\_b\.mjs and\/or tests/);
     assert.doesNotMatch(pr.body!, /@\w|(?<!\\)<|private|#2|GH-2|:\/\/|```/);
     assert.equal(pr.body!.match(/^## Checks/gm)?.length, 1);
@@ -1268,7 +1270,7 @@ describe("local pull request output", () => {
     assert.equal(env.coordinator.terminateSwarm(swarm_id, "stop").pull_request, undefined);
   });
 
-  for (const reason of ["identity", "HEAD", "secret", "protected", "partial", "exists", "nothing"]) it("reports " + reason, async t => {
+  for (const reason of ["identity", "HEAD", "secret", "secret in UTF-16", "protected", "partial", "exists", "exists, then edited", "nothing"]) it("reports " + reason, async t => {
     const env = repo(t);
     const { coordinator, git, execution } = env;
     const { swarm_id, dispatch } = await env.manual({ ...execution, required_gates: [] });
@@ -1276,14 +1278,25 @@ describe("local pull request output", () => {
     await coordinator.reviewTask({ swarm_id, task_id: task.task_id, verdict: "accept" });
     if (reason === "identity") git("config", "--unset", "user.email");
     if (reason === "HEAD") git("commit", "--allow-empty", "-qm", "move");
-    if (reason === "exists") git("branch", execution.pull_request.branch);
+    if (reason.startsWith("exists")) git("branch", execution.pull_request.branch);
     if (reason === "secret") fs.writeFileSync(env.file("token"), "sk-123456789abcdef");
+    if (reason === "secret in UTF-16") {
+      fs.writeFileSync(env.file(".gitattributes"), "token working-tree-encoding=UTF-16LE\n");
+      fs.writeFileSync(env.file("token"), "sk-123456789abcdef", "utf16le");
+    }
     if (reason === "protected") fs.writeFileSync(env.file(".env.local"), "x");
     if (reason === "nothing") fs.writeFileSync(env.file("add.mjs"), BROKEN);
     const final = reason === "partial" ? coordinator.terminateSwarm(swarm_id, "stop") : await coordinator.checkAndMerge({ swarm_id });
-    assert.match(final.pull_request!.problem!, new RegExp(reason, "i"));
+    assert.match(final.pull_request!.problem!, new RegExp(reason.split(/,| in/)[0], "i"));
     assert.doesNotMatch(JSON.stringify(final.pull_request), /123456789/);
-    assert.equal(git("branch", "--list", "swarm/*"), reason === "exists" ? execution.pull_request.branch : "");
+    assert.equal(git("branch", "--list", "swarm/*"), reason.startsWith("exists") ? execution.pull_request.branch : "");
+    if (reason.startsWith("exists")) {
+      git("branch", "-D", execution.pull_request.branch);
+      if (reason !== "exists") fs.appendFileSync(env.file("add.mjs"), "// unchecked");
+      const retry = (await coordinator.checkAndMerge({ swarm_id })).pull_request!;
+      if (reason === "exists") assert.ok(retry.commit, retry.problem);
+      else assert.match(retry.problem!, /changed since delivery/);
+    }
     if (reason === "identity") {
       git("config", "user.email", "me@example.org");
       assert.ok((await coordinator.checkAndMerge({ swarm_id })).pull_request?.commit);

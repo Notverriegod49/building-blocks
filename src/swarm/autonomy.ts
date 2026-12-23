@@ -4,6 +4,7 @@ import { estimateRequestTokens } from "../adapters/base.js";
 import { NoCapableModelError } from "../routing/router.js";
 import { checkReviewer, reviewPolicy, reviewAliases, ReviewUnavailable } from "./review.js";
 import type { ProducedBy } from "../types.js";
+import { withoutBody } from "./pull-request.js";
 import { deliveryState, type PartialDelivery } from "./partial.js";
 import { ForbiddenDecision, InvalidDecision } from "../decision-errors.js";
 import crypto from "node:crypto";
@@ -2207,7 +2208,7 @@ function buildResult(
     pending_human_gates: pendingHumanGates(sw, state),
     gate_results: state.last_gate_results ?? sw.final?.gate_results ?? null,
     minimum_gate_trust: sw.config.minimum_gate_trust,
-    ...(sw.final?.pull_request && { pull_request: sw.final.pull_request }),
+    ...(sw.final?.pull_request && { pull_request: withoutBody(sw.final.pull_request) }),
     ...deliveryState(sw),
     decision_retries: state.decision_retries ?? 0,
     final: sw.final ?? null,

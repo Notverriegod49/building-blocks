@@ -1,7 +1,8 @@
-import { execFileSync } from "node:child_process";
-import fs from "node:fs";
+import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 import type { FinalDeliverable, SwarmRecord } from "../types.js";
 import { redactSecrets } from "../security.js";
 import { inside, isProtected, type ExecutionRuntime } from "../tools/workspace.js";
@@ -9,78 +10,77 @@ import { fileOwners, report } from "./change-review.js";
 import { getAutonomyState } from "./autonomy-runtime.js";
 
 class Problem extends Error {}
-type Git = (args: string[], input?: string) => string;
+type Git = { (args: string[], input?: string): Promise<string>; raw(args: string[], input?: string): Promise<Buffer> };
 
-function repository<T>(runtime: ExecutionRuntime, workspace: string, fn: (git: Git, root: string) => T): T {
+async function repository<T>(runtime: ExecutionRuntime, workspace: string, fn: (git: Git) => Promise<T>): Promise<T> {
   const cwd = runtime.workspace(workspace).root;
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bb-git-"));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "bb-git-"));
   try {
     const hooks = path.join(dir, "hooks");
-    fs.mkdirSync(hooks);
+    await fs.mkdir(hooks);
     const env: NodeJS.ProcessEnv = {};
     for (const key of ["PATH", "SystemRoot", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP",
       "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL",
       "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"]) env[key] = process.env[key];
     Object.assign(env, { GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0",
       GIT_ALLOW_PROTOCOL: "", GIT_ASKPASS: "", GIT_EDITOR: "", GCM_INTERACTIVE: "never" });
-    const git: Git = (args, input) => {
-      try {
-        return execFileSync("git", ["-c", "core.hooksPath=" + hooks, "-c", "core.fsmonitor=false",
+    const raw: Git["raw"] = (args, input) => new Promise((resolve, reject) => {
+      // Status reads the real index with optional writes disabled. All other index operations are private.
+      const index = args[0] === "status" ? {} : { GIT_INDEX_FILE: path.join(dir, "index") };
+      const child = execFile("git", ["-c", "core.hooksPath=" + hooks, "-c", "core.fsmonitor=false",
           "-c", "core.splitIndex=false", "-c", "gc.auto=0", "-c", "commit.gpgSign=false",
           "-c", "user.useConfigOnly=true", ...args], {
-          cwd, env, input: input ?? "", windowsHide: true, timeout: 30000, maxBuffer: 64 << 20,
-          stdio: "pipe", encoding: "utf8",
-        });
-      } catch { throw new Problem("Git " + args[0] + " failed. Check Git installation and repository settings."); }
-    };
+        cwd, env: { ...env, ...index }, windowsHide: true, timeout: 60000, maxBuffer: 256 << 20, encoding: "buffer",
+      }, (err, out) => err ? reject(new Problem("Git " + args[0] + " failed. Check Git installation and repository settings.")) : resolve(out));
+      child.stdin?.on("error", () => undefined);
+      child.stdin?.end(input ?? "");
+    });
+    const git: Git = Object.assign(async (args: string[], input?: string) => (await raw(args, input)).toString(), { raw });
     let root;
-    try { root = fs.realpathSync.native(git(["rev-parse", "--show-toplevel"]).trimEnd()); }
+    try { root = await fs.realpath((await git(["rev-parse", "--show-toplevel"])).trimEnd()); }
     catch { throw new Problem("The workspace requires a Git repository with Git on PATH."); }
     if (!inside(runtime.root, root) || !inside(root, cwd)) throw new Problem("Git repository must be within the execution root.");
-    // Status reads the real index with optional writes disabled. All other index operations are private.
-    const privateGit: Git = (args, input) => {
-      if (args[0] !== "status") env.GIT_INDEX_FILE = path.join(dir, "index");
-      else delete env.GIT_INDEX_FILE;
-      return git(args, input);
-    };
-    return fn(privateGit, root);
-  } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }); }
+    return await fn(git);
+  } finally { await fs.rm(dir, { recursive: true, force: true, maxRetries: 3 }); }
 }
 
-function branchTip(git: Git, branch: string) {
+async function branchTip(git: Git, branch: string) {
   if (!branch || branch.startsWith("-") || redactSecrets(branch) !== branch) throw new Problem("Invalid branch name.");
   const ref = "refs/heads/" + branch;
-  try { git(["check-ref-format", ref]); } catch { throw new Problem("Invalid branch name."); }
-  return git(["for-each-ref", "--format=%(objectname)", ref]).trim();
+  try { await git(["check-ref-format", ref]); } catch { throw new Problem("Invalid branch name."); }
+  return (await git(["for-each-ref", "--format=%(objectname)", ref])).trim();
 }
 
 export function startBranch(runtime: ExecutionRuntime, workspace: string, branch: string) {
-  return repository(runtime, workspace, git => {
-    if (branchTip(git, branch)) throw new Problem("Branch already exists. Choose a new branch.");
-    if (git(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none", "--", "."]))
+  return repository(runtime, workspace, async git => {
+    if (await branchTip(git, branch)) throw new Problem("Branch already exists. Choose a new branch.");
+    if (await git(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none", "--", "."]))
       throw new Problem("Start with a clean workspace. Commit or remove uncommitted and untracked changes first.");
-    if (git(["config", "--type=bool", "--default=false", "--get", "core.sparseCheckout"]).trim() === "true")
+    if ((await git(["config", "--type=bool", "--default=false", "--get", "core.sparseCheckout"])).trim() === "true")
       throw new Problem("Sparse checkouts aren't supported, because missing files would look deleted.");
-    return { branch, base: git(["rev-parse", "--verify", "HEAD^{commit}"]).trim() };
+    return { branch, base: (await git(["rev-parse", "--verify", "HEAD^{commit}"])).trim() };
   });
 }
 
-const LOCAL_PATH = /(?:\b[a-z]:[\\/]|\\\\|file:\/\/|(?<![\w.~/:-])\/(?:home|Users|root|tmp|var|private|mnt|opt|etc|usr|srv)\/)[^\s"'`)\]>,;]*/gi;
+const QUOTED_PATH = /(["'`])(?:[a-z]:[\\/]|\\\\|file:\/\/|~?\/)[^"'`\n]*\1/gi;
+const LOCAL_PATH = /(?:\b[a-z]:[\\/]|\\\\|file:\/\/|(?<![\w~])~[\\/]|(?<![\w.~/:-])\/(?:home|Users|root|tmp|var|private|mnt|opt|etc|usr|srv)\/)[^\s"'`)\]>,;]*/gi;
 
 /** Untrusted text on one line, without secrets, local paths or control characters. */
 function flat(value: string, limit: number) {
-  return redactSecrets(value).replace(LOCAL_PATH, "[local path]").replace(/[\p{C}\p{Z}\s]+/gu, " ").trim().slice(0, limit);
+  return redactSecrets(value).replaceAll(os.homedir(), "~").replace(QUOTED_PATH, "[local path]").replace(LOCAL_PATH, "[local path]").replace(/[\p{C}\p{Z}\s]+/gu, " ").trim().slice(0, limit);
 }
 
 /** For titles and commit messages. Can't mention anyone or refer to an issue. */
 function plain(value: string, limit = 240) {
-  return flat(value, limit).replace(/@(?=\w)/g, "").replace(/#(?=\d)/g, "").replace(/\bGH-(?=\d)/gi, "GH ").replace(/:\/\//g, ":");
+  return flat(value, limit).replace(/@/g, "").replace(/#+(?=\d)/g, "").replace(/\bGH-(?=\d)/gi, "GH ").replace(/:\/\//g, ":");
 }
 
 /** For the description. Escaped, so it can't add structure, HTML, mentions or issue references. */
 function prose(value: string, limit = 240) {
   return flat(value, limit).replace(/[\\`*_{}[\]<>#|~&$!]/g, "\\$&")
-    .replace(/@|#(?=\d)|\bGH-(?=\d)|:(?=\/\/)/gi, "$&&#8203;");
+    .replace(/@|#(?=\d)|\bGH-(?=\d)|:(?=\/\/)/gi, "$&&#8203;")
+    // At the start of a line these would open a list or a rule.
+    .replace(/^[-+=]/, "\\$&").replace(/^(\d+)([.)])/, "$1\\$2");
 }
 const code = (value: string) => "`" + flat(value, 160).replace(/`/g, "'") + "`";
 
@@ -129,15 +129,35 @@ function teamMessage(final: FinalDeliverable, team: string) {
   return subject + (tasks.length > 1 ? "\n\n" + tasks.slice(0, 20).map(o => "- " + plain(o)).join("\n") : "");
 }
 
-export function publishBranch(runtime: ExecutionRuntime, sw: SwarmRecord, final: FinalDeliverable, save: () => void, draft?: Draft) {
+/** Results that travel often leave out the long description. It stays in the delivery itself. */
+export function withoutBody(pr: FinalDeliverable["pull_request"]) {
+  return pr && { ...pr, body: undefined };
+}
+
+/**
+ * The caller holds the workspace lock from delivery until this settles. A retry must
+ * match the tree recorded at delivery, because later edits were never checked.
+ */
+export async function publishBranch(runtime: ExecutionRuntime, sw: SwarmRecord, final: FinalDeliverable, save: () => void,
+    opts: { retry?: boolean; draft?: Draft } = {}) {
   const state = sw.git_output!;
   const { branch, base } = state;
   const previous = final.pull_request;
-  const result = final.pull_request = { branch, base, ...(previous?.body ? { title: previous.title, body: previous.body } : describe(sw, final, draft)) } as NonNullable<FinalDeliverable["pull_request"]>;
+  const result = final.pull_request = { branch, base, ...(previous?.body ? { title: previous.title, body: previous.body } : describe(sw, final, opts.draft)) } as NonNullable<FinalDeliverable["pull_request"]>;
+  // Until this settles, status and saved state must not look finished.
+  result.problem = "Branch creation pending. Retry swarm_merge.";
+  let problem: string | undefined;
   try {
     const workspace = sw.execution!.workspace;
-    repository(runtime, workspace, (git, root) => {
-      const tip = branchTip(git, branch);
+    await repository(runtime, workspace, async git => {
+      const prefix = (await git(["rev-parse", "--show-prefix"])).slice(0, -1);
+      if (opts.retry && !state.tree) throw new Problem("The delivered files were never recorded, so later edits can't be ruled out. Commit the work yourself.");
+      await git(["read-tree", base]);
+      await git(["add", "-A", "--", "."]);
+      const tree = (await git(["write-tree"])).trim();
+      if (state.tree && state.tree !== tree) throw new Problem("Workspace changed since delivery.");
+      state.tree = tree;
+      const tip = await branchTip(git, branch);
       if (tip) {
         if (tip === state.pending && previous?.commits?.at(-1) === tip) {
           Object.assign(result, { commits: previous.commits, files: previous.files, commit: tip });
@@ -145,21 +165,16 @@ export function publishBranch(runtime: ExecutionRuntime, sw: SwarmRecord, final:
         }
         throw new Problem("Branch already exists. No ref was overwritten.");
       }
-      const checkHead = () => {
-        if (git(["rev-parse", "--verify", "HEAD"]).trim() !== base) throw new Problem("HEAD moved from the recorded base.");
+      const checkHead = async () => {
+        if ((await git(["rev-parse", "--verify", "HEAD"])).trim() !== base) throw new Problem("HEAD moved from the recorded base.");
       };
-      checkHead();
-      const prefix = git(["rev-parse", "--show-prefix"]).slice(0, -1);
-      git(["read-tree", base]);
-      git(["add", "-A", "--", "."]);
-      const tree = git(["write-tree"]).trim();
-      if (state.tree && state.tree !== tree) throw new Problem("Workspace changed since delivery.");
-      state.tree = tree;
-      const raw = git(["diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", base, "--", "."]).split("\0");
+      await checkHead();
+      const raw = (await git(["diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", base, "--", "."])).split("\0");
       if (!raw[0]) throw new Problem("Nothing changed in the workspace.");
       const owners = fileOwners(sw);
       const groups = new Map<string, string[]>(final.integration_order.map(id => [id, []]));
       const remaining: string[] = [];
+      const blobs: { oid: string; file: string }[] = [];
       for (let i = 0; i < raw.length - 1; i += 2) {
         const [, mode, , oid] = raw[i].split(" ");
         const name = raw[i + 1];
@@ -168,39 +183,49 @@ export function publishBranch(runtime: ExecutionRuntime, sw: SwarmRecord, final:
         if (name.split("/").some(isProtected)) throw new Problem("Protected path: " + redactSecrets(file));
         if (mode !== "000000") {
           if (mode === "160000") throw new Problem("Unsupported nested repository: " + redactSecrets(file));
-          // The workspace is locked, so this is what git add read. One process per file would be slow.
-          const full = path.join(root, name);
-          const source = fs.lstatSync(full).isSymbolicLink() ? fs.readlinkSync(full) : fs.readFileSync(full, "utf8");
-          if (redactSecrets(source) !== source)
-            throw new Problem("Possible secret in " + redactSecrets(file));
+          blobs.push({ oid, file });
         }
         const owner = sw.tasks[owners.get(file) ?? ""];
         const group = owner?.status === "accepted" && groups.get(owner.team_id) || remaining;
         group.push(mode + " " + oid + "\t" + name + "\0");
       }
-      try { for (const role of ["AUTHOR", "COMMITTER"]) git(["var", "GIT_" + role + "_IDENT"]); }
+      // Check what will be committed, after filters and encodings. One process reads every blob.
+      const content = await git.raw(["cat-file", "--batch"], blobs.map(b => b.oid + "\n").join(""));
+      let at = 0;
+      for (const { file } of blobs) {
+        const start = content.indexOf(10, at) + 1;
+        const size = Number(content.subarray(at, start).toString().split(" ")[2]);
+        if (!start || !Number.isSafeInteger(size)) throw new Problem("Could not read " + redactSecrets(file));
+        // Without NULs, UTF-16 text matches too.
+        const text = content.subarray(start, at = start + size).toString().replaceAll("\0", "");
+        at++;
+        if (redactSecrets(text) !== text) throw new Problem("Possible secret in " + redactSecrets(file));
+        await setImmediate();
+      }
+      try { for (const role of ["AUTHOR", "COMMITTER"]) await git(["var", "GIT_" + role + "_IDENT"]); }
       catch { throw new Problem("Configure your Git identity (user.name and user.email)."); }
-      git(["read-tree", base]);
+      await git(["read-tree", base]);
       let parent = base;
       const commits: string[] = [];
-      function commit(entries: string[], subject: string) {
+      async function commit(entries: string[], subject: string) {
         if (!entries.length) return;
-        git(["update-index", "-z", "--index-info"], entries.join(""));
-        parent = git(["commit-tree", git(["write-tree"]).trim(), "-p", parent], subject + "\n").trim();
+        await git(["update-index", "-z", "--index-info"], entries.join(""));
+        parent = (await git(["commit-tree", (await git(["write-tree"])).trim(), "-p", parent], subject + "\n")).trim();
         commits.push(parent);
       }
-      for (const [team, entries] of groups) commit(entries, teamMessage(final, team));
-      commit(remaining, "Include remaining workspace changes");
-      if (git(["write-tree"]).trim() !== tree) throw new Problem("Commit tree differs from the delivered workspace.");
+      for (const [team, entries] of groups) await commit(entries, teamMessage(final, team));
+      await commit(remaining, "Include remaining workspace changes");
+      if ((await git(["write-tree"])).trim() !== tree) throw new Problem("Commit tree differs from the delivered workspace.");
       state.pending = parent;
-      Object.assign(result, { commits, files: (raw.length - 1) / 2, problem: "Branch creation pending. Retry swarm_merge." });
+      Object.assign(result, { commits, files: (raw.length - 1) / 2 });
       save();
-      checkHead();
-      git(["update-ref", "--no-deref", "refs/heads/" + branch, parent, "0".repeat(base.length)]);
+      await checkHead();
+      await git(["update-ref", "--no-deref", "refs/heads/" + branch, parent, "0".repeat(base.length)]);
       result.commit = parent;
-      delete result.problem;
     });
   } catch (e) {
-    result.problem = e instanceof Problem ? e.message : "Could not prepare local Git output.";
+    problem = e instanceof Problem ? e.message : "Could not prepare local Git output.";
   }
+  if (problem) result.problem = problem;
+  else delete result.problem;
 }

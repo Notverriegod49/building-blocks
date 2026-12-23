@@ -12,6 +12,7 @@ import { budgetTrackerOptionsFromConfig } from "./routing/pipeline.js";
 import { VERSION } from "./version.js";
 import type { ExecutionConfig } from "./tools/workspace.js";
 import { findArtifact } from "./tools/specialist-tools.js";
+import { withoutBody } from "./swarm/pull-request.js";
 import type { FinalDeliverable, BudgetConfig, ModelEntry, RoleProfile, SwarmPlan } from "./types.js";
 
 const resultMode = z.enum(["full", "summary"]).optional().describe("Default full. Summary omits inline delivery and reports has_final and final_uri.");
@@ -24,7 +25,7 @@ function deliveryResult(final: FinalDeliverable, mode: "full" | "summary" | unde
   if (mode !== "summary") return jsonText(final);
   const { team_deliverables, ...metadata } = final;
   const { checkpoint_path } = coordinator.getStatus(final.swarm_id);
-  return jsonText({ ...metadata, checkpoint_path, ...finalLink(final.swarm_id, final) });
+  return jsonText({ ...metadata, pull_request: withoutBody(metadata.pull_request), checkpoint_path, ...finalLink(final.swarm_id, final) });
 }
 
 function jsonText(data: unknown) {

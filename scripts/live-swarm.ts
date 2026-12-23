@@ -94,7 +94,7 @@ export function readingMinutes(text) {
   "test.mjs": `import { slugify, readingMinutes } from "./text.mjs";
 const checks = {
   slugify: [[slugify("  Hello,  Big World! "), "hello-big-world"], [slugify("a--b"), "a-b"], [slugify("!!"), ""]],
-  readingMinutes: [[readingMinutes(""), 0], [readingMinutes("one two"), 1], [readingMinutes("a\\n b ".repeat(200)), 2], [readingMinutes(" a ".repeat(200)), 1]],
+  readingMinutes: [[readingMinutes(""), 0], [readingMinutes(" \\n "), 0], [readingMinutes("one two"), 1], [readingMinutes("a ".repeat(201)), 2], [readingMinutes("a\\n b ".repeat(200)), 2], [readingMinutes(" a ".repeat(200)), 1]],
 };
 for (const [name, pairs] of Object.entries(checks)) {
   const bad = pairs.filter(([got, want]) => got !== want);
@@ -159,13 +159,16 @@ export async function liveSwarm(entry: ModelEntry, price: { input: number; outpu
   fs.mkdirSync(app);
   for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(app, name), text);
   try {
-    const git = (...args: string[]) => execFileSync("git", args, { cwd: app, encoding: "utf8", stdio: "pipe" }).trim();
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: app, encoding: "utf8", stdio: "pipe",
+      // Ignore the caller's Git settings, so nothing outside this folder can be touched.
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null" } }).trim();
     if (scenario.pull_request) {
-      git("init", "-q");
+      git("init", "-q", "--template=");
       git("config", "user.name", "Live swarm");
       git("config", "user.email", "swarm@example.invalid");
       git("add", ".");
-      git("-c", "commit.gpgSign=false", "commit", "-qm", "Add text helpers");
+      git("commit", "-qm", "Add text helpers");
     }
     const { registry } = createDefaultAdapterRegistry();
     const { wrapped, usage } = dollarCap(adapter ?? registry.get(entry.provider)!, price, cap);
@@ -194,7 +197,7 @@ export async function liveSwarm(entry: ModelEntry, price: { input: number; outpu
     return {
       status: run.status, failure_reason: run.failure_reason, seconds: Math.round((Date.now() - started) / 1000),
       dollars: Number(usage.spent.toFixed(3)), calls: usage.calls, input_tokens: usage.input, output_tokens: usage.output,
-      independent_test: independent, pull_request: run.pull_request,
+      independent_test: independent, pull_request: run.final?.pull_request,
       branch_log: run.pull_request?.commit && git("log", "--stat", "--format=%s%n%b", "HEAD.." + run.pull_request.commit), test_file_unchanged: testUnchanged, contracts: Object.values(sw.blackboard.contracts),
       messages: (sw.updates ?? []).map(u => ({ kind: u.kind, from: u.from, to: u.to, body: u.body, at: u.at - started,
         read_by: tasks.filter(t => t.update_receipts?.includes(u.id)).map(t => t.agent_id) })),

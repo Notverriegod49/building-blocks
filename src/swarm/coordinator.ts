@@ -2,7 +2,7 @@ import { announce, instructions, lateChanges, publish, receive, updateTool, vali
 import { canReview, reviewPolicy, recordAuthor, reviewEvidence, verifyAcceptedReview } from "./review.js";
 import type { ProducedBy } from "../types.js";
 import { approvers, bindApprovers, requestApproval, secured, verified, canonical } from "./approvals.js";
-import { startBranch, publishBranch, type Draft } from "./pull-request.js";
+import { startBranch, publishBranch, withoutBody, type Draft } from "./pull-request.js";
 import { deliveryState } from "./partial.js";
 import { ForbiddenDecision, InvalidDecision } from "../decision-errors.js";
 import { planIssues, planSchema } from "./plan-schema.js";
@@ -481,7 +481,9 @@ export class SwarmCoordinator {
 
     const execution = input.execution ? this.prepareExecution(input.execution, profile?.acceptance_gates ?? []) : undefined;
     const gitOutput = execution?.pull_request
-      ? startBranch(this.execution!, execution.workspace, execution.pull_request.branch ?? "swarm/" + swarmId) : undefined;
+      ? await startBranch(this.execution!, execution.workspace, execution.pull_request.branch ?? "swarm/" + swarmId) : undefined;
+    // Another swarm may have claimed the workspace while Git ran.
+    if (gitOutput) this.assertWorkspaceFree(execution!.workspace);
     if (execution) {
       warnings.push(
         `Specialists can use files in workspace "${execution.workspace}". Contents they read are sent to the providers listed in data_disclosure.`
@@ -2532,10 +2534,10 @@ export class SwarmCoordinator {
       const runtime = this.executionFor(sw);
       if (!runtime || !sw.execution?.pull_request) throw Error("Resume with the original execution settings to retry.");
       this.assertWorkspaceFree(sw.execution.workspace, sw.swarm_id);
-      return runtime.workspace(sw.execution.workspace).exclusive(() => {
+      return runtime.workspace(sw.execution.workspace).exclusive(async () => {
         if (sw.final!.pull_request?.problem) {
           if (sw.checkpoint_path) this.assertCheckpointOwnership(sw.checkpoint_path);
-          publishBranch(runtime, sw, sw.final!, () => this.checkpoint(sw));
+          await publishBranch(runtime, sw, sw.final!, () => this.checkpoint(sw), { retry: true });
           this.checkpoint(sw);
         }
         return sw.final!;
@@ -2587,14 +2589,20 @@ export class SwarmCoordinator {
     const sw = this.getSwarm(params.swarm_id);
     if (!sw.git_output) return this.completeMerge(params);
     this.assertExecutionAuthorized(sw);
-    return this.reviewWorkspace(sw)!.exclusive(() => this.completeMerge(params, draft));
+    return this.reviewWorkspace(sw)!.exclusive(async () => {
+      const final = this.completeMerge(params);
+      await publishBranch(this.executionFor(sw)!, sw, final, () => this.checkpoint(sw), { draft });
+      this.checkpoint(sw);
+      return final;
+    });
   }
 
-  private completeMerge(params: Parameters<SwarmCoordinator["mergeSwarm"]>[0], draft?: Draft): FinalDeliverable {
+  private completeMerge(params: Parameters<SwarmCoordinator["mergeSwarm"]>[0]): FinalDeliverable {
     const sw = this.getSwarm(params.swarm_id);
     this.assertOpen(sw);
     this.assertIdle(sw);
     const final = this.integrate(sw, params, true);
+    if (sw.git_output) final.pull_request = { branch: sw.git_output.branch, base: sw.git_output.base, problem: "Branch creation pending. Retry swarm_merge." };
     sw.final = final;
     this.finishCopies(sw);
     sw.phase = "DELIVER";
@@ -2603,7 +2611,6 @@ export class SwarmCoordinator {
     for (const g of final.gate_results) {
       if (g.passed) this.emit(sw, "gate_passed", { gate_id: g.gate_id });
     }
-    if (sw.git_output) publishBranch(this.executionFor(sw)!, sw, final, () => this.checkpoint(sw), draft);
     this.emit(sw, "swarm_delivered", { teams: final.team_deliverables.length, issues: final.known_issues.length });
     this.checkpoint(sw);
     return final;
@@ -2951,7 +2958,7 @@ export class SwarmCoordinator {
       },
       open_issues: sw.blackboard.issues.filter((i) => i.status === "open"),
       // The body can be long and doesn't change, so polling leaves it out.
-      ...(sw.final?.pull_request && { pull_request: { ...sw.final.pull_request, body: undefined } }),
+      ...(sw.final?.pull_request && { pull_request: withoutBody(sw.final.pull_request) }),
       delivered: delivery.delivered,
       partial: delivery.partial,
       partial_delivery: delivery.partial_delivery && {

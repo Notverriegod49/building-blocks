@@ -200,7 +200,7 @@ Set `pull_request` inside `execution` to turn a full delivery into a local Git b
 - Only the final result was checked. Earlier commits may not build alone.
 - Commits use your Git identity. Files your `.gitignore` covers are left out.
 
-**The result** has a `pull_request` field in run results and `swarm_merge`, with the branch, base, commits, title and body. `swarm_status` leaves out the body. The orchestrator may suggest a title and summary. The server writes the rest from its own records: accepted tasks, each check and who vouches for it, combined review findings and gaps, and known issues. Model text is escaped, so it can't add headings, mention people or close issues.
+**The result** has a `pull_request` field with the branch, base, commits and title. The full delivery also has the `body`, in `final` for autonomous runs, in the `swarm_merge` result and at `swarm://{id}/final`. Summaries and `swarm_status` leave it out. The orchestrator may suggest a title and summary. The server writes the rest from its own records: accepted tasks, each check and who vouches for it, combined review findings and gaps, and known issues. Model text is escaped, so it can't add headings, mention people or close issues.
 
 Read the branch, save `body` to a file, then push it and open the pull request yourself:
 
@@ -209,7 +209,7 @@ git push -u origin swarm/cents
 gh pr create --head swarm/cents --title "Hold prices in cents" --body-file body.md
 ```
 
-**If the branch can't be created,** the delivery still stands and `pull_request.problem` says why. Reasons include a base that moved, no changes, a protected file such as `.env`, a missing Git identity, or text that looks like a secret in a changed file. The message names the file and never shows the value. A test fixture with a fake key also counts. For a problem outside the files, such as the Git identity, fix it and call `swarm_merge` again with the same swarm ID. This works for autonomous runs too. After a restart, resume with the same `execution` settings first. If a file has to change, commit the work yourself, because the server only commits what the checks saw. A partial delivery never creates a branch.
+**If the branch can't be created,** the delivery still stands and `pull_request.problem` says why. Reasons include a base that moved, no changes, a protected file such as `.env`, a missing Git identity, or text that looks like a secret in a changed file. The message names the file and never shows the value. A test fixture with a fake key also counts. For a problem outside the files, such as the Git identity, fix it and call `swarm_merge` again with the same swarm ID. This works for autonomous runs too. After a restart, resume with the same `execution` settings first. If a file has to change, commit the work yourself, because the server only commits what the checks saw. It refuses a retry if it couldn't record the files at delivery, for example after a crash at that moment. A partial delivery never creates a branch.
 
 The secret check only knows common formats. Read the diff before you push.
 
