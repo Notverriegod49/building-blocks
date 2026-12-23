@@ -11,7 +11,6 @@ import { capped, configuredProviders, PROFILE } from "./provider-smoke.js";
 import { createDefaultAdapterRegistry, MockAdapter } from "../src/adapters/index.js";
 import { createBuildingBlocksServer } from "../src/server.js";
 import { runAutonomousSwarm } from "../src/swarm/autonomy.js";
-import { MAX_FINDINGS } from "../src/swarm/change-review.js";
 import type { ModelEntry, ProviderAdapter } from "../src/types.js";
 
 interface Plant { name: string; file: string; line: number; claim: RegExp }
@@ -168,8 +167,6 @@ export async function benchmark(entry?: ModelEntry, fix = false, { sources, team
     // Planted defects a reviewer reported but the second opinion threw out everywhere.
     wrongly_refuted: names(plants.filter(p => refuted.some(f => about(p, f)) && !findings.some(f => about(p, f)))),
     by_pass: Object.fromEntries([...new Set(raw.map(f => f.pass))].map(pass => [pass, names(plants.filter(p => raw.some(f => f.pass === pass && about(p, f))))])),
-    // These reached the limit, so they may have hidden other defects.
-    full_reviews: cache.filter(([key, rows]) => !key.endsWith("-confirmed") && rows.length >= MAX_FINDINGS).map(([, rows]) => rows[0].pass),
     on_clean_files: findings.filter(f => !planted.has(f.file)),
     unplanned: findings.filter(f => !matched.has(f)), refuted, findings };
 }

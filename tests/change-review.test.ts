@@ -39,15 +39,18 @@ it("asks again after a full answer, keeps partial results on interruption and st
   const rows = (from: number, n: number) => Array.from({ length: n }, (_, i) =>
     ({ ...finding, line: from + i + 1, evidence: `bad${from + i}();`, claim: "bad " + (from + i) }));
   const known = (p: string) => JSON.parse(p.split("# CONTEXT (JSON)\n")[1]).already_reported?.length ?? 0;
-  const run = async (total: number, stopAt = -1, review = state()) => {
-    const asked: number[] = [];
+  let confirmations = 0;
+  const run = async (total: number, stopAt = -1, saved = state()) => {
+    const asked: number[] = [], review = JSON.parse(JSON.stringify(saved)) as ChangeReview;
     const ask = async (p: string) => {
-      if (p.includes("Try to refute")) return { findings: [], confirmed: Array.from({ length: 32 }, (_, i) => i) };
+      if (p.includes("Try to refute")) return confirmations++, { findings: [], confirmed: Array.from({ length: 32 }, (_, i) => i) };
       asked.push(known(p));
       if (known(p) === stopAt) throw stopAt === 8 ? Error("interrupted") : new InvalidDecision("bad");
       return { findings: rows(known(p), Math.min(8, total - known(p))), confirmed: [] };
     };
-    const found = await reviewChange(sw, review, undefined, ask, () => {}).catch(() => []);
+    const work = reviewChange(sw, review, undefined, ask, () => {});
+    if (stopAt === 8) await assert.rejects(work, /interrupted/);
+    const found = stopAt === 8 ? [] : await work;
     return { asked, found: found.length, review };
   };
   const all = await run(11);
@@ -55,7 +58,6 @@ it("asks again after a full answer, keeps partial results on interruption and st
   assert.ok(Object.keys(all.review.cache).every(k => !k.endsWith("-open")));
 
   const stopped = await run(11, 8);
-  assert.equal(stopped.found, 0);
   assert.deepEqual((await run(11, -1, stopped.review)).asked, [8]);
 
   const bad = await run(20, 16);
@@ -64,9 +66,30 @@ it("asks again after a full answer, keeps partial results on interruption and st
   const retried = await run(20, -1, bad.review);
   assert.deepEqual([retried.asked, retried.found, retried.review.complete], [[16], 20, true]);
 
+  // A partial review that turns out to be complete keeps its second opinion.
+  confirmations = 0;
+  const partial = await run(16, 16);
+  assert.deepEqual([(await run(16, -1, partial.review)).found, confirmations], [16, 1]);
+
   const many = await run(40);
   assert.deepEqual([many.asked, many.found, many.review.complete], [[0, 8, 16, 24], 32, false]);
   assert.match(many.review.skipped[0], /limit reached/);
+  const again = await run(40, -1, many.review);
+  assert.deepEqual([again.asked, again.review.complete], [[], false]);
+});
+
+it("stops after four full answers that add little or nothing, and reports the gap", async () => {
+  for (const answer of [
+    () => Array(8).fill({ ...finding, file: "missing.ts" }),
+    (call: number) => Array(8).fill({ ...finding, claim: "claim " + call }),
+  ]) {
+    const review = state();
+    let calls = 0;
+    await reviewChange(swarm(), review, undefined, async p =>
+      p.includes("Try to refute") ? { findings: [], confirmed: [0, 1, 2, 3] } : { findings: answer(++calls), confirmed: [] }, () => {});
+    assert.deepEqual([calls, review.complete], [4, false]);
+    assert.match(review.skipped[0], /limit reached in a.ts/);
+  }
 });
 
 it("shows a team review the fields of types it uses from other teams", async () => {
@@ -81,6 +104,12 @@ it("shows a team review the fields of types it uses from other teams", async () 
     return { findings: [], confirmed: [] };
   }, () => {});
   const user = seen.find(c => c.files[0].file === "user.ts")!;
+  // Their authors aren't part of this group's family check.
+  sw.config = { review_policy: "different_family" } as never;
+  await reviewChange(sw, state(), undefined, async p => {
+    assert.deepEqual(JSON.parse(p.split("# CONTEXT (JSON)\n")[1]).context.declared_elsewhere, []);
+    return { findings: [], confirmed: [] };
+  }, () => {});
   assert.deepEqual(user.declared_elsewhere.map(d => d.code), ["export function find(): Product {}", "export interface Product {\n  unitCents: number;\n}"]);
 });
 
@@ -201,6 +230,7 @@ it("loads the shop fixture without revealing its planted defects", async () => {
   assert.equal(r.status, "terminated");
   // More than one answer can hold.
   assert.equal(r.findings.length, 17);
-  assert.deepEqual(r.full_reviews, []);
+  assert.deepEqual([r.found.length, r.missed, r.unplanned], [17, [], []]);
+  assert.deepEqual(r.seen.filter(p => p === "correctness").length, 4);
   assert.equal(r.on_clean_files.length, 0);
 });

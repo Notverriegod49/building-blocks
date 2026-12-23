@@ -27,6 +27,8 @@ export interface ChangeReview {
   complete: boolean;
   /** File groups per scope. Kept, so a fix changes only its own group and not the ones after it. */
   layout?: Record<string, string[][]>;
+  /** Usable answers per cache key, and whether the last one was full. */
+  answers?: Record<string, { count: number; full: boolean }>;
 }
 export function report(state: ChangeReview) {
   const blocking = state.findings.filter(f => f.severity !== "minor");
@@ -58,9 +60,10 @@ export function fileOwners(sw: SwarmRecord, skip: (reason: string) => void = () 
 }
 
 const FILE_BUDGET = 24_000;
-/** Findings in one answer. A full answer is followed by a request for the rest, up to MAX_FINDINGS per group. */
+/** Findings in one answer. A full answer is followed by a request for the rest, up to MAX_ANSWERS per group. */
 const PER_ANSWER = 8;
-export const MAX_FINDINGS = 32;
+const MAX_ANSWERS = 4;
+const MAX_FINDINGS = PER_ANSWER * MAX_ANSWERS;
 /** Groups for all teams together, and for each whole-change pass. */
 export const MAX_GROUPS = 64;
 const PARALLEL = 8;
@@ -260,7 +263,8 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
     // The second round adds what the first one mentions, such as the type a called function returns.
     for (let round = 0; round < 2; round++) {
       for (const { file, names } of declared) {
-        if (own.has(file.file) || (!ws && secret(file) && !mayQuote)) continue;
+        // Without a workspace the reviewer's family is checked against this group's authors only.
+        if (own.has(file.file) || (!ws && sw.config?.review_policy === "different_family") || (!ws && secret(file) && !mayQuote)) continue;
         for (const d of names) {
           const cost = JSON.stringify(d).length + 1;
           if (words.has(d.name) && !elsewhere.includes(d) && cost <= room) { elsewhere.push(d); room -= cost; }
@@ -283,6 +287,8 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
     const open = key + "-open", checked = key + "-confirmed";
     active.add(open);
     active.add(checked);
+    const answers = state.answers ??= {};
+    const blocking = (list: Finding[] = []) => list.filter(f => f.severity !== "minor");
     while (!state.cache[key]) {
       const known = state.cache[open];
       try {
@@ -292,10 +298,13 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
           (known ? " already_reported lists defects found so far. Report only different ones, or none." : ""),
           known && { already_reported: known.map(({ file, line, claim }) => ({ file, line, claim })) });
         const rows = unique([...known ?? [], ...verify(pass, batch, redactData(answer.findings) as Finding[])]);
-        const more = answer.findings.length >= PER_ANSWER && rows.length > (known?.length ?? 0) && rows.length < MAX_FINDINGS;
-        state.cache[more ? open : key] = rows.slice(0, MAX_FINDINGS);
+        // Unusable or repeated findings also fill an answer, so count answers and not findings.
+        const full = answer.findings.length >= PER_ANSWER, count = (answers[key]?.count ?? 0) + 1;
+        answers[key] = { count, full };
+        const more = full && count < MAX_ANSWERS;
+        state.cache[more ? open : key] = rows;
         if (!more) delete state.cache[open];
-        delete state.cache[checked];
+        if (JSON.stringify(blocking(known)) !== JSON.stringify(blocking(rows))) delete state.cache[checked];
       } catch (error) {
         if (!(error instanceof InvalidDecision)) throw error;
         for (const f of batch) skip(pass + (known ? " review stopped early " : " got no usable review ") + f.file);
@@ -305,8 +314,8 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
       save();
     }
     const rows = state.cache[key] ?? state.cache[open];
-    if (rows.length >= MAX_FINDINGS) skip(pass + " finding limit reached in " + batch[0].file);
-    const candidates = rows.filter(f => f.severity !== "minor");
+    if (state.cache[key] && answers[key]?.full) skip(pass + " answer limit reached in " + batch[0].file);
+    const candidates = blocking(rows);
     if (candidates.length && !state.cache[checked]) {
       try {
         const answer = await call(REFUTE, "Try to refute every candidate against the code. Return zero-based indices only for defects the code proves and that must be fixed before merging.", { candidates });
@@ -334,6 +343,7 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
   }));
   if (failure) throw (failure as { error: unknown }).error;
   for (const key of Object.keys(state.cache)) if (!active.has(key)) delete state.cache[key];
+  for (const key of Object.keys(state.answers ?? {})) if (!active.has(key)) delete state.answers![key];
   state.complete = !state.omitted;
   save();
   return state.findings.filter(f => f.severity !== "minor");
