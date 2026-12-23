@@ -102,6 +102,19 @@ describe("project map", () => {
     assert.equal(map.code!["src/billing.ts"].at(-1), "301: export function billingInvoiceTotal() {}");
   });
 
+  it("shows what classes and exported objects offer, not how", async t => {
+    const map = await projectMap(project(t, { "store/db.js": "export const db = {\n  get(table, id) { return rows; },\n  put(table, row) {\n    if (row) { save(row); }\n  },\n};\nconst ab = 1;\n",
+      "store/pool.ts": "export class Pool extends Base {\n  #size = 1;\n  private rows = 2;\n  constructor(max: number) {\n    super();\n  }\n  // note\n  static async open<T>(id: string): Promise<T> {\n    for (const a of b) use(a);\n  }\n}\n" }), "store pool", 3000, 3000);
+    assert.deepEqual(map.code!["store/db.js"], ["1: export const db = {\n  get(table, id) { return rows; },\n  put(table, row) {"]);
+    assert.deepEqual(map.code!["store/pool.ts"], ["1: export class Pool extends Base {\n  constructor(max: number) {\n  static async open<T>(id: string): Promise<T> {"]);
+  });
+
+  it("shows a file whose path the request spells out", async t => {
+    const files = { "src/db.js": "export const db = {\n  get(id) {},\n};\n", "src/orders/list.js": "export function listOrders() {}\n", "lib/xyz.js": "export const xyz = 1;\n" };
+    const map = await projectMap(project(t, files), "Change the orders in src/orders, and ./src/db.js.", 3000, 3000);
+    assert.deepEqual(Object.keys(map.code!).sort(), ["src/db.js", "src/orders/list.js"]);
+  });
+
   it("lists folders with special names and short names after a long one", async t => {
     const map = await projectMap(project(t, { "__proto__/a.ts": "", ["src/" + "a".repeat(200) + ".ts"]: "", "src/b.ts": "" }), "x", 180);
     assert.deepEqual(Object.keys(map.files).sort(), ["__proto__", "src"]);
