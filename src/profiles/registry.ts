@@ -26,9 +26,17 @@ const S_SIGNALS = [
 /** Work on code that already exists. Building something new needs design first, so it isn't here. */
 const CHANGES = /\b(fix(es|ing)?|debug|refactor(ing)?|migrat(e|ing|ion)|convert|port|rename|replace|remove|delete|upgrade|bump|optimi[sz](e|ing|ation)|speed(ing)? up|improve(ments?)?|clean ?up|simplify|modernize|extend|update|change|add|adjust|review|audit|find|investigate|increase|reduce)\b/;
 const CREATES = /^\W*(please |can you |could you |help me |i want (you )?to |let'?s |we need to )*(build|create|develop|design|make|scaffold|implement|write|start|launch)\b/;
-/** One place to change, or many alike. */
-const NARROW_CHANGE = /\b(typo|one[- ]line(r)?|off[- ]by[- ]one|bump|rename|(a|one|single|this|the) (bug|file|function|method|line|flag|test|field|button|endpoint|route|message|label|import|constant)|add (a|an|one) )/;
-const WIDE_CHANGE = /\b(all|every|each|across|throughout|everywhere|entire|whole|repo(sitory)?[- ]wide|codebase|\d{2,} [a-z -]*(files?|components?|modules?|functions?|classes|endpoints?|tests?|pages?|packages?|services?|scripts?|screens?|errors?|warnings?|call ?sites?|places))\b/;
+/** A new system, even when the request also uses words from existing code. A new test or endpoint is still a change. */
+const NEW_SYSTEM = /\bfrom scratch\b|^\W*(please |can you |could you |help me |i want (you )?to |let'?s |we need to )*(build|create|develop|design|scaffold)\b(?!.*\b(tests?|endpoint|component|function|method|flag|script|hook|button|field)\b)/;
+/** Code words that other subjects use too. On their own they don't outweigh another subject. */
+const SHARED_WORDS = new Set(["fix", "typo", "class", "method", "function", "module", "performance", "component", "flag", "regression", "rename"]);
+const PLACE = "(bug|file|function|method|line|flag|test|field|button|endpoint|route|message|label|import|constant|option|parameter|column|comment|check|hook|script|error|warning|call ?site|place)";
+const PLACES = "(bugs|files|functions|methods|classes|modules|components|lines|flags|tests|fields|buttons|endpoints|routes|messages|labels|imports|constants|options|parameters|columns|comments|checks|hooks|scripts|pages|screens|packages|services|queries|errors|warnings|usages|call ?sites|calls|places|typos)";
+/** One named place to change. */
+const ONE_PLACE = /\b(typo|one[- ]line(r)?|off[- ]by[- ]one|bump)\b/;
+const NARROW_CHANGE = new RegExp(`\\b(a|an|one|single|this|the) ([\\w-]+ ){0,2}${PLACE}\\b`);
+/** Many places alike, or the whole codebase. */
+const WIDE_CHANGE = new RegExp(`\\b(all|\\d{2,}) (of )?([\\w-]+ ){0,3}${PLACES}\\b|\\b(every|each) ([\\w-]+ ){0,2}(class|module|component|page|screen|package|service|${PLACE.slice(1)}\\b|\\b(across|throughout|everywhere|codebase[- ]wide|repo(sitory)?[- ]wide)\\b|\\b(entire|whole) ([\\w-]+ )?(repo(sitory)?|codebase|project|app|application|package|module)\\b`);
 
 /**
  * Teams of the software profile that small projects leave out. A project below
@@ -136,7 +144,10 @@ export class ProfileRegistry {
       }
     }
 
-    let best: { profile: RoleProfile; score: number; matched: string[] } | null = null;
+    type Match = { profile: RoleProfile; score: number; matched: string[] };
+    let best = null as Match | null;
+    /** The best match outside coding. */
+    let other = null as Match | null;
     for (const profile of this.profiles.values()) {
       const matched: string[] = [];
       let score = 0;
@@ -151,11 +162,18 @@ export class ProfileRegistry {
       if (!best || score > best.score) {
         best = { profile, score, matched };
       }
+      if (score >= 2 && !["code_change", "software_project"].includes(profile.profile_id) && (!other || score > other.score)) {
+        other = { profile, score, matched };
+      }
     }
 
     // Code words score for new systems. A request to change existing code needs people on the code, not departments.
     const changes = this.profiles.get("code_change");
-    if (changes && best && (best.score < 2 ? workspace : best.profile.profile_id === "software_project" && CHANGES.test(lower) && !CREATES.test(lower))) {
+    if (changes && best?.profile === changes && best.score >= 2) {
+      const software = this.profiles.get("software_project");
+      if (software && NEW_SYSTEM.test(lower)) best = { profile: software, score: best.score, matched: best.matched };
+      else if (other && !workspace && best.matched.every((k) => SHARED_WORDS.has(k))) best = other;
+    } else if (changes && best && (best.score < 2 ? workspace : best.profile.profile_id === "software_project" && CHANGES.test(lower) && !CREATES.test(lower))) {
       const matched = changes.keywords.filter((k) => new RegExp(`(^|[^a-z0-9])${escapeRegExp(k)}([^a-z0-9]|$)`, "i").test(lower));
       best = { profile: changes, score: Math.max(2, best.score), matched: [...new Set([...matched, ...best.matched])] };
       if (!best.matched.length) best.matched = ["workspace"];
@@ -359,7 +377,10 @@ export class ProfileRegistry {
 
 /** Size of a change to existing code: how much of the code it touches, not how grand it sounds. */
 function estimateChange(lower: string): Complexity {
-  if (WIDE_CHANGE.test(lower)) return "L";
+  const plural = WIDE_CHANGE.test(lower);
+  if (ONE_PLACE.test(lower) && !plural) return "S";
+  if (plural || XL_SIGNALS.some((s) => new RegExp(`\\b${s}\\b`).test(lower))) return "L";
+  if (estimateComplexity(lower) === "L") return "M";
   if (NARROW_CHANGE.test(lower) || S_SIGNALS.some((s) => new RegExp(`\\b${s}\\b`).test(lower))) return "S";
   return "M";
 }
@@ -490,6 +511,7 @@ export function synthesizeContracts(teams: PlannedTeam[]): InterfaceContract[] {
     }
   }
 
+  const pairs = new Set<string>();
   const seen = new Set<string>();
   let phase = 1;
   for (const consumer of teams) {
@@ -497,8 +519,13 @@ export function synthesizeContracts(teams: PlannedTeam[]): InterfaceContract[] {
       const fromTeams = producers.get(art) ?? [];
       for (const from of fromTeams) {
         if (from === consumer.team_id) continue;
-        const id = `${from}_to_${consumer.team_id}_${art}`.replace(/[^a-z0-9_]/gi, "_");
-        if (seen.has(id)) continue;
+        const pair = JSON.stringify([from, consumer.team_id, art]);
+        if (pairs.has(pair)) continue;
+        pairs.add(pair);
+        const name = `${from}_to_${consumer.team_id}_${art}`.replace(/[^a-z0-9_]/gi, "_");
+        // Different teams can end up with the same name, such as a-b and a_b.
+        let id = name;
+        for (let n = 2; seen.has(id); n++) id = `${name}_${n}`;
         seen.add(id);
         contracts.push({
           contract_id: id,

@@ -60,10 +60,10 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 ### Changed
 
 - **Smaller swarms by default.** Small and medium software projects leave out departments the request doesn't mention, and their staffing floors are lower. A team no longer expects work from a team that isn't in the plan. Planners and leads are asked for the fewest teams and tasks that fit. Set `complexity`, `staffing` or `must_include_teams` for more.
-- Requests to change existing code now use `code_change` instead of `software_project`. Set `profile_hint` to keep the old choice. An `S` change by one team skips the planning call.
+- Requests to change existing code now use `code_change` instead of `software_project`. Set `profile_hint` to keep the old choice. An `S` change by one team skips the planning call when nothing needs deciding.
+- Tool results are compact JSON without indentation. A `swarm_init` result with a software plan fell from about 3,980 to 2,750 estimated tokens.
 - Tool definitions are about 20% smaller. Calls are checked as before.
 - Autonomous runs with only `specialist_model` use it for the planner and leads when the client can't run model calls. They used to fail there.
-- Tool results are compact JSON without indentation, which saves about 30% of their tokens.
 - Keep the latest 128 eligible finished swarms per coordinator. Evicted runs without checkpoints lose their detailed history. Save a checkpoint for later access.
 - **Migration.** Check the [numeric ceilings and schema pattern requirements](README.md#limits-and-retention) before initialization or recovery. Rewrite patterns unsupported by RE2JS and use custom profile IDs for tool registration.
 

@@ -1,4 +1,4 @@
-import { adjustPlan, type TeamChoice } from "../profiles/adjust.js";
+import { adjustPlan, gateScope, orderProblems, type TeamChoice } from "../profiles/adjust.js";
 import { announce, instructions, lateChanges, publish, receive, updateTool, validateUpdates } from "./communication.js";
 import { canReview, reviewPolicy, recordAuthor, reviewEvidence, verifyAcceptedReview } from "./review.js";
 import type { ProducedBy } from "../types.js";
@@ -655,7 +655,8 @@ export class SwarmCoordinator {
     if (!profile) return undefined;
     const plan = this.profiles.buildSuggestedPlan(sw.swarm_id, profile, sw.request, complexity,
       sw.limits.max_teams, sw.limits.max_specialists_per_team, sw.constraints?.must_include_teams, sw.constraints?.must_exclude_teams);
-    plan.gates.push(...structuredClone(sw.execution?.required_gates ?? []));
+    // The gates fixed at initialization count, even if the profile has changed since.
+    plan.gates = structuredClone(sw.plan_requirements?.gates ?? [...plan.gates, ...(sw.execution?.required_gates ?? [])]);
     return plan;
   }
 
@@ -721,7 +722,7 @@ export class SwarmCoordinator {
     }
     const planProfile = sw.blackboard.plan?.profile_id ? this.profiles.get(sw.blackboard.plan.profile_id) : profile;
     for (const team of Object.values(sw.teams)) {
-      const template = findTeamTemplate(planProfile, team.team_id, team.specialists);
+      const template = findTeamTemplate(planProfile, sw.blackboard.plan?.teams.find((t) => t.team_id === team.team_id)?.like ?? team.team_id);
       for (const agent of team.specialists) {
         agent.tool_allowlist = grantedTools(sw, agent.role_id, template?.specialists.find((s) => s.role_id === agent.role_id)?.tool_allowlist);
       }
@@ -872,7 +873,7 @@ export class SwarmCoordinator {
       }
     }
 
-    errors.push(...rosterErrors(plan));
+    errors.push(...rosterErrors(plan), ...orderProblems(plan));
     if (!Array.isArray(plan.integration_order) || plan.integration_order.length !== teamIds.size ||
         new Set(plan.integration_order).size !== teamIds.size ||
         plan.integration_order.some((id) => !teamIds.has(id))) {
@@ -923,6 +924,11 @@ export class SwarmCoordinator {
     };
     if ((autonomous || opts?.strict_staffing) && !sw.plan_requirements && !requires_meta_prompt && !profile) {
       forbidden.push(`Cannot verify requirements for missing profile "${profile_id}".`);
+    }
+    for (const team of plan.teams) {
+      if (team.like && !requires_meta_prompt && !findTeamTemplate(profile, team.like) && !this.suggestedPlan(sw)?.teams.some((t) => t.team_id === team.like)) {
+        errors.push(`Team "${team.team_id}" copies unknown team "${team.like}".`);
+      }
     }
     if (autonomous) {
       if (plan.profile_id !== undefined && plan.profile_id !== profile_id) errors.push("PLAN cannot change profile_id.");
@@ -1054,7 +1060,7 @@ export class SwarmCoordinator {
 
     for (const pt of targetTeams) {
       const state = sw.teams[pt.team_id];
-      const tmpl = findTeamTemplate(profile, pt.team_id, pt.specialists);
+      const tmpl = findTeamTemplate(profile, pt.like ?? pt.team_id);
 
       const specialists: AgentInstance[] = [];
       for (const group of pt.specialists) {
@@ -3609,7 +3615,7 @@ function assignedSpecialist(team: SwarmRecord["teams"][string] | undefined, task
 function missingRequiredGates(plan: SwarmPlan, required: AcceptanceGate[], autonomous: boolean, signed = false): string[] {
   return required.filter((gate) => {
     const proposed = plan.gates.find((g) => g.gate_id === gate.gate_id);
-    if (proposed?.teams && (!gate.teams || gate.teams.some(id => !proposed.teams!.includes(id)))) return true;
+    if (proposed?.teams && (!gate.teams || gateScope(gate.teams, plan.teams).some(id => !proposed.teams!.includes(id)))) return true;
     if (!autonomous && !(signed && gate.requires_human) && !gate.check && !gate.rubric && !gate.teams) return false;
     return !proposed || proposed.owner !== gate.owner || proposed.phase !== gate.phase ||
       (gate.requires_human && !proposed.requires_human) ||
@@ -3646,10 +3652,7 @@ function rosterErrors(plan: SwarmPlan): string[] {
   return errors;
 }
 
-/** A team's template. A team copied under another ID is known by its roles, and keeps their tool limits. */
-function findTeamTemplate(profile: RoleProfile | undefined, teamId: string, roles: { role_id: string }[]) {
+function findTeamTemplate(profile: RoleProfile | undefined, teamId: string) {
   if (!profile) return undefined;
-  const templates = [...profile.team_templates, ...profile.cross_cutting_teams];
-  return templates.find((t) => t.team_id === teamId) ??
-    (roles.length ? templates.find((t) => roles.every((r) => t.specialists.some((s) => s.role_id === r.role_id))) : undefined);
+  return [...profile.team_templates, ...profile.cross_cutting_teams].find((t) => t.team_id === teamId);
 }

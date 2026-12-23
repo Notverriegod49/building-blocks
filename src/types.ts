@@ -489,6 +489,10 @@ export interface PlannedTeam {
   optional?: boolean;
   owns?: string[];
   does_not_own?: string[];
+  /** Profile team this one copies. It keeps that team's people, tool limits and gates. */
+  like?: string;
+  /** Teams whose accepted work this one needs before it starts. */
+  after?: string[];
 }
 
 export interface DeliverableSpec {

@@ -5,9 +5,12 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { MockAdapter } from "../src/adapters/mock.js";
 import { createDefaultAdapterRegistry } from "../src/adapters/index.js";
 import { adjustPlan } from "../src/profiles/adjust.js";
+import { scalePlanStaffing } from "../src/profiles/staffing.js";
+import { DEFAULT_LIMITS } from "../src/routing/router.js";
 import { ProfileRegistry } from "../src/profiles/registry.js";
 import { createBuildingBlocksServer } from "../src/server.js";
-import type { Complexity, SwarmPlan } from "../src/types.js";
+import type { SwarmCoordinator } from "../src/swarm/coordinator.js";
+import type { Complexity, RoleProfile, SwarmPlan } from "../src/types.js";
 
 const profiles = new ProfileRegistry();
 const suggest = (request: string, id: string, size: Complexity, include?: string[]) =>
@@ -19,8 +22,13 @@ describe("choosing a profile for coding work", () => {
   for (const [request, size] of [
     ["Fix the typo in the login error message", "S"],
     ["Add a --json flag to the export command and test it", "S"],
-    ["Add input validation to the signup API endpoint", "M"],
+    ["Add input validation to the signup API endpoint", "S"],
     ["Refactor the parser module", "M"],
+    ["Implement dark mode for the settings page", "M"],
+    ["Fix the bug affecting all users in one line", "S"],
+    ["Fix all lint errors", "L"],
+    ["Create a new endpoint for refunds", "S"],
+    ["Add a production-grade multi-region authentication service with database replication and failover", "L"],
     ["Migrate 60 React class components to hooks", "L"],
     ["Find performance improvements across this repository", "L"],
   ] as const) {
@@ -35,6 +43,8 @@ describe("choosing a profile for coding work", () => {
     for (const [request, id] of [
       ["Build a REST API for todos with auth and tests", "software_project"],
       ["Please create a web app that lets people fix and review recipes", "software_project"],
+      ["Build a Python parser module from scratch", "software_project"],
+      ["Fix a typo in my novel", "creative_writing"],
       ["Improve the marketing campaign for our seo launch", "marketing_campaign"],
       ["Fix the plot of my fantasy novel and its dialogue", "creative_writing"],
       ["Repaint the garden fence and water the tomatoes", "custom"],
@@ -99,6 +109,18 @@ describe("adjusting a suggested plan", () => {
     assert.ok(plan.teams.every((t) => !t.consumes.includes("api_schema")));
   });
 
+  it("keeps every contract when team names differ only in punctuation", () => {
+    const plan = adjustPlan(project, [{ team_id: "x-y", like: "backend" }, { team_id: "x_y", like: "backend" }, { team_id: "testing_qa" }]);
+    assert.deepEqual([...new Set(plan.contracts.map((c) => c.from_team))].sort(), ["x-y", "x_y"]);
+    assert.equal(new Set(plan.contracts.map((c) => c.contract_id)).size, plan.contracts.length);
+  });
+
+  it("drops inputs that a smaller staffing target removes", () => {
+    const full = suggest("Build a full-stack web app", "software_project", "L");
+    const { plan } = scalePlanStaffing(full, { target_teams: 7 }, DEFAULT_LIMITS);
+    assert.ok(!plan.teams.some((t) => t.team_id === "frontend" || t.consumes.includes("frontend_code")));
+  });
+
   it("explains choices it can't use", () => {
     const refuses = (choices: Parameters<typeof adjustPlan>[1], message: RegExp, from = change) => assert.throws(() => adjustPlan(from, choices), message);
     refuses([], /at least one team/);
@@ -107,7 +129,9 @@ describe("adjusting a suggested plan", () => {
     refuses([{ team_id: "a", specialists: 0 }], /at least one specialist/);
     refuses([{ team_id: "a", after: ["a"] }], /can't come after/);
     refuses([{ team_id: "a", after: ["b"] }], /can't come after "b"/);
-    refuses([{ team_id: "a", after: ["b"] }, { team_id: "b", after: ["a"] }], /wait for each other: a, b/);
+    refuses([{ team_id: "a", after: ["b"] }, { team_id: "b", after: ["a"] }], /because "b" needs work from "a"/);
+    refuses([{ team_id: "backend", after: ["testing_qa"] }, { team_id: "testing_qa" }], /because "testing_qa" needs work from "backend"/, project);
+    refuses([{ team_id: "review", like: "backend" }], /"review" is a suggested team, so it can't copy "backend"/, project);
   });
 });
 
@@ -116,7 +140,10 @@ const MODELS = {
   model_bindings: { tiers: { orchestrator: "local", team_lead: "local", specialist: "local" } }, skip_validation_pings: true,
 };
 
-async function withServer(planner: () => object, use: (call: (name: string, args: object) => Promise<any>, seen: { kind: string; text: string; system: string }[]) => Promise<void>) {
+type Seen = { kind: string; text: string; system: string };
+type Use = (call: (name: string, args: object) => Promise<any>, seen: Seen[], coordinator: SwarmCoordinator) => Promise<void>;
+
+async function withServer(planner: () => object, use: Use, verdict: (task: string) => string = () => "accept") {
   const seen: { kind: string; text: string; system: string }[] = [];
   const { registry } = createDefaultAdapterRegistry();
   registry.register(new MockAdapter("mock", async (req, _, ctx) => {
@@ -127,12 +154,12 @@ async function withServer(planner: () => object, use: (call: (name: string, args
     const context = kind === "WORK" ? {} : JSON.parse(text.split("# CONTEXT (JSON)\n")[1]);
     const json = kind === "PLAN" ? planner()
       : kind === "DECOMPOSE" ? { action: "dispatch_tasks", rationale: "One part", tasks: [{ specialist_role: "engineer", objective: `Change ${context.team_id}`, output_spec: "Files changed", acceptance: ["It works"] }] }
-      : kind === "REVIEW" ? { verdict: "accept", feedback: [], rationale: "Good" }
+      : kind === "REVIEW" ? { verdict: verdict(text), feedback: ["Try again"], rationale: "Good" }
       : kind === "WORK" ? { status: "complete", deliverable: { changed: ["a.ts"] }, assumptions: [], needs: [], self_check: { passed: true, notes: "" } }
       : { action: "deliver", summary: "Done", rationale: "Good", gate_results: context.gates.map((g: { gate_id: string }) => ({ gate_id: g.gate_id, passed: true })) };
     return { text: JSON.stringify(json), json, usage: { input_tokens: 100, output_tokens: 20 } };
   }));
-  const { server } = createBuildingBlocksServer({ adapters: registry });
+  const { server, coordinator } = createBuildingBlocksServer({ adapters: registry });
   const client = new Client({ name: "sizes", version: "1" });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(a), client.connect(b)]);
@@ -141,7 +168,7 @@ async function withServer(planner: () => object, use: (call: (name: string, args
       const result = await client.callTool({ name, arguments: args as Record<string, unknown> });
       const text = (result.content as { text: string }[])[0].text;
       return result.isError ? { error: text } : JSON.parse(text);
-    }, seen);
+    }, seen, coordinator);
   } finally {
     await client.close();
     await server.close();
@@ -163,6 +190,34 @@ describe("autonomous runs", () => {
       const count = (kind: string) => seen.filter((s) => s.kind === kind).length;
       assert.deepEqual([count("PLAN"), count("DECOMPOSE"), count("WORK")], [1, 2, 2]);
       assert.match(seen.find((s) => s.kind === "WORK")!.system, /You own one part of the change from start to finish/, "A copied team keeps its people's briefs.");
+    }));
+
+  const TWO = () => ({ action: "adjust_suggested", rationale: "In order", teams: [{ team_id: "ui" }, { team_id: "core", after: ["ui"] }] });
+  const wide = { request: "Migrate 60 components to hooks", ...MODELS };
+
+  it("start a team only when the teams it comes after are accepted", () => withServer(TWO, async (call, seen) => {
+    const run = await call("swarm_run_autonomous", wide);
+    assert.equal(run.status, "delivered", JSON.stringify(run));
+    assert.deepEqual(seen.map((s) => s.kind), ["PLAN", "DECOMPOSE", "WORK", "REVIEW", "DECOMPOSE", "WORK", "REVIEW", "INTEGRATE"]);
+    assert.match(seen[5].text + seen[4].text, /a\.ts/, "The second team sees what the first one delivered.");
+  }));
+
+  it("don't start a team when the work it needs was refused", () => withServer(TWO, async (call, seen) => {
+    const run = await call("swarm_run_autonomous", { ...wide, limits: { max_review_rounds: 1 }, max_integration_rounds: 1 });
+    assert.notEqual(run.status, "delivered");
+    assert.ok(!seen.some((s) => s.kind === "WORK" && /Change core/.test(s.text)));
+  }, () => "reject"));
+
+  it("keep a copied team behind the gate of the team it copies", () => withServer(
+    () => ({ action: "adjust_suggested", rationale: "Two", teams: [{ team_id: "changes" }, { team_id: "core" }] }),
+    async (call, seen, coordinator) => {
+      const gated = structuredClone(coordinator.profiles.get("code_change")!) as RoleProfile;
+      gated.profile_id = "gated";
+      gated.acceptance_gates = [{ gate_id: "gate_owner", owner: "orchestrator", phase: "FINAL_GATE", criteria: ["Approved"], requires_human: true, teams: ["changes"] }];
+      coordinator.profiles.registerCustom(gated);
+      const run = await call("swarm_run_autonomous", { ...wide, profile_hint: "gated", partial_delivery: true });
+      assert.equal(run.status, "awaiting_human", JSON.stringify(run));
+      assert.deepEqual(coordinator.getSwarm(run.swarm_id).blackboard.plan!.gates[0].teams, ["changes", "core"]);
     }));
 
   it("return an unusable adjustment to the planner with the reason", () => {
@@ -192,6 +247,23 @@ describe("swarm_plan from the suggestion", () => {
     assert.match(small.advice, /single agent/);
     const full = await call("swarm_plan", { plan: small.suggested_plan });
     assert.equal(full.ok, true, "A complete plan still works.");
+  }));
+
+  it("gives a copied team exactly the source team's people, and keeps gates fixed at the start", () => withServer(() => ({}), async (call, _, coordinator) => {
+    const custom = structuredClone(coordinator.profiles.get("code_change")!) as RoleProfile;
+    const [team] = custom.team_templates;
+    const reader = { ...structuredClone(team), team_id: "readers", produces: ["notes"], specialists: [{ ...team.specialists[0], persona: "Read only.", tool_allowlist: ["fs_read"] }] };
+    Object.assign(custom, { profile_id: "two", team_templates: [{ ...team, specialists: [{ ...team.specialists[0], tool_allowlist: ["fs_read", "fs_write"] }] }, reader],
+      acceptance_gates: [{ gate_id: "gate_owner", owner: "orchestrator", phase: "FINAL_GATE", criteria: ["Approved"], requires_human: true }] });
+    coordinator.profiles.registerCustom(custom);
+    const init = await call("swarm_init", { request: "Refactor the parser module", profile_hint: "two", ...MODELS });
+    coordinator.profiles.registerCustom({ ...custom, acceptance_gates: [] });
+    const res = await call("swarm_plan", { swarm_id: init.swarm_id, teams: [{ team_id: "changes" }, { team_id: "audit", like: "readers" }] });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    await call("swarm_spawn_team", { swarm_id: init.swarm_id });
+    const sw = coordinator.getSwarm(init.swarm_id);
+    assert.deepEqual([sw.teams.audit.specialists[0].persona, sw.teams.audit.specialists[0].tool_allowlist], ["Read only.", ["fs_read"]]);
+    assert.equal(sw.blackboard.plan!.gates[0].requires_human, true);
   }));
 
   it("refuses unclear requests", () => withServer(() => ({}), async (call) => {

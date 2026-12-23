@@ -31,6 +31,7 @@ export const planSchema = z.strictObject({
     })).min(1),
     consumes: strings, produces: strings, optional: z.boolean().optional(),
     owns: strings.optional(), does_not_own: strings.optional(),
+    like: id.optional(), after: strings.optional(),
   })).min(1),
   contracts: z.array(z.strictObject({
     contract_id: id, from_team: id, to_team: id, artifact: id, format: id,

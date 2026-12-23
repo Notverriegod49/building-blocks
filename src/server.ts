@@ -133,6 +133,8 @@ const PlanInput = z.object({
       optional: z.boolean().optional(),
       owns: z.array(z.string()).optional(),
       does_not_own: z.array(z.string()).optional(),
+      like: z.string().optional(),
+      after: z.array(z.string()).optional(),
     })
   ),
   contracts: z.array(z.record(z.string(), z.unknown())).default([]),
