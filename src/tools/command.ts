@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import path from "node:path";
 import { redactSecrets } from "../security.js";
-import { containerArgs, containerName, removeContainer, type ContainerSettings, type Mount } from "./container.js";
+import { containerArgs, containerName, findEngine, removeContainer, type ContainerSettings, type Mount } from "./container.js";
 
 /** Declared by the operator in the server config. Models choose a name, never an argument. */
 export interface CommandSpec {
@@ -66,10 +67,12 @@ export function runCommand(spec: CommandSpec, cwd: string, signal?: AbortSignal,
     container?: { settings: ContainerSettings; readonly: Mount[] }): Promise<CommandResult> {
   const started = Date.now();
   const name = container && containerName();
-  const engine = container?.settings.engine;
+  const engine = container && findEngine(container.settings.engine, cwd);
   const env = commandEnv(Boolean(container));
   let argv = spec.argv;
   if (container) {
+    if (!engine) return Promise.resolve({ ok: false, exit_code: null, duration_ms: 0, output: "", output_bytes: 0,
+      error: `Command could not start: "${container.settings.engine}" was not found on PATH. It did not run outside a container.` });
     try { argv = [engine!, ...containerArgs(container.settings, name!, cwd, spec.argv, container.readonly)]; }
     catch (e) { return Promise.resolve({ ok: false, exit_code: null, duration_ms: 0, output: "", output_bytes: 0, error: (e as Error).message }); }
   }
@@ -78,9 +81,7 @@ export function runCommand(spec: CommandSpec, cwd: string, signal?: AbortSignal,
     const gone = await killTree(child);
     return container ? await removeContainer(engine!, name!, env) && gone : gone;
   };
-  const cannotStart = (code: string | undefined) => container && code === "ENOENT"
-    ? `Command could not start: "${engine}" was not found on PATH. It did not run outside a container.`
-    : `Command could not start: ${code ?? "unknown error"}`;
+  const cannotStart = (code: string | undefined) => `Command could not start: ${code ?? "unknown error"}`;
   const timeout = spec.timeout_ms ?? DEFAULT_COMMAND_TIMEOUT_MS;
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
@@ -124,7 +125,7 @@ export function runCommand(spec: CommandSpec, cwd: string, signal?: AbortSignal,
     let child: ChildProcess;
     try {
       child = spawn(argv[0], argv.slice(1), {
-        cwd, env, shell: false, windowsHide: true,
+        cwd: engine ? path.dirname(engine) : cwd, env, shell: false, windowsHide: true,
         detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"],
       });
     } catch (e) {
@@ -147,14 +148,15 @@ export function runCommand(spec: CommandSpec, cwd: string, signal?: AbortSignal,
       if (!child.pid) finish(null, { error: cannotStart((e as NodeJS.ErrnoException).code ?? e.message) });
     });
     child.once("close", (code) => {
-      // 125 is the engine's own failure. It may have lost touch with a container that still runs.
+      // Engines exit with 125 when they fail, and may have lost touch with a container that still runs.
+      // The command itself can also exit with 125, which looks the same from here.
       const failed = container && !stopped && (code === 125 || code === null);
       if (failed) {
         clearTimeout(drain); // Removal has its own time limit.
         killed = removeContainer(engine!, name!, env);
       }
       void killed.then((ok) => finish(code, { still_running: !ok,
-        ...(failed ? { error: "The container engine reported a failure." } : {}) }));
+        ...(failed ? { error: code === 125 ? "Exit code 125 means the container engine failed, unless the command itself exits with 125." : "The container engine's client ended early." } : {}) }));
     });
     child.once("exit", (code) => {
       if (process.platform !== "win32") void killTree(child);

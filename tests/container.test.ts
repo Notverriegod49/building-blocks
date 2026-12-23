@@ -4,9 +4,9 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { containerArgs, containerSettings } from "../src/tools/container.js";
-import { runCommand } from "../src/tools/command.js";
-import { ExecutionRuntime, Workspace } from "../src/tools/workspace.js";
+import { containerArgs, containerSettings, findEngine } from "../src/tools/container.js";
+import { TaskCopy, discard } from "../src/tools/task-workspace.js";
+import { ExecutionRuntime } from "../src/tools/workspace.js";
 
 const image = "node:22-alpine";
 function folder(t: TestContext) {
@@ -57,7 +57,7 @@ describe("container arguments", () => {
     assert.deepEqual(values(args, "--user"), ["0:0"]);
     assert.deepEqual(values(args, "--memory-swap"), ["512m"]);
     assert.ok(args.includes("--http-proxy=false"));
-    assert.ok(!values(args, "--env").includes("HTTPS_PROXY="));
+    assert.ok(values(args, "--env").includes("HTTPS_PROXY=") && values(args, "--env").includes("no_proxy="));
     assert.throws(() => containerArgs(containerSettings({ image }), "x", "/a,readonly", ["x"], []), /comma/);
   });
 });
@@ -76,6 +76,31 @@ describe("commands with a container configured", () => {
     assert.match(result.error!, /"docker" was not found on PATH/);
     assert.ok(!fs.existsSync(path.join(root, "app", "ran")));
     assert.equal(ws.unsafe, false);
+  });
+
+  it("look for the engine only in absolute folders outside the workspace", t => {
+    const root = folder(t), app = path.join(root, "app"), bin = path.join(root, "bin");
+    const program = process.platform === "win32" ? "docker.exe" : "docker";
+    for (const dir of [app, path.join(app, "tools"), bin]) {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, program), "", { mode: 0o755 });
+    }
+    const PATH = [".", "", path.relative(process.cwd(), bin), app, path.join(app, "tools")];
+    assert.equal(findEngine("docker", app, PATH.join(path.delimiter)), undefined);
+    assert.equal(findEngine("docker", app, [...PATH, bin].join(path.delimiter)), path.join(bin, program));
+  });
+
+  it("lock the workspace when a container can't be confirmed gone", { skip: process.platform === "win32" && "needs a script as the engine" }, async t => {
+    const root = folder(t), bin = path.join(root, "bin"), PATH = process.env.PATH;
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, "docker"), '#!/bin/sh\nif [ "$1" = rm ]; then echo "cannot reach the engine" >&2; exit 1; fi\nexec sleep 30\n', { mode: 0o755 });
+    process.env.PATH = bin + path.delimiter + PATH;
+    t.after(() => { process.env.PATH = PATH; });
+    const ws = new ExecutionRuntime({ root, container: { image }, commands: { slow: { argv: ["x"], timeout_ms: 300 } } }).workspace("app");
+    const result = await ws.exclusive(() => ws.run("slow"));
+    assert.match(result.error!, /timed out.*may still be running/);
+    assert.equal(ws.unsafe, true);
+    await assert.rejects(ws.exclusive(() => 1), /locked/);
   });
 
   it("refuse a workspace that holds a dotenv file", async t => {
@@ -132,27 +157,38 @@ for (const engine of (process.env.BUILDING_BLOCKS_TEST_CONTAINERS ?? "").split("
     });
 
     it("gives a task copy its dependencies without letting it change them", async t => {
-      const { root, app, runtime } = setup(t, "");
+      const { app, runtime } = setup(t, `
+        const fs = require("fs");
+        let wrote = true; try { fs.writeFileSync("node_modules/dep/new.js", ""); } catch { wrote = false; }
+        fs.appendFileSync("log.txt", "x");
+        console.log(require("dep"), wrote);`);
       fs.mkdirSync(path.join(app, "node_modules", "dep"), { recursive: true });
       fs.writeFileSync(path.join(app, "node_modules", "dep", "index.js"), "module.exports = 7;");
-      const copy = path.join(root, "copy", "work");
-      fs.mkdirSync(copy, { recursive: true });
-      fs.symlinkSync(path.join(app, "node_modules"), path.join(copy, "node_modules"), "junction");
-      fs.writeFileSync(path.join(copy, "run.cjs"), `
-        let wrote = true; try { require("fs").writeFileSync("node_modules/dep/new.js", ""); } catch { wrote = false; }
-        console.log(require("dep"), wrote);`);
-      const ws = new Workspace(copy, runtime.commands, true, runtime.container, path.join(app, "node_modules"));
-      for (let i = 0; i < 2; i++) {
-        const result = await ws.run("go");
+      const sw: any = { swarm_id: "s", execution: { workspace: "app" }, tasks: {}, blackboard: {} };
+      const task: any = { task_id: "t" };
+      for (let i = 0; i < 3; i++) {
+        // The third run uses a copy that was opened again.
+        const copy = await TaskCopy.open(runtime, sw, task, () => undefined);
+        const result = await copy.ws.run("go");
         assert.equal(result.output.trim(), "7 false", JSON.stringify(result));
+        if (i === 0) assert.equal(fs.existsSync(path.join(app, "log.txt")), false);
       }
+      const copy = await TaskCopy.open(runtime, sw, task, () => undefined);
+      const changes = await copy.changes();
+      assert.deepEqual(changes.paths, ["log.txt"]);
+      task.workspace_changes = { digest: changes.digest };
+      assert.deepEqual(await copy.main.exclusive(() => copy.merge(task, changes, () => undefined, () => undefined)), []);
+      assert.equal(fs.readFileSync(path.join(app, "log.txt"), "utf8"), "xxx");
+      task.retired_copy = task.copy_id;
+      await discard(runtime, sw, task, task.copy_id);
+      assert.equal(fs.existsSync(copy.ws.root), false);
       assert.deepEqual(fs.readdirSync(path.join(app, "node_modules", "dep")), ["index.js"]);
     });
 
     it("stops the container on timeout and cancellation", async t => {
       const script = `require("child_process").spawn(process.execPath, ["-e", "setInterval(() => require('fs').appendFileSync('ticks', 'x'), 50)"], { detached: true, stdio: "ignore" });
         console.log("started"); setInterval(() => {}, 1000);`;
-      const { app, ws, runtime } = setup(t, script, {}, 4_000);
+      const { app, ws } = setup(t, script, {}, 4_000);
       const late = await ws.run("go");
       assert.match(late.error!, /timed out/);
       assert.equal(late.still_running, undefined);
@@ -164,10 +200,23 @@ for (const engine of (process.env.BUILDING_BLOCKS_TEST_CONTAINERS ?? "").split("
       assert.equal(size(), before);
 
       const stop = new AbortController();
-      setTimeout(() => stop.abort(), 1_500);
-      const cancelled = await runCommand({ argv: ["node", "run.cjs"] }, app, stop.signal, { settings: runtime.container!, readonly: [] });
+      const running = ws.run("go", stop.signal);
+      for (let i = 0; i < 100 && size() === before; i++) await new Promise(resolve => setTimeout(resolve, 30));
+      assert.ok(size() > before, "the command started");
+      stop.abort();
+      const cancelled = await running;
       assert.match(cancelled.error!, /cancelled/);
-      assert.equal(cancelled.still_running, undefined);
+      const after = size();
+      await new Promise(resolve => setTimeout(resolve, 400));
+      assert.equal(size(), after);
+
+      // Stopping while the engine is still starting must leave nothing behind either.
+      for (const wait of [0, 40, 120, 250]) {
+        const early = new AbortController();
+        setTimeout(() => early.abort(), wait);
+        assert.match((await ws.run("go", early.signal)).error!, /cancelled/);
+      }
+      await new Promise(resolve => setTimeout(resolve, 1_000));
       assert.equal(left(), "");
       assert.equal(ws.unsafe, false);
     });
@@ -175,11 +224,16 @@ for (const engine of (process.env.BUILDING_BLOCKS_TEST_CONTAINERS ?? "").split("
     it("reports exit codes, memory limits and a missing image", async t => {
       const failing = await setup(t, "console.error('nope'); process.exit(3);").ws.run("go");
       assert.deepEqual([failing.ok, failing.exit_code, failing.output.trim()], [false, 3, "nope"]);
+      const limits = await setup(t, `const read = f => require("fs").readFileSync("/sys/fs/cgroup/" + f, "utf8").trim();
+        console.log(read("memory.max"), read("pids.max"), read("cpu.max"));`, { memory: "128m", pids: 64, cpus: 0.5 }).ws.run("go");
+      assert.equal(limits.output.trim(), `${128 << 20} 64 50000 100000`, JSON.stringify(limits));
       const greedy = await setup(t, "const a = []; for (;;) a.push(Buffer.alloc(16 << 20, 1));", { memory: "128m" }).ws.run("go");
-      assert.deepEqual([greedy.ok, greedy.error], [false, undefined]);
+      assert.deepEqual([greedy.ok, greedy.exit_code], [false, 137], JSON.stringify(greedy));
+      const own = await setup(t, "process.exit(125)").ws.run("go");
+      assert.deepEqual([own.exit_code, own.still_running], [125, undefined]);
       const { ws } = setup(t, "", { image: "bb-no-such-image:1" });
       const missing = await ws.run("go");
-      assert.match(missing.error!, /engine reported a failure/);
+      assert.match(missing.error!, /container engine failed/);
       assert.equal(ws.unsafe, false);
     });
   });

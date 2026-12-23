@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 
 /** Operator-owned, like the commands it applies to. Never accepted from a tool call. */
@@ -58,11 +59,11 @@ export function containerArgs(c: ContainerSettings, name: string, root: string, 
     ...(user ? ["--user", user] : []),
     // Files a rootless Podman container writes must belong to the person running the server.
     ...(c.engine === "podman" && user && ids?.uid ? ["--userns", "keep-id"] : []),
-    // Podman copies the host's proxy settings, which can hold a password.
+    // Podman copies the host's proxy settings. Like Docker's, they can hold a password.
     ...(c.engine === "podman" ? ["--http-proxy=false"] : []),
     ...["CI=1", "NO_COLOR=1", "HOME=/tmp",
       // Docker takes them from its client config unless they are set.
-      ...(c.network ? [] : ["HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY"].flatMap(p => [p + "=", p.toLowerCase() + "="])),
+      ...["HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY"].flatMap(p => [p + "=", p.toLowerCase() + "="]),
     ].flatMap(value => ["--env", value]),
     ...bind(root, "/workspace"),
     ...readonly.flatMap(m => bind(m.source, path.posix.join("/workspace", m.target), true)),
@@ -71,10 +72,38 @@ export function containerArgs(c: ContainerSettings, name: string, root: string, 
 
 export const containerName = () => "bb-" + randomUUID();
 
-/** Remove a container. False means the engine didn't confirm it is gone. */
-export function removeContainer(engine: string, name: string, env: NodeJS.ProcessEnv): Promise<boolean> {
-  return new Promise(resolve => {
-    execFile(engine, ["rm", "--force", name], { env, windowsHide: true, timeout: 8_000 }, (error, _out, stderr) =>
-      resolve(!error || /no such container|no container with name/i.test(String(stderr))));
+/**
+ * Find the engine in an absolute PATH folder outside the workspace. Windows
+ * would otherwise look in the working directory first, where an agent could
+ * have put a program with the same name.
+ */
+export function findEngine(engine: string, root: string, PATH = process.env.PATH ?? ""): string | undefined {
+  for (const dir of PATH.split(path.delimiter)) {
+    const rel = path.relative(root, dir);
+    if (!path.isAbsolute(dir) || rel === "" || !(rel.startsWith("..") || path.isAbsolute(rel))) continue;
+    const file = path.join(dir, process.platform === "win32" ? engine + ".exe" : engine);
+    try {
+      fs.accessSync(file, fs.constants.X_OK);
+      if (fs.statSync(file).isFile()) return file;
+    } catch { /* Not in this folder. */ }
+  }
+  return undefined;
+}
+
+/**
+ * Remove a container once its client has ended. False means the engine didn't
+ * confirm it is gone. The client asks for a container and only then starts it,
+ * so one that doesn't exist yet can never start. The second look removes one
+ * that the engine was still creating.
+ */
+export async function removeContainer(engine: string, name: string, env: NodeJS.ProcessEnv): Promise<boolean> {
+  const remove = () => new Promise<"removed" | "absent" | "failed">(resolve => {
+    execFile(engine, ["rm", "--force", name], { cwd: path.dirname(engine), env, windowsHide: true, timeout: 4_000 }, (error, _out, stderr) =>
+      // Podman succeeds without an ID when there is nothing to remove.
+      resolve(error ? /no such container|no container with/i.test(String(stderr)) ? "absent" : "failed" : String(_out).trim() ? "removed" : "absent"));
   });
+  const first = await remove();
+  if (first !== "absent") return first === "removed";
+  await new Promise(resolve => setTimeout(resolve, 1_000));
+  return await remove() !== "failed";
 }

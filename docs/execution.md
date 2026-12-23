@@ -57,12 +57,12 @@ What a command can reach:
 
 - **The workspace**, mounted at `/workspace`. It can change files there, except in `.git` and `node_modules`, which are read-only because your own tools run code from them. Put caches and reports somewhere else in the workspace, or in `/tmp`.
 - **A private `/tmp`** of up to 1 GB, which counts toward the memory limit. The rest of the image is read-only.
-- **Nothing else on your machine.** Your home folder, environment variables and other workspaces aren't there. It has no extra Linux privileges.
+- **Nothing else on your machine.** Your home folder, environment variables and other workspaces aren't there. It has no extra Linux privileges. Proxy settings are cleared too, even with `network` on, because they can hold a password.
 
 Before you use it:
 
 - Dependencies must work on Linux. Packages with native code that you installed on Windows or macOS won't load. Install them in a container.
-- If a dotenv file is in the workspace, commands are refused, because they could read it. Move the file, or use [separate task workspaces](#separate-task-workspaces), which leave dotenv files out of the copies. Gate checks still run in main, so they need it moved.
+- If a dotenv file is in the workspace, commands are refused, because they could read it. Move the file, or use [separate task workspaces](#separate-task-workspaces), which leave dotenv files out of the copies. Gate checks still run in main, so they need it moved. Dotenv files inside `.git` and `node_modules` aren't checked, because published packages sometimes contain them. Commands can read those folders, so keep secrets out of them.
 - Use Linux commands and paths in `argv`, such as `npm` instead of `C:/…/npm-cli.js`.
 - Containers share the machine's kernel, so use a VM for code you consider hostile. Review what agents changed before you run it yourself outside a container, including `package.json` scripts and tool configuration.
 
