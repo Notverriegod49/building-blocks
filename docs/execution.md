@@ -80,6 +80,7 @@ Each entry in `gate_results` has a `trust` value:
 | `trust` | Based on |
 |---|---|
 | `executable` | A check the server ran. See `evidence` for the exit code, output and time. |
+| `human_verified` | A [signed decision](approvals.md) verified with an operator-configured key. |
 | `human_asserted` | A decision submitted for a `requires_human` gate. The server doesn't verify who made it. |
 | `host_asserted`, `model_asserted` | A claim from the MCP client or the orchestrator model. |
 | `issue_scan` | No claim. No blocking issues were open. |
@@ -179,7 +180,7 @@ The script compares the first verdict on three fixed parcel notices, once singly
 Pass `minimum_gate_trust` to `swarm_init` or a new `swarm_run_autonomous` to require at least one gate and apply a rule to every planned gate, including gates inherited from the profile.
 
 - `executable` requires a server check on every gate.
-- `executable_or_human` also permits a gate with `requires_human: true` and no check. The client supplies the decision. Identity is unauthenticated.
+- `executable_or_human` also permits a gate with `requires_human: true` and no check. The client supplies the decision. Configured approver keys require a valid signature.
 
 A gate with both requirements still needs both. `swarm_validate_plan` reports incompatible gates. The runtime checks actual evidence again for full and partial delivery. A plan with ordinary assertion gates needs qualifying checks or human approval requirements added to those gates. Omitting the policy preserves the existing rules.
 

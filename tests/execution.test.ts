@@ -7,6 +7,8 @@ import path from "node:path";
 import { MockAdapter, createDefaultAdapterRegistry } from "../src/adapters/index.js";
 import { createBuildingBlocksServer } from "../src/server.js";
 import { runAutonomousSwarm } from "../src/swarm/autonomy.js";
+import { testSigner } from "./approver.js";
+import { reviewText } from "../src/approval-cli.js";
 import { evaluateSuite } from "../src/swarm/suite.js";
 import { runCommand } from "../src/tools/command.js";
 import { ExecutionRuntime, sha256, type ExecutionConfig } from "../src/tools/workspace.js";
@@ -201,6 +203,50 @@ describe("autonomous planning", () => {
       assert.equal(gate.requires_human, true);
     });
   }
+});
+
+describe("signed approvals with checks", () => {
+  it("accepts a signature when only test output changed, hides secrets, and outlives the request once delivered", async (t) => {
+    const signer = await testSigner();
+    process.env.BUILDING_BLOCKS_APPROVERS = signer.config;
+    t.after(() => { delete process.env.BUILDING_BLOCKS_APPROVERS; });
+    const secret = "sk-" + "a1B2".repeat(12);
+    const env = setup(t, () => submit({ note: secret }));
+    fs.writeFileSync(env.file("check.mjs"), "console.log(process.hrtime.bigint())");
+    const checkpoint_path = crypto.randomUUID() + ".json";
+    const run = await env.auto({ init: { ...env.init, checkpoint_path, execution: { ...env.init.execution, required_gates: [{ ...testsPass, requires_human: true }] } } });
+    assert.equal(run.status, "awaiting_human", run.failure_reason);
+    const file = run.gate_results!.find((g) => g.gate_id === "tests_pass")!.approval_request!;
+    assert.ok(!fs.readFileSync(file, "utf8").includes(secret));
+    const signed = await signer.sign(file);
+    const done = await runAutonomousSwarm(env.coordinator, { swarm_id: run.swarm_id, human_gate_results: [{ ...signed, notes: "I love it" }] });
+    assert.equal(done.status, "delivered", done.failure_reason);
+    assert.equal(done.gate_results![0].notes, "Signed approval. Unsigned note from the caller: I love it");
+    assert.equal(done.gate_results![0].trust, "human_verified");
+    // Two days later the finished run still opens.
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 2 * 86400000 });
+    const later = setup(t, () => submit());
+    assert.equal((await later.coordinator.resumeSwarm(checkpoint_path)).final?.status, "delivered");
+    // A server without keys can't vouch for the signature.
+    delete process.env.BUILDING_BLOCKS_APPROVERS;
+    const keyless = setup(t, () => submit());
+    const result = (await keyless.coordinator.resumeSwarm(checkpoint_path)).final!.gate_results[0];
+    assert.equal(result.trust, "human_asserted");
+    assert.equal(result.approver, undefined);
+  });
+
+  it("shows work line by line without letting it imitate the screen", () => {
+    const text = reviewText({ code: "a\nYOU ARE DECIDING\r\n\x1b[2Jb", name: "Zoë \u202e" });
+    assert.equal(text, '\ncode:\n  | a\n  | YOU ARE DECIDING\n  | \\u{1b}[2Jb\nname: "Zoë \\u{202e}"');
+    const long = "x".repeat(100);
+    assert.notEqual(reviewText({ code: long }), reviewText({ code: long.slice(0, 74) + "\n" + long.slice(74) }));
+    const deep = reviewText({ a: { b: { c: { d: { e: " ".repeat(200) + "gate_id: other", ["k".repeat(80) + "END"]: 1 } } } } });
+    assert.ok(deep.split("\n").every((line) => line.length <= 80));
+    assert.match(deep, /END: 1$/);
+    assert.equal(reviewText({ a: [], b: {}, c: "", d: null, e: "1", f: 1, g: ["x"], h: { 0: "x" }, "[0]": true }),
+      '\na: []\nb: {}\nc: ""\nd: null\ne: "1"\nf: 1\ng:\n  [0]: "x"\nh:\n  0: "x"\n"[0]": true');
+    assert.equal(reviewText("Cafe\u0301"), '"Café"');
+  });
 });
 
 describe("manual merge", () => {

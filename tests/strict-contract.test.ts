@@ -27,6 +27,7 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { testSigner } from "./approver.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -702,6 +703,35 @@ describe("Manual merge gate contract: mandatory gates protected, compatible work
     getCoordinatorInternals(c).addIssue(sw, "blocker", "strict-contract-test", "Blocking issue must veto auto-pass", "injected by test");
     assert.throws(() => c.mergeSwarm({ swarm_id }), /Gate "gate_auto" not passed/);
     assert.notEqual(sw.phase, "DELIVER");
+  });
+
+  it("manual merge requires a signature for the accepted work", async () => {
+    const signer = await testSigner();
+    const old = process.env.BUILDING_BLOCKS_APPROVERS;
+    process.env.BUILDING_BLOCKS_APPROVERS = signer.config;
+    try {
+      const { c, swarm_id } = await manualSetup([HUMAN_GATE]);
+      let file = "";
+      await assert.rejects(c.checkAndMerge({ swarm_id, gate_results: [{ gate_id: HUMAN_GATE.gate_id, passed: true }] }), e => {
+        file = /building-blocks approve "([^"]+)"/.exec(String(e))![1];
+        return true;
+      });
+      const final = await c.checkAndMerge({ swarm_id, gate_results: [await signer.sign(file)] });
+      assert.equal(final.gate_results[0].trust, "human_verified");
+      const partial = await manualSetup([HUMAN_GATE]);
+      partial.sw.config.partial_delivery = true;
+      assert.throws(() => partial.c.mergeSwarm({ swarm_id: partial.swarm_id }), e => {
+        file = /building-blocks approve "([^"]+)"/.exec(String(e))![1];
+        return true;
+      });
+      const stopped = partial.c.terminateSwarm(partial.swarm_id, "stop", { gate_results: [await signer.sign(file)] });
+      assert.equal(stopped.partial, true);
+      assert.equal(stopped.team_deliverables.length, 1);
+      assert.equal(stopped.gate_results[0].trust, "human_verified");
+    } finally {
+      if (old === undefined) delete process.env.BUILDING_BLOCKS_APPROVERS;
+      else process.env.BUILDING_BLOCKS_APPROVERS = old;
+    }
   });
 
   it("requires_human gates never auto-pass on the manual merge path", async () => {

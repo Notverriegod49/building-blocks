@@ -8,6 +8,7 @@ import { deliveryState, type PartialDelivery } from "./partial.js";
 import { ForbiddenDecision, InvalidDecision } from "../decision-errors.js";
 import crypto from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { requestApproval, secured, verified } from "./approvals.js";
 import { indexGateResults, scoreRubric, trustProblems } from "./gates.js";
 import { describeEvidence, freshEvidence, workFingerprint } from "./gate-checks.js";
 import type {
@@ -89,7 +90,7 @@ export interface AutonomyOptions {
   change_review_passes?: Pass[];
   max_rework_rounds?: number;
   /** Human decisions for requires_human gates, applied before continuing. */
-  human_gate_results?: Array<{ gate_id: string; passed: boolean; notes?: string }>;
+  human_gate_results?: GateResult[];
   /**
    * Explicit consent to re-execute tasks interrupted by a restart (marked
    * failed-interrupted on recovery) with the SAME task ID. Default false:
@@ -406,6 +407,16 @@ async function driveRun(
     }
     invalidateStaleApprovals(state, pending);
   }
+  if (secured(sw)) {
+    for (const d of opts.human_gate_results ?? []) {
+      const gate = sw.blackboard.plan!.gates.find(g => g.gate_id === d.gate_id)!;
+      if (!verified(sw, gate, d)) {
+        const file = requestApproval(sw, gate);
+        saveAutonomyState(sw, state, internals);
+        throw Error(`Invalid or missing signature. Run building-blocks approve "${file}".`);
+      }
+    }
+  }
   state.status = "running";
   delete state.failure_reason;
   delete state.failure_summary;
@@ -498,6 +509,14 @@ async function driveRun(
     }
   }
 
+  if (state.status === "awaiting_human" && secured(sw)) {
+    for (const gate of pendingHumanGates(sw, state)) {
+      const results = state.last_gate_results ??= [];
+      const existing = results.find(r => r.gate_id === gate.gate_id);
+      if (!existing) results.push({ gate_id: gate.gate_id, passed: false, approval_request: requestApproval(sw, gate) });
+      else existing.approval_request = requestApproval(sw, gate);
+    }
+  }
   if (state.status === "running") state.status = "terminated";
   // Emit before the final checkpoint so the saved state carries completion
   // evidence; emitting afterwards would leave autonomy_completed unpersisted.
@@ -1823,14 +1842,17 @@ function evaluateGates(
     }
     if (gate.requires_human) {
       const human = state.human_gates[gate.gate_id];
-      if (!human) {
+      const approver = secured(sw) ? verified(sw, gate, human) : undefined;
+      if (!human || (secured(sw) && !approver)) {
+        delete state.human_gates[gate.gate_id];
         pending.push(gate);
         allPassed = false;
         results.push({ gate_id: gate.gate_id, passed: false, notes: "Awaiting human decision (requires_human)." });
         continue;
       }
       results.push({ gate_id: gate.gate_id, passed: human.passed, notes: human.notes ?? "Human decision recorded.",
-        trust: "human_asserted", ...(evidence ? { evidence } : {}) });
+        trust: approver ? "human_verified" : "human_asserted",
+        ...(approver ? { approver, signed_decision: human.signed_decision } : {}), ...(evidence ? { evidence } : {}) });
       if (!human.passed) allPassed = false;
       continue;
     }
@@ -1870,7 +1892,7 @@ function integrationContext(ctx: RunContext, mail: MailWindow): Record<string, u
     human_gates: sw.blackboard.plan?.gates.filter(g => g.requires_human),
     // Present after a refused delivery. Shows why each check failed.
     gate_evidence: sw.gate_evidence,
-    human_gate_decisions: state.human_gates,
+    human_gate_decisions: Object.fromEntries(Object.entries(state.human_gates).map(([id, { signed_decision, ...decision }]) => [id, decision])),
     escalations: state.escalations,
     open_issues: sw.blackboard.issues
       .filter((i) => i.status === "open")
@@ -2125,8 +2147,10 @@ function applyHumanGateDecisions(
   internals: CoordinatorInternals,
   decisions?: AutonomyOptions["human_gate_results"]
 ): void {
-  for (const d of decisions ?? []) {
-    state.human_gates[d.gate_id] = { passed: d.passed, notes: d.notes, rework_round: state.rework_rounds };
+  for (const { ...d } of decisions ?? []) {
+    // The approver signs the decision, not the note that comes with it.
+    if (secured(sw)) d.notes = (d.passed ? "Signed approval." : "Rejected by approver.") + (d.notes ? ` Unsigned note from the caller: ${d.notes}` : "");
+    state.human_gates[d.gate_id] = { passed: d.passed, notes: d.notes, ...(secured(sw) ? { signed_decision: d.signed_decision } : {}), rework_round: state.rework_rounds };
     internals.logDecision(sw, "user", "gate", `Human decision for ${d.gate_id}: ${d.passed ? "PASS" : "FAIL"}`, d.notes ?? "Recorded via swarm_run_autonomous.");
     internals.emit(sw, "human_gate_decided", { gate_id: d.gate_id, passed: d.passed });
   }

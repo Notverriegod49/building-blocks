@@ -9,7 +9,8 @@ import { request } from "node:http";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { CreateMessageRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { startGateway, type GatewayOptions } from "../src/gateway/http.js";
+import { testSigner } from "./approver.js";
+import { startGateway, workerEnv, type GatewayOptions } from "../src/gateway/http.js";
 
 const tokens = { alpha: randomUUID(), beta: randomUUID() };
 async function setup(t: TestContext, opts: Partial<GatewayOptions> = {}) {
@@ -52,6 +53,32 @@ test("HTTP rejects absent, duplicate and weak credentials at startup", async () 
   for (const invalid of [{}, { user: "short" }, { a: tokens.alpha, b: tokens.alpha }, { "../": tokens.beta }]) {
     await assert.rejects(startGateway({ tokens: invalid, root: ".", port: 0 }), /bearer|tenants/);
   }
+});
+
+test("HTTP workers get the approver keys and no other settings", () => {
+  const before = process.env.BUILDING_BLOCKS_APPROVERS;
+  try {
+    process.env.BUILDING_BLOCKS_APPROVERS = "ann:key";
+    assert.equal(workerEnv("x").BUILDING_BLOCKS_APPROVERS, "ann:key");
+    delete process.env.BUILDING_BLOCKS_APPROVERS;
+    assert.deepEqual(Object.keys(workerEnv("x")), ["SystemRoot", "BUILDING_BLOCKS_CHECKPOINT_DIR"]);
+  } finally {
+    if (before !== undefined) process.env.BUILDING_BLOCKS_APPROVERS = before;
+  }
+});
+
+test("HTTP sessions apply the approver keys", async t => {
+  const before = process.env.BUILDING_BLOCKS_APPROVERS;
+  t.after(() => {
+    if (before === undefined) delete process.env.BUILDING_BLOCKS_APPROVERS;
+    else process.env.BUILDING_BLOCKS_APPROVERS = before;
+  });
+  const { connect } = await setup(t);
+  // A session refuses to start with bad keys, so it did read them.
+  process.env.BUILDING_BLOCKS_APPROVERS = "not a key";
+  await assert.rejects(connect(tokens.alpha));
+  process.env.BUILDING_BLOCKS_APPROVERS = (await testSigner()).config;
+  await connect(tokens.beta);
 });
 
 test("HTTP restricts requests before spawning a worker", async t => {

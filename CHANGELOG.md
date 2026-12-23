@@ -6,6 +6,8 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ### Added
 
+- [Verified human approvals](docs/approvals.md) for manual and autonomous delivery. Set `BUILDING_BLOCKS_APPROVERS` to require signatures.
+
 - `params.thinking_level` for Google models.
 - `scripts/live-swarm.ts`, an opt-in [live coding swarm](docs/communication.md#live-runs) with a dollar cap.
 - A lead that asks for input waits for upstream teams that are still working, then plans with their accepted results.
