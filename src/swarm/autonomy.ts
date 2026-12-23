@@ -28,6 +28,7 @@ import type {
   SwarmPlan,
   SwarmRecord,
   TaskRecord,
+  TeamState,
   Tier,
 } from "../types.js";
 import { SwarmAdapterError } from "../types.js";
@@ -385,6 +386,7 @@ export async function runAutonomousSwarm(
     });
     sw = coordinator.getSwarm(init.swarm_id);
     state = freshAutonomyState();
+    if (opts.staffing?.target_specialists) state.fixed_staffing = true;
     suggestedPlan = init.suggested_plan;
     state.notes.push(...(init.warnings ?? []));
   }
@@ -1024,8 +1026,17 @@ async function resolveBlocked(ctx: RunContext, task: TaskRecord, guidance: strin
   saveAutonomyState(sw, state, internals);
 }
 
+/** Small teams may still split work this many ways. Their team grows when the parts can run side by side. */
+const GROWN_TEAM = 4;
+
+/** How many specialists a team can count on, including ones that join when its tasks need them. */
+function crewSize({ limits, teams }: SwarmRecord, teamId: string, fixed?: boolean): number {
+  const size = teams[teamId].specialists.length;
+  return fixed ? size : Math.max(size, Math.min(GROWN_TEAM, limits.max_specialists_per_team));
+}
+
 function leadCapacity({ sw, state }: RunContext, teamId: string): number {
-  const cap = 2 * sw.teams[teamId].specialists.length;
+  const cap = 2 * crewSize(sw, teamId, state.fixed_staffing);
   return Math.min(cap, 2 * cap - (state.lead_plans[teamId]?.length ?? 0));
 }
 
@@ -1162,7 +1173,7 @@ function validateStoredWork(sw: SwarmRecord, state: AutonomyState): void {
   }
   const used = new Set<string>();
   for (const [teamId, plan] of Object.entries(state.lead_plans)) {
-    if (!Object.hasOwn(sw.teams, teamId) || plan.length > sw.teams[teamId].specialists.length * 4) {
+    if (!Object.hasOwn(sw.teams, teamId) || plan.length > crewSize(sw, teamId, state.fixed_staffing) * 4) {
       throw new Error(`Invalid stored lead plan for "${teamId}".`);
     }
     validateLeadGraph(sw, teamId, plan);
@@ -1329,7 +1340,8 @@ async function leadLoop(ctx: RunContext, teamId: string, forceFollowUp: boolean)
         "DECOMPOSE",
         [
           DELIVERABLE_RULE + " Say so in output_spec.",
-          "Split your mandate into tasks that one specialist can finish in one pass. Use as few as the work needs: one for each part that can be done and checked on its own. Specialists without a task cost nothing.",
+          "Split your mandate into tasks that one specialist can finish in one pass. Use as few as the work needs: one for each part that can be done and checked on its own. Specialists without a task cost nothing." +
+            (state.fixed_staffing ? "" : " If more tasks can run side by side than you have specialists for, more of that role join."),
           "Use depends_on_local (indices into your tasks array) to order dependent work; the runtime injects accepted upstream artifacts automatically.",
           "action: dispatch_tasks | request_input (wait for upstream work or ask the orchestrator) | escalate (contract conflict/missing input) | complete (nothing to do). resolve_blocked is only for follow-up rounds.",
           ...leadContextNotes(context),
@@ -1518,6 +1530,17 @@ async function dispatchAndReview(ctx: RunContext, teamId: string): Promise<void>
   saveAutonomyState(sw, state, ctx.internals);
 }
 
+/** Adds a colleague with the same role, model and tools, so ready work doesn't queue behind one agent. */
+function addSpecialist({ sw, internals }: RunContext, team: TeamState, like: AgentInstance): AgentInstance {
+  const taken = new Set(Object.values(sw.teams).flatMap((t) => t.specialists.map((s) => s.agent_id)));
+  let n = 1;
+  while (taken.has(`${team.team_id}_${like.role_id}_${n}`)) n++;
+  const added: AgentInstance = { ...structuredClone(like), agent_id: `${team.team_id}_${like.role_id}_${n}`, status: "idle" };
+  team.specialists.push(added);
+  internals.emit(sw, "specialist_added", { team_id: team.team_id, agent_id: added.agent_id, role_id: added.role_id });
+  return added;
+}
+
 async function dispatchWave(
   ctx: RunContext,
   teamId: string,
@@ -1547,6 +1570,9 @@ async function dispatchWave(
       const load = (s: AgentInstance) => waveLoad.get(s.agent_id) ?? 0;
       agent = team.specialists.filter((s) => s.role_id === task.specialist_role)
         .sort((a, b) => load(a) - load(b) || Number(b.status === "idle") - Number(a.status === "idle"))[0];
+      if (agent && load(agent) && !state.fixed_staffing && team.specialists.length < sw.limits.max_specialists_per_team) {
+        agent = addSpecialist(ctx, team, agent);
+      }
     }
     if (!agent) throw new Error(`No specialist for role "${task.specialist_role}" in "${teamId}".`);
     if (task.agent_id === undefined) waveLoad.set(agent.agent_id, (waveLoad.get(agent.agent_id) ?? 0) + 1);

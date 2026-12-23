@@ -651,6 +651,8 @@ export interface AutonomyState {
   chose_upstream?: Record<string, number[]>;
   lead_task_ids: Record<string, Array<string | null>>;
   mailbox_cursors: Record<string, number>;
+  /** The caller set the number of specialists, so teams don't grow. */
+  fixed_staffing?: boolean;
   human_gates: Record<string, { signed_decision?: string; passed: boolean; notes?: string; rework_round?: number }>;
   escalations: Array<{ team_id: string; task_id?: string; reason: string }>;
   rubric_results?: { fingerprint: string; results: GateResult[] };
