@@ -108,7 +108,8 @@ File contents that a specialist reads are sent to its model provider. Specialist
 In an autonomous run, the orchestrator and team leads get a short map of the workspace when they plan, as long as some role may list, read or search files. Leads name the files each task changes, and keep two tasks from changing the same file unless one depends on the other.
 
 - The orchestrator gets up to 4,000 characters of file names by folder.
-- A lead whose team may list, read or search files gets up to 3,000 characters of file names. If the team may read or search them, the lead gets up to 5,000 characters of declarations with line numbers. Files that share words with the team's mandate come first. Files that match weakly are listed without declarations.
+- A lead whose team may list, read or search files gets up to 3,000 characters of file names. If the team may read or search them, the lead gets up to 5,000 characters of declarations with line numbers. The files a team owns come first, then the files those import, then files that share words with its mandate. Folders that only other teams own are listed with a file count, and code owned by other teams is left out unless this team's files import it. Files that match weakly are listed without declarations.
+- Ownership comes from the paths in a plan's `owns`. Imports are read from relative JavaScript and TypeScript paths and from Python modules.
 - Each planning round builds a new map. Leads that plan within a second of each other share one scan. While a file tool or command is using the workspace, the map leaves out contents it hasn't read yet.
 - It covers up to 5,000 files. Each lead can have up to 400 read, 256 KB each, and a shared scan reads up to 1,000. It skips dependency and build folders, Git metadata, dotenv files and symbolic links, doesn't read files with hard links, and removes detected secrets. Folders that don't fit are listed with a file count, in up to 600 more characters.
 

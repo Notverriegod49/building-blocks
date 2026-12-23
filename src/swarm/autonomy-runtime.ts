@@ -374,17 +374,19 @@ const MAX_TOTAL_UPSTREAM_ARTIFACTS = 8;
 const MAX_ARTIFACT_CHARS = 2000;
 
 /** Long deliverables become a preview plus a reference that artifact_read can resolve. */
-export function boundedDeliverable(value: unknown): unknown {
+export function boundedDeliverable(value: unknown, max = MAX_ARTIFACT_CHARS): unknown {
   const safe = redactData(value);
   const text = JSON.stringify(safe ?? null);
-  if (text.length <= MAX_ARTIFACT_CHARS) return safe;
-  return { truncated: true, preview: text.slice(0, MAX_ARTIFACT_CHARS), total_chars: text.length, artifact_ref: artifactRef(value) };
+  if (text.length <= max) return safe;
+  return { truncated: true, preview: text.slice(0, max), total_chars: text.length, artifact_ref: artifactRef(value) };
 }
 
 /** Accepted deliverables from contract-paired upstream teams, for lead context. */
 export function collectUpstreamArtifacts(
   sw: SwarmRecord,
-  teamId: string
+  teamId: string,
+  /** Characters shared by all of them, for prompts that many specialists get. */
+  room = Infinity
 ): Record<string, Array<Record<string, unknown>>> {
   const out: Record<string, Array<Record<string, unknown>>> = {};
   const sourceTeams = new Set(
@@ -406,26 +408,12 @@ export function collectUpstreamArtifacts(
     }));
     total += accepted.length;
   }
-  return out;
-}
-
-/** Inject accepted dependency artifacts into a task spec before execution. */
-export function injectDependencyArtifacts(sw: SwarmRecord, task: TaskRecord): void {
-  const deps = task.spec.depends_on ?? [];
-  if (deps.length === 0) return;
-  const upstream: Record<string, unknown> = {};
-  for (const depId of deps) {
-    const dep = sw.tasks[depId];
-    if (dep?.status === "accepted" && dep.envelope && (!dep.spec.private || task.spec.private || sw.config.privacy?.default_private)) {
-      upstream[depId] = {
-        objective: brief(dep.spec.objective, 200),
-        deliverable: boundedDeliverable(dep.envelope.deliverable),
-      };
+  if (room < total * MAX_ARTIFACT_CHARS) {
+    for (const item of Object.values(out).flat()) {
+      item.deliverable = boundedDeliverable(sw.tasks[item.task_id as string].envelope!.deliverable, Math.floor(room / total));
     }
   }
-  if (Object.keys(upstream).length > 0) {
-    task.spec.inputs = { ...(task.spec.inputs ?? {}), upstream_artifacts: upstream };
-  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -437,7 +425,6 @@ export async function runQueuedTasks(
 ): Promise<number> {
   const queued = Object.values(sw.tasks).filter((t) => t.status === "queued");
   if (!queued.length) return 0;
-  for (const task of queued) injectDependencyArtifacts(sw, task);
   await guard.run(sw, () => coordinator.runQueued(sw.swarm_id));
   return queued.length;
 }
@@ -469,6 +456,12 @@ export const ORCHESTRATOR_PLAN_SCHEMA: JSONSchema = {
   required: ["action", "rationale"],
   if: { properties: { action: { const: "submit_plan" } } },
   then: { required: ["plan"] },
+};
+
+/** With a suggested plan to copy, its shape needs no second description. The server still checks every field of a plan. */
+export const ADJUST_PLAN_SCHEMA: JSONSchema = {
+  ...ORCHESTRATOR_PLAN_SCHEMA,
+  properties: { ...ORCHESTRATOR_PLAN_SCHEMA.properties as Record<string, unknown>, plan: { type: "object" } },
 };
 
 export const LEAD_TASKS_SCHEMA: JSONSchema = {

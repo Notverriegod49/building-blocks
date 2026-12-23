@@ -21,6 +21,20 @@ describe("project map", () => {
     assert.deepEqual([...terms("parseSkus, MAX_ITEMS of a bus")], ["parse", "sku", "max", "item", "bus"]);
   });
 
+  it("puts a team's own files first, then what they import, and leaves out other teams' code", async t => {
+    const ws = project(t, {
+      "src/orders/create.ts": 'import { query } from "../db.js";\nexport function create() {}\n',
+      "src/users/create.ts": 'import { query } from "../db.js";\nexport function create() {}\n',
+      "src/db.ts": "export function query() {}\n", "src/unrelated.ts": "export function other() {}\n",
+      "app/jobs/run.py": "from app.store import save\nfrom .clock import now\ndef run(): pass\n", "app/store.py": "def save(): pass\n", "app/jobs/clock.py": "def now(): pass\n",
+    });
+    const map = await projectMap(ws, "Migrate the create handlers of orders and users", 3000, 3000, { mine: ["./src/orders/**"], others: ["src/users/", "reviews"] });
+    assert.deepEqual(Object.keys(map.code!), ["src/orders/create.ts", "src/db.ts"]);
+    assert.deepEqual([map.files["src/users"], map.other_folders], [undefined, ["src/users (1)"]]);
+    const jobs = await projectMap(ws, "Run jobs", 3000, 3000, { mine: ["app/jobs/run.py"], others: [] });
+    assert.deepEqual(Object.keys(jobs.code!).slice(0, 3).sort(), ["app/jobs/clock.py", "app/jobs/run.py", "app/store.py"]);
+  });
+
   it("lists files by folder and shows the code closest to the topic", async t => {
     const ws = project(t, {
       "README.md": "hi", "src/payments.ts": "import x from 'y';\r\nexport function charge(cents: number) {}\nexport interface Card {\n  token: string;\n}\n",

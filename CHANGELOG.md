@@ -11,6 +11,9 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 - `defaults` in the server config for models, budgets and limits, so a swarm can [start with only a request](README.md#start-swarms-with-only-a-request).
 - `data_disclosure` includes fallbacks, the models that profile hints pick and possible reviewers. It follows later model registrations, bindings and task overrides, with a `disclosure_changed` event.
 - `BUILDING_BLOCKS_TOOLS=autonomous` lists only the 10 tools that autonomous runs need.
+- Teams that split the same kind of work [share decisions and warnings](docs/communication.md#routing-and-timing), and peers in different teams see when they touch the same file.
+- Leads see what the other teams own, and the code map puts a team's own files and their imports first.
+- Authors' assumptions and notes reach their reviewer and the orchestrator, which now sees what each accepted task did when it judges the gates.
 - `swarm_init` returns `advice` when a single agent would probably do.
 
 - A [swarm panel inside the chat](README.md#watch-a-swarm-live) for clients that support MCP Apps. The browser page opens only if no panel appears.
@@ -51,6 +54,10 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 - Up to two guarded corrections per autonomous decision, with checkpointed attempts and retry events. Requests for tools, permissions, budgets or another team's specialists stop the run immediately.
 
 ### Efficiency
+
+- Shorter prompts in autonomous runs. Planners no longer get the full plan schema next to a suggested plan, and leads get their roster, mandate and scope once instead of twice.
+- Accepted work that a task depends on is in its prompt once instead of twice. Leads name the upstream results each task needs, so other specialists don't pay for them. Without names, everyone gets short previews.
+- A lead whose inputs all come from unfinished teams isn't asked to plan before they arrive. In a live comparison, 10 of 22 lead calls only answered that they needed input.
 
 - Checkpoints of large active runs now append only what changed, to the same file. Every save still reaches the disk before the run continues. Older server versions can't read a checkpoint copied mid-run. See [checkpoint storage](docs/checkpoints.md).
 - On Windows, a save no longer fails because another program, such as the viewer, briefly has the checkpoint open.

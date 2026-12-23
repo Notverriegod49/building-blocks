@@ -1,6 +1,7 @@
 /**
  * What typical coding requests cost with the staffing the server suggests.
- * The mock planner approves the suggestion, and each specialist gets one task,
+ * The mock planner approves the suggestion, each specialist gets one task, and
+ * each task names one upstream result when there is any,
  * so this measures staffing and prompts, not how a real model plans.
  */
 import assert from "node:assert/strict";
@@ -28,9 +29,11 @@ for (const request of REQUESTS) {
     const text = part.type === "text" ? part.text : "";
     const kind = ctx.tier === "specialist" ? "WORK" : text.match(/# DECISION REQUEST: (\w+)/)![1];
     const context = kind === "WORK" ? {} : JSON.parse(text.split("# CONTEXT (JSON)\n")[1]);
+    const upstream = Object.values((context.upstream_artifacts ?? {}) as Record<string, { task_id: string }[]>).flat();
     const json = kind === "PLAN" ? { action: "approve_suggested", rationale: "Fits" }
       : kind === "DECOMPOSE" ? { action: "dispatch_tasks", rationale: "Independent parts", tasks: context.specialists.map((s: { role_id: string; agent_id: string }, i: number) => (
-        { specialist_role: s.role_id, agent_id: s.agent_id, objective: `Do part ${i} for ${context.team_id}`, output_spec: "Files changed", acceptance: ["It works"] })) }
+        { specialist_role: s.role_id, agent_id: s.agent_id, objective: `Do part ${i} for ${context.team_id}`, output_spec: "Files changed", acceptance: ["It works"],
+          ...(upstream.length ? { depends_on: [upstream[i % upstream.length].task_id] } : {}) })) }
       : kind === "REVIEW" ? { verdict: "accept", feedback: [], rationale: "Meets the criteria" }
       : kind === "WORK" ? { status: "complete", deliverable: { code: "export const value = 1;\n".repeat(40) }, assumptions: [], needs: [], self_check: { passed: true, notes: "" } }
       : { action: "deliver", summary: "Done", rationale: "Complete", gate_results: context.gates.map((g: { gate_id: string }) => ({ gate_id: g.gate_id, passed: true })) };

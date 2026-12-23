@@ -74,6 +74,9 @@ A TeamDeliverable: { summary, artifacts[], contract_compliance, known_issues[], 
 
 /** The same prompt for a model that the server runs. It answers with decisions and has no swarm tools. */
 export function withoutHostTools(prompt: string): string {
+  // The request lists the specialists with their current state.
+  const roster = prompt.lastIndexOf("\n# YOUR SPECIALISTS\n"), end = prompt.lastIndexOf("\n# [L4] CONTRACTS\n");
+  if (roster >= 0 && end > roster) prompt = prompt.slice(0, roster) + prompt.slice(end);
   // The mission may quote these lines. The server's own come after it, so take the last match.
   return [[HOST_TOOLS, ""], [HOST_PLAN_OUTPUT, ""], [HOST_TEAM_OUTPUT, ""],
     ["\n3. Dispatch tasks via `swarm_dispatch` (", "\n3. Dispatch tasks ("],

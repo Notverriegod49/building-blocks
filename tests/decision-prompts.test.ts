@@ -8,7 +8,7 @@ import { envelopeSchema } from "../src/prompts/assembler.js";
 import { createBuildingBlocksServer } from "../src/server.js";
 import { runAutonomousSwarm } from "../src/swarm/autonomy.js";
 import { MAX_REFERENCE_CHARS, references } from "../src/swarm/reference.js";
-import { ORCHESTRATOR_INTEGRATION_SCHEMA, ORCHESTRATOR_PLAN_SCHEMA, LEAD_REVIEW_SCHEMA, LEAD_TASKS_SCHEMA } from "../src/swarm/autonomy-runtime.js";
+import { ORCHESTRATOR_INTEGRATION_SCHEMA, ADJUST_PLAN_SCHEMA, LEAD_REVIEW_SCHEMA, LEAD_TASKS_SCHEMA } from "../src/swarm/autonomy-runtime.js";
 import type { RoleProfile } from "../src/types.js";
 
 const floor = { min_teams: 1, min_specialists: 1 };
@@ -59,7 +59,7 @@ async function garden(t: TestContext, capabilities?: object, task: object = { re
   return { calls, coordinator, options, init, run: (extra: object = {}) => runAutonomousSwarm(coordinator, { ...options, init: { ...init, reference_material: MARK, ...extra } }) };
 }
 
-const SCHEMAS: Record<string, object> = { PLAN: ORCHESTRATOR_PLAN_SCHEMA, DECOMPOSE: LEAD_TASKS_SCHEMA, REVIEW: LEAD_REVIEW_SCHEMA, INTEGRATE: ORCHESTRATOR_INTEGRATION_SCHEMA };
+const SCHEMAS: Record<string, object> = { PLAN: ADJUST_PLAN_SCHEMA, DECOMPOSE: LEAD_TASKS_SCHEMA, REVIEW: LEAD_REVIEW_SCHEMA, INTEGRATE: ORCHESTRATOR_INTEGRATION_SCHEMA };
 const times = (text: string, part: string) => text.split(part).length - 1;
 
 describe("decisions from models without enforced schemas", () => {

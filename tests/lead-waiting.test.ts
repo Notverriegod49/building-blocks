@@ -15,7 +15,8 @@ const team = (id: string, produces: string[], consumes: string[]): RoleProfile["
   specialists: [{ role_id: "writer", title: "Writer", persona: "Write.", skills: [], typical_tasks: [], outputs: [], default_count: 1 }],
 });
 
-function setup(circular: boolean, late = 0, onApi = () => {}) {
+/** With fields, a contract is enough to start on, so the lead is asked at once. */
+function setup(circular: boolean, late = 0, onApi = () => {}, fields = true) {
   const leads: { team: string; upstream: string; working: boolean; mail: string }[] = [];
   const { registry } = createDefaultAdapterRegistry();
   registry.register(new MockAdapter("mock", async (req, _entry, ctx) => {
@@ -23,7 +24,9 @@ function setup(circular: boolean, late = 0, onApi = () => {}) {
     const text = part.type === "text" ? part.text : "";
     const out = (json: object) => ({ json, text: JSON.stringify(json), usage: { input_tokens: 10, output_tokens: 10 } });
     if (ctx.tier === "orchestrator") {
-      return out(text.includes("REQUEST: PLAN") ? { action: "approve_suggested", rationale: "OK" }
+      const plan = text.includes("REQUEST: PLAN") && JSON.parse(text.split("# CONTEXT (JSON)\n")[1]).suggested_plan;
+      if (plan && fields) for (const contract of plan.contracts) contract.fields = [{ name: "price", type: "number" }];
+      return out(plan ? { action: "submit_plan", plan, rationale: "OK" }
         : { action: "deliver", gate_results: [{ gate_id: "quality", passed: true }], rationale: "OK" });
     }
     if (ctx.tier === "team_lead") {
@@ -74,6 +77,21 @@ it("a lead that asks for unfinished upstream work waits for it and then plans wi
   assert.equal(result.tasks.total, 2);
   assert.equal(coordinator.getSwarm(result.swarm_id).events.filter((e) => e.type === "autonomy_lead_waiting").length, 1);
   assert.deepEqual(result.escalations, []);
+});
+
+it("a lead whose only inputs are unfinished isn't asked until they arrive", async () => {
+  const { leads, run } = setup(false, 0, undefined, false);
+  const result = await run();
+  assert.equal(result.status, "delivered", result.failure_reason ?? "");
+  const app = leads.filter((l) => l.team === "app");
+  assert.deepEqual([app.length, app[0].working], [1, false]);
+  assert.match(app[0].upstream, /priceCents/);
+  assert.match(app[0].mail, /Rename coming/);
+
+  // Two teams that need each other's work can't both wait.
+  const circular = setup(true, 0, undefined, false);
+  await circular.run();
+  assert.ok(circular.leads.length > 0);
 });
 
 it("a lead that asks for input in its last round escalates instead of dropping the request", async () => {

@@ -1341,7 +1341,7 @@ export const BUILTIN_PROFILES: RoleProfile[] = [
         team_id: "changes",
         name: "Changes",
         lead_title: "Change Lead",
-        lead_persona: "You read the code before you split the work. Each task you write can be finished and checked without waiting for another.",
+        lead_persona: "You split work by the files it changes. Each task you write can be finished and checked without waiting for another.",
         mandate: "Make the requested change, with tests, and keep everything else working.",
         specialists: [
           {

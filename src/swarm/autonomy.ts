@@ -1,3 +1,4 @@
+import { planIssues } from "./plan-schema.js";
 import { mayMap, projectMap, seesCode, seesFiles } from "./project-map.js";
 import { FINDINGS, REFUTE, passes, report, reviewChange, type Pass, type Finding } from "./change-review.js";
 import { digest, openQuestions, publish, unanswered, visible } from "./communication.js";
@@ -46,6 +47,7 @@ import {
   LEAD_TASKS_SCHEMA,
   ORCHESTRATOR_INTEGRATION_SCHEMA,
   PR_INTEGRATION_SCHEMA,
+  ADJUST_PLAN_SCHEMA,
   ORCHESTRATOR_PLAN_SCHEMA,
   boundedDeliverable,
   collectMailWindow,
@@ -53,7 +55,6 @@ import {
   freshAutonomyState,
   getAutonomyState,
   getCoordinatorInternals,
-  injectDependencyArtifacts,
   mailContext,
   markMailConsumed,
   pendingHumanGates,
@@ -589,7 +590,7 @@ async function reasoningCall<T>(
   validate: (decision: T) => void, taskId = "", review?: ReviewCall
 ): Promise<T> {
   const { sw, state, internals } = ctx;
-  const kind = schema === FINDINGS ? "CHANGE_REVIEW" : schema === REFUTE ? "REFUTE" : schema === RUBRIC_SCHEMA ? "RUBRIC" : schema === ORCHESTRATOR_PLAN_SCHEMA ? "PLAN" : schema === LEAD_TASKS_SCHEMA ? "DECOMPOSE"
+  const kind = schema === FINDINGS ? "CHANGE_REVIEW" : schema === REFUTE ? "REFUTE" : schema === RUBRIC_SCHEMA ? "RUBRIC" : isPlan(schema) ? "PLAN" : schema === LEAD_TASKS_SCHEMA ? "DECOMPOSE"
     : schema === BATCH_REVIEW_SCHEMA ? "REVIEW_BATCH" : schema === LEAD_REVIEW_SCHEMA ? "REVIEW" : "INTEGRATE";
   // The caller has a safe result for these when no usable answer comes back.
   const optional = schema === RUBRIC_SCHEMA || schema === FINDINGS || schema === REFUTE;
@@ -600,7 +601,7 @@ async function reasoningCall<T>(
   const inspect = (raw: unknown) => {
     inspectFields(raw, schema);
     const d = raw as Partial<OrchestratorIntegrationDecision & Pick<LeadTasksDecision, "tasks" | "resolution">> | null;
-    if (schema === ORCHESTRATOR_PLAN_SCHEMA) {
+    if (isPlan(schema)) {
       const plan = (raw as OrchestratorPlanDecision | null)?.plan as Partial<SwarmPlan> | undefined;
       for (const required of sw.plan_requirements?.gates ?? []) {
         if (!Array.isArray(plan?.gates)) break;
@@ -673,6 +674,8 @@ async function reasoningCall<T>(
   }
   throw new ForbiddenDecision(`${kind} exhausted ${pending.count} attempts before resume.`);
 }
+
+const isPlan = (schema: JSONSchema) => schema === ORCHESTRATOR_PLAN_SCHEMA || schema === ADJUST_PLAN_SCHEMA;
 
 function decisionRequest(agent: AgentInstance, userText: string, schema: JSONSchema): NormalizedRequest {
   return {
@@ -799,7 +802,8 @@ async function mapFor(ctx: RunContext, teamId?: string) {
     if (!ws || ws.unsafe) return undefined;
     if (!team) return await projectMap(ws, sw.request, 4_000);
     const topic = [team.name, team.mandate, sw.request, unassignedRework(state, teamId!)?.instruction].join("\n");
-    const map = await projectMap(ws, topic, 3_000, team.specialists.some(s => seesCode(s.tool_allowlist)) ? 5_000 : 0);
+    const others = Object.values(sw.teams).filter(t => t !== team).flatMap(t => t.owns);
+    const map = await projectMap(ws, topic, 3_000, team.specialists.some(s => seesCode(s.tool_allowlist)) ? 5_000 : 0, { mine: team.owns, others });
     // Reading takes a moment, and a task may have become private meanwhile.
     return mayMap(sw) ? map : undefined;
   } catch {
@@ -810,7 +814,7 @@ type PlannerMap = Awaited<ReturnType<typeof mapFor>>;
 
 /** Leads who know the files can name them and keep tasks apart. */
 const leadMapNotes = (project: PlannerMap) => project ? [
-  MAP_NOTE + (project.code ? ", and declarations with line numbers from the files closest to your mandate" : "") + ". It is partial, and other teams may be changing it.",
+  MAP_NOTE + (project.code ? ", and declarations with line numbers from the files closest to your mandate" : "") + ". It is partial, and other teams may be changing it. You can't open files yourself, so have a specialist read what the map doesn't show.",
   "Name the files each task should read and change. Two tasks must not change the same file unless one depends on the other.",
 ] : [];
 
@@ -850,7 +854,7 @@ async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffin
       [
         "Plan this swarm with the fewest teams that can work side by side. Every team costs planning and review calls. An extra specialist costs nothing until its lead gives it a task.",
         ...(plan ? [
-          "Actions: approve_suggested takes the suggested plan as it is. adjust_suggested keeps its contracts and gates and changes the teams. submit_plan replaces it with a complete SwarmPlan, which is rarely needed. abort stops the run.",
+          "Actions: approve_suggested takes the suggested plan as it is. adjust_suggested keeps its contracts and gates and changes the teams. submit_plan replaces it with a complete plan in the shape of suggested_plan, which is rarely needed. abort stops the run.",
           "For adjust_suggested, set teams to every team to use. team_id is a suggested team, or a new one with like set to the suggested team it copies. Optional: mandate, owns (paths or topics), specialists (total), after (team_ids whose accepted work it needs). Split by parts of the work that can change separately, and leave out teams this mission doesn't need.",
         ] : ["Actions: submit_plan supplies a complete SwarmPlan. abort stops the run."]),
         ...(sw.reference_material?.length ? ["reference_material holds texts the user supplied with the mission. Team leads get them too, and choose which ones each specialist gets."] : []),
@@ -861,21 +865,26 @@ async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffin
         reference_material: references(sw),
         project,
         swarm_id: sw.swarm_id,
-        classification: sw.classification,
+        classification: { profile_id: sw.classification.profile_id, complexity: sw.classification.complexity },
         limits: { ...sw.limits, token_budget_total: coordinator.getBudget(sw.swarm_id).token_budget_total },
         suggested_plan: plan ?? null,
         minimum_staffing: ctx.opts.strict_staffing ? sw.plan_requirements?.floor : undefined,
         staffing_targets: staffing,
         required_gates: plan ? undefined : sw.plan_requirements?.gates,
-        requires_meta_prompt: sw.classification.requires_meta_prompt,
+        requires_meta_prompt: sw.classification.requires_meta_prompt || undefined,
         minimum_gate_trust: sw.config.minimum_gate_trust,
         model_selection: sw.config.model_selection,
         model_catalog: sw.config.model_selection === "assisted" ? buildModelCatalogText(sw.config.models, pool) : undefined,
         mailbox: mailContext(mail.messages),
       }
     ),
-    ORCHESTRATOR_PLAN_SCHEMA, d => {
+    plan ? ADJUST_PLAN_SCHEMA : ORCHESTRATOR_PLAN_SCHEMA, d => {
       if (d.action === "abort") return;
+      if (d.action === "submit_plan") {
+        // Before required gates are merged in, which would hide an invalid field in one of them.
+        const issues = planIssues(d.plan);
+        if (issues.length) throw new InvalidDecision(issues.slice(0, 20).join("; "), "plan");
+      }
       const candidate = d.action === "submit_plan" ? d.plan as unknown as SwarmPlan
         : d.action === "adjust_suggested" && plan ? adjustPlan(plan, d.teams ?? []) : plan;
       if (!candidate) throw new InvalidDecision("Use submit_plan with a complete plan.", "plan");
@@ -918,6 +927,9 @@ function installAutonomousPlan(ctx: RunContext, plan: SwarmPlan, action: string,
 // Team leads: decompose -> dispatch -> review -> mailbox follow-ups
 // ---------------------------------------------------------------------------
 
+/** Enough for a lead to see who works next to it, without a long list in every call. */
+const MAX_OTHER_TEAMS = 24;
+
 function leadContext(ctx: RunContext, teamId: string, mail: MailWindow, project: PlannerMap) {
   const { sw, state } = ctx;
   const team = sw.teams[teamId];
@@ -925,18 +937,20 @@ function leadContext(ctx: RunContext, teamId: string, mail: MailWindow, project:
     (c) => c.from_team === teamId || c.to_team === teamId
   );
   const required_rework = unassignedRework(state, teamId)?.instruction;
+  const others = Object.values(sw.teams).filter((t) => t !== team);
+  // The system prompt already holds the mandate, inputs, outputs and mission.
   return {
     team_id: teamId,
-    mandate: team.mandate,
+    ...(others.length ? { other_teams: Object.fromEntries([...others.slice(0, MAX_OTHER_TEAMS).map((t) => [t.team_id, brief(t.owns.join(", ") || t.mandate, 100)]),
+      ...(others.length > MAX_OTHER_TEAMS ? [["more", others.length - MAX_OTHER_TEAMS]] : [])]) } : {}),
     required_rework,
     reference_material: references(sw),
     project,
-    produces: team.produces,
-    consumes: team.consumes,
-    specialists: team.specialists.map((s) => ({ agent_id: s.agent_id, role_id: s.role_id, title: s.title, status: s.status, ...(sw.execution ? { tools: s.tool_allowlist } : {}) })),
+    specialists: team.specialists.map((s) => ({ agent_id: s.agent_id, role_id: s.role_id, ...(s.status === "idle" ? {} : { status: s.status }) })),
+    ...(sw.execution ? { tools_by_role: Object.fromEntries(team.specialists.map((s) => [s.role_id, s.tool_allowlist])) } : {}),
     contracts: contracts.map((c) => ({ contract_id: c.contract_id, from_team: c.from_team, to_team: c.to_team, artifact: c.artifact, format: c.format,
       ...(ctx.leads.has(c.from_team) && c.from_team !== teamId ? { upstream_still_working: true } : {}) })),
-    upstream_artifacts: collectUpstreamArtifacts(sw, teamId),
+    upstream_artifacts: collectUpstreamArtifacts(sw, teamId, 8_000),
     existing_tasks: team.tasks.map((id) => ({ task_id: id, objective: redactSecrets(sw.tasks[id].spec.objective).slice(0, 160), status: sw.tasks[id].status })),
     mailbox: mailContext(mail.messages),
     // Follow-ups supply the proposed round and commit it after validation.
@@ -948,8 +962,9 @@ function leadContext(ctx: RunContext, teamId: string, mail: MailWindow, project:
 
 /** Explains fields only when they are present. Lines about absent ones distract the lead. */
 const leadContextNotes = (context: ReturnType<typeof leadContext>) => [
+  ...(context.other_teams ? ["other_teams shows what the other teams own. Leave that work to them, and use messages to tell a lead about anything that affects it."] : []),
   ...(context.required_rework ? ["When required_rework is present, dispatch new mandatory tasks to fulfill it."] : []),
-  ...(Object.keys(context.upstream_artifacts).length ? ["A truncated upstream artifact carries an artifact_ref. The runtime lets a tool-capable specialist read the full text when the ref is in its inputs."] : []),
+  ...(Object.keys(context.upstream_artifacts).length ? ["upstream_artifacts holds accepted work from teams you build on. Put the task_ids that a task needs in its depends_on. Its specialist gets those in full, and no others. If no task names any, every specialist gets short previews of all."] : []),
   ...(context.contracts.some(c => "upstream_still_working" in c) ? ["upstream_still_working marks a contract whose producer has not finished. Dispatch what does not need it, or choose request_input to wait for the accepted result."] : []),
   ...(context.reference_material ? ["reference_material holds texts the user supplied with the mission. A specialist gets an item only if you list its index in the task's reference_material. An item with omitted_characters was cut, and a specialist with fewer items sees more of it."] : []),
   ...leadMapNotes(context.project),
@@ -1201,6 +1216,16 @@ async function waitForUpstream(ctx: RunContext, teamId: string, seen: string): P
   return !sw.final && acceptedUpstream(sw, teamId) !== seen;
 }
 
+/**
+ * Whether everything a team works from comes from other teams. A contract that
+ * lists its fields is enough to start on, so both sides can work at once.
+ */
+function needsUpstreamFirst(sw: SwarmRecord, teamId: string): boolean {
+  const incoming = Object.values(sw.blackboard.contracts).filter((c) => c.to_team === teamId && c.from_team !== teamId);
+  const inputs = sw.teams[teamId].consumes.filter((artifact) => artifact !== "brief");
+  return incoming.length > 0 && !incoming.some((c) => c.fields?.length) && inputs.every((artifact) => incoming.some((c) => c.artifact === artifact));
+}
+
 /** Finish a recorded wait. Returns false, after escalating, when it brought nothing new. */
 async function settleLeadWait(ctx: RunContext, teamId: string): Promise<boolean> {
   const { sw, state, internals } = ctx;
@@ -1263,6 +1288,12 @@ async function leadLoop(ctx: RunContext, teamId: string, forceFollowUp: boolean)
       saveAutonomyState(sw, state, internals);
       return;
     }
+  }
+
+  // Without its inputs, a lead could only answer that it needs them.
+  if (state.lead_rounds[teamId] === undefined && !state.lead_plans[teamId]?.length && needsUpstreamFirst(sw, teamId)) {
+    await waitForUpstream(ctx, teamId, acceptedUpstream(sw, teamId));
+    if (sw.final) return;
   }
 
   while (!state.lead_plans[teamId]?.length) {
@@ -1488,6 +1519,7 @@ async function dispatchWave(
     if (task.agent_id !== undefined) waveLoad.set(task.agent_id, (waveLoad.get(task.agent_id) ?? 0) + 1);
   }
 
+  const choseUpstream = (ctx.state.lead_plans[teamId] ?? []).some((t) => t.depends_on?.some((id) => sw.tasks[id] && sw.tasks[id].team_id !== teamId));
   const assignments: Array<{ task: LeadTask; index: number; agent: AgentInstance }> = [];
   for (const { task, index } of ready) {
     let agent: AgentInstance | undefined;
@@ -1524,14 +1556,9 @@ async function dispatchWave(
           .map((d) => taskIds[d])
           .filter((id): id is string => typeof id === "string");
         const dependsOn = Array.from(new Set([...(task.depends_on ?? []), ...localDepIds]));
-        const upstream: Record<string, unknown> = {};
-        for (const depId of localDepIds) {
-          const dep = sw.tasks[depId];
-          if (dep?.status === "accepted" && dep.envelope && (!dep.spec.private || sw.config.privacy?.default_private)) {
-            upstream[depId] = { objective: brief(dep.spec.objective, 200), deliverable: boundedDeliverable(dep.envelope.deliverable) };
-          }
-        }
-        const contractInputs = collectUpstreamArtifacts(sw, teamId);
+        // The coordinator adds everything in depends_on to the prompt. Other teams' work
+        // goes to every task only when the lead didn't say who needs what.
+        const contractInputs = choseUpstream ? {} : collectUpstreamArtifacts(sw, teamId, 4_000);
         // A cross-file finding on public code may quote a private peer.
         const privateFix = state.change_review && Object.values(state.change_review.replacements).includes(taskIds[index]!) &&
           Object.values(sw.tasks).some(t => t.spec.private);
@@ -1544,7 +1571,6 @@ async function dispatchWave(
           constraints: task.constraints,
           inputs: {
             ...(task.inputs ?? {}),
-            ...(Object.keys(upstream).length > 0 ? { upstream_artifacts: upstream } : {}),
             ...(Object.keys(contractInputs).length > 0 ? { contract_inputs: contractInputs } : {}),
           },
           depends_on: dependsOn.length > 0 ? dependsOn : undefined,
@@ -1656,6 +1682,13 @@ async function answerQuestions(ctx: RunContext, completed?: TaskRecord) {
 
 const REVIEW_RULE = DELIVERABLE_RULE + " If output_spec asks for something else, accept that content in a field. Never ask for a bare list or bare text.";
 
+/** What the author said about its own work, for whoever judges it next. Empty when there was nothing to say. */
+function concerns(task: TaskRecord, max = 600) {
+  const { assumptions = [], self_check } = task.envelope ?? {};
+  const said = brief(assumptions.join(" "), max), notes = brief(self_check?.notes ?? "", max);
+  return { ...(said ? { assumptions: said } : {}), ...(notes ? { author_notes: notes } : {}), ...(self_check?.passed === false ? { self_check_failed: true } : {}) };
+}
+
 function reviewContext(sw: SwarmRecord, task: TaskRecord, review: ReviewCall) {
   const peer = digest(sw, task, true);
   (review.receipts ??= new Map()).set(task.task_id, peer.ids);
@@ -1668,6 +1701,7 @@ function reviewContext(sw: SwarmRecord, task: TaskRecord, review: ReviewCall) {
     ...(task.spec.reference_material?.length ? { reference_material: references(sw, task.spec.reference_material) } : {}),
     deliverable: task.envelope?.deliverable ?? null,
     envelope_status: task.envelope?.status ?? null,
+    ...concerns(task),
     round: task.review_rounds + 1,
     max_rounds: sw.limits.max_review_rounds,
     prior_reviews: task.reviews,
@@ -1985,6 +2019,19 @@ function evaluateGates(
   return { ok: allPassed && pending.length === 0, pending, results };
 }
 
+const MAX_ACCEPTED_WORK = 24;
+
+/** What the gates and the pull request summary can be based on. Bounded, and never private work. */
+function acceptedWork(sw: SwarmRecord) {
+  if (sw.config.privacy?.default_private) return {};
+  const tasks = Object.values(sw.tasks).filter(t => t.status === "accepted" && !t.spec.private);
+  const rows = tasks.map(t => ({ team_id: t.team_id, objective: brief(t.spec.objective, 200), files: t.workspace_changes?.paths.slice(0, 8), ...concerns(t, 200) }));
+  // Work with open concerns matters most when not all of it fits.
+  const open = (r: typeof rows[number]) => Number("self_check_failed" in r) * 2 + Number("assumptions" in r);
+  const shown = [...rows].sort((a, b) => open(b) - open(a)).slice(0, MAX_ACCEPTED_WORK);
+  return { accepted_work: shown, ...(rows.length > shown.length ? { accepted_work_not_shown: rows.length - shown.length } : {}) };
+}
+
 function integrationContext(ctx: RunContext, mail: MailWindow): Record<string, unknown> {
   const { sw, state } = ctx;
   const budget = ctx.coordinator.getBudget(sw.swarm_id);
@@ -1997,10 +2044,7 @@ function integrationContext(ctx: RunContext, mail: MailWindow): Record<string, u
       for (const task of tasks) byStatus[task.status] = (byStatus[task.status] ?? 0) + 1;
       return { team_id: t.team_id, optional: t.optional, status: t.status, task_count: tasks.length, by_status: byStatus };
     }),
-    // Something to base the pull request summary on. Bounded, and never private work.
-    ...(sw.git_output ? { accepted_work: Object.values(sw.tasks)
-      .filter(t => t.status === "accepted" && !t.spec.private && !sw.config.privacy?.default_private).slice(0, 24)
-      .map(t => ({ team_id: t.team_id, objective: brief(t.spec.objective, 200), files: t.workspace_changes?.paths.slice(0, 8) })) } : {}),
+    ...acceptedWork(sw),
     gates: sw.blackboard.plan?.gates.filter(g => !g.requires_human && !g.rubric) ?? [],
     // The reasons for a failure are what rework has to act on.
     rubric_results: state.rubric_results?.results.map(({ gate_id, passed, notes, scores }) =>
@@ -2106,6 +2150,7 @@ async function integrationLoop(ctx: RunContext): Promise<void> {
           "All team lead loops have settled. Decide: deliver (with gate_results evidence for each gate that has no check), rework (targeted team instructions), escalate_human, or terminate.",
           ...(sw.git_output ? ["On delivery include pull_request with a plain text title and a summary for reviewers: what changed and why. The server adds the evidence."] : []),
           "The runtime runs every gate that has a check when you choose deliver. Its result decides that gate, so use rework to fix a failed check.",
+          "accepted_work lists what each task did, with its author's assumptions and notes. Team leads have already checked it. Compare it with the mission, and rework what is missing or contradicts other work.",
           "Omit human_gates from gate_results. Only recorded human decisions can pass them, and the runtime refuses delivery while they are pending or any gate fails.",
         ],
         integrationContext(ctx, mail)
