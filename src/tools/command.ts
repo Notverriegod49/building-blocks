@@ -5,11 +5,13 @@ import path from "node:path";
 import { redactSecrets } from "../security.js";
 import { CONTAINER_STOP_MS, containerArgs, containerCreated, containerName, findEngine, removeContainer, type ContainerSettings, type Mount } from "./container.js";
 
-/** Declared by the operator in the server config. Models choose a name, never an argument. */
+/** Declared by the operator in the server config. Models choose a name, never an argument, except files if accepts_files is set. */
 export interface CommandSpec {
   argv: string[];
   description?: string;
   timeout_ms?: number;
+  /** Lets a specialist run it on some files. Their checked workspace paths go after argv. */
+  accepts_files?: boolean;
 }
 
 export interface CommandResult {

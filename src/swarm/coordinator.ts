@@ -1627,6 +1627,8 @@ export class SwarmCoordinator {
     record.prompt_used = `${assembled.system}\n\n---\n\n${assembled.user}`;
     record.resolved_alias = previewAlias;
     record.execution_attempts = (record.execution_attempts ?? 0) + 1;
+    // Without a copy to go on with, a new one starts from the shared files.
+    if (sw.execution?.isolation === "task" && !record.copy_id) record.discarded_log = sw.tool_log?.length;
     record.started_at = nowIso();
 
     // Mark running synchronously (before any await) so concurrent dispatch/drain
@@ -1703,8 +1705,9 @@ export class SwarmCoordinator {
           resetTools: sw.execution?.isolation === "task" ? async () => {
             await this.releaseCopy(sw, record);
             delete record.workspace_changes;
+            record.discarded_log = sw.tool_log?.length;
           } : undefined,
-          refreshRequest: files ? async (req) => {
+          refreshRequest: Array.isArray(record.spec.inputs?.files) ? async (req) => {
             const { content } = req.messages[0];
             const at = content.findIndex((c) => c.type === "text" && c.text.startsWith(FILES_HEADING));
             const fresh = await this.startingFiles(sw, record, tools);

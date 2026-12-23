@@ -104,10 +104,12 @@ export function toolsForTask(sw: SwarmRecord, task: TaskRecord, granted: string[
   const defs = granted.map((name) => {
     if (name !== "run_command" || !runtime) return WORKSPACE_TOOLS[name];
     const names = Object.keys(runtime.commands);
+    const some = names.filter((n) => runtime.commands[n].accepts_files);
     const about = names.map((n) => runtime.commands[n].description ? `${n}: ${runtime.commands[n].description}` : n).join("; ");
     return { ...WORKSPACE_TOOLS[name], description: `Run a command the operator configured. ${about}${runtime.container ?
       ` Runs in a Linux container${runtime.container.network ? "" : " without network access"}. .git and node_modules are read-only there.` : ""}`,
-      input_schema: schema({ name: { type: "string", enum: names } }, ["name"]) };
+      input_schema: schema({ name: { type: "string", enum: names }, ...(some.length ? { files: { type: "array", items: { type: "string" },
+        description: `Only for ${some.join(", ")}: run it on these existing files instead of everything` } } : {}) }, ["name"]) };
   });
   if (defs.length) defs.push(MESSAGE);
   if (refs.size) defs.push(ARTIFACT_READ);
@@ -180,12 +182,16 @@ export async function callTool(
     }
     case "run_command": {
       const command = str(input.name, "name");
+      const asked = input.files ?? [];
+      if (!Array.isArray(asked) || asked.some((f) => typeof f !== "string" || !f)) throw new Error("files must be an array of paths.");
       const changes: Record<string, unknown> = {};
+      let files: string[] = [];
       const result = await ws.exclusive(async () => {
-        if (!trackChanges) return ws.run(command, signal);
+        files = ws.fileArguments(asked);
+        if (!trackChanges) return ws.run(command, signal, files);
         const before = new Map<string, string>(), after = new Map<string, string>();
         const tracked = await ws.snapshot(before).catch(() => undefined);
-        const output = await ws.run(command, signal);
+        const output = await ws.run(command, signal, files);
         if (tracked && !ws.unsafe && await ws.snapshot(after).catch(() => undefined)) {
           const paths = [...new Set([...before.keys(), ...after.keys()])].filter(p => before.get(p) !== after.get(p));
           changes.paths = paths.slice(0, 256).map(p => redactSecrets(p));
@@ -194,7 +200,7 @@ export async function callTool(
         return output;
       });
       return { result: { ...result }, mutated: true,
-        summary: { command, ...changes, exit_code: result.exit_code, output: result.output.slice(-2000), ...(result.error ? { error: result.error } : {}) } };
+        summary: { command, ...(files.length ? { files: files.map((f) => redactSecrets(f)) } : {}), ...changes, exit_code: result.exit_code, output: result.output.slice(-2000), ...(result.error ? { error: result.error } : {}) } };
     }
     default: throw new Error(`Tool "${name}" is not available.`);
   }

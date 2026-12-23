@@ -15,6 +15,8 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 - Leads see what the other teams own, and the code map puts a team's own files and their imports first.
 - Authors' assumptions and notes reach their reviewer and the orchestrator, which now sees what each accepted task did when it judges the gates.
 - `fs_write` accepts `edits`, so a specialist sends only what changes instead of the whole file.
+- `accepts_files` on a configured command lets specialists [run it on chosen files](docs/execution.md), such as the tests for their own part.
+- The orchestrator [sees recorded evidence](docs/execution.md#what-the-orchestrator-sees) before it delivers: the files each task wrote and the last output of each command. Planners also see the members of classes and exported objects.
 - `swarm_init` returns `advice` when a single agent would probably do.
 
 - A [swarm panel inside the chat](README.md#watch-a-swarm-live) for clients that support MCP Apps. The browser page opens only if no panel appears.
@@ -58,6 +60,7 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 - Shorter prompts in autonomous runs. Planners no longer get the full plan schema next to a suggested plan, and leads get their roster, mandate and scope once instead of twice.
 - Accepted work that a task depends on is in its prompt once instead of twice. Leads name the upstream results each task needs, so other specialists don't pay for them. Without names, everyone gets short previews.
+- A small step that has to come first, such as a shared helper, is planned as a task and not as a separate team. In six live plans for one migration, the old wording gave five teams each time and the new one a single team.
 - A lead whose inputs all come from unfinished teams isn't asked to plan before they arrive. In a live comparison, 10 of 22 lead calls only answered that they needed input.
 
 - Checkpoints of large active runs now append only what changed, to the same file. Every save still reaches the disk before the run continues. Older server versions can't read a checkpoint copied mid-run. See [checkpoint storage](docs/checkpoints.md).

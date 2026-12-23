@@ -146,6 +146,9 @@ describe("autonomous work with executable gates", () => {
     const sw = env.coordinator.getSwarm(run.swarm_id);
     assert.deepEqual(sw.tool_log!.map((e) => [e.tool, e.ok]), [["fs_read", true], ["fs_write", true], ["run_command", true]]);
     assert.ok(!JSON.stringify(sw.tool_log).includes("a + b"), "file contents stay out of the log");
+    const integrate = env.contexts.find((c) => c.text.includes("REQUEST: INTEGRATE")).context;
+    assert.deepEqual(integrate.accepted_work[0].files, ["add.mjs"]);
+    assert.deepEqual(integrate.command_runs, [{ command: "test", passed: true, exit_code: 0, untrusted_output: "ok" }]);
     const review = env.contexts.find((c) => c.text.includes("REQUEST: REVIEW")).context;
     assert.deepEqual(review.tool_activity.map((a: { tool: string }) => a.tool), ["fs_read", "fs_write", "run_command"]);
     assert.match(review.untrusted_diff, /^--- add\.mjs\n\+\+\+ add\.mjs\n@@ -1 \+1 @@\n-.*a - b.*\n\+.*a \+ b/);
@@ -175,6 +178,102 @@ describe("autonomous work with executable gates", () => {
     assert.deepEqual(sw.tool_log!.map((e) => e.tool), ["fs_read", "fs_write", "run_command", "fs_read"]);
     assert.ok(!JSON.stringify(sw).includes("a - b;"), "contents stay out of the checkpoint");
     assert.ok(offered.every((tools) => tools.includes("peer_update")));
+  });
+
+  it("runs a command on chosen files only where the operator allows it, and says so to the orchestrator", async (t) => {
+    let first: NormalizedRequest | undefined, seen: Array<Record<string, any>> = [];
+    const only = (...files: unknown[]) => use("run_command", { name: "show", files });
+    const env = setup(t, (req, turn) => {
+      first ??= structuredClone(req);
+      if (turn === 1) return { tool_calls: [use("run_command", { name: "show" }), only("./add.mjs", "check.mjs", "add.mjs"), only("../outside.txt"), only("missing.mjs"), only("-e.mjs"),
+        only("@list"), only("folder"), only(".env"), only(7), use("run_command", { name: "test", files: ["add.mjs"] }), only(...Array(51).fill("add.mjs")), use("fs_write", { path: "late.txt", content: "x" })] };
+      seen = results(req);
+      return submit();
+    });
+    for (const name of ["-e.mjs", "@list", ".env"]) fs.writeFileSync(env.file(name), "");
+    fs.mkdirSync(env.file("folder"));
+    fs.writeFileSync(env.file("add.mjs"), FIXED);
+    const { coordinator } = createBuildingBlocksServer({ adapters: env.registry, execution: { root: env.root, commands: {
+      show: { argv: [process.execPath, "-e", "console.log(JSON.stringify(process.argv.slice(1)))", "--"], accepts_files: true, description: "Print" },
+      test: { argv: [process.execPath, "check.mjs"] } } } });
+    coordinator.profiles.register(profile());
+    const run = await runAutonomousSwarm(coordinator, { request: "coding", profile_hint: "coding", complexity: "M", init: env.init });
+    assert.equal(run.status, "delivered", run.failure_reason ?? "");
+    assert.deepEqual(seen.slice(0, 2).map((r) => r.output.trim()), ["[]", '["add.mjs","check.mjs"]']);
+    for (const [i, error] of [/inside the workspace/, /not a file/, /can't be passed/, /can't be passed/, /not a file/, /protected/, /array of paths/, /doesn't accept files/, /at most 50/].entries())
+      assert.match(String(seen[i + 2].error), error);
+    const tool = first!.tools!.find((d) => d.name === "run_command")!;
+    assert.match(JSON.stringify(tool.input_schema), /Only for show:/);
+    assert.match(env.contexts.find((c) => c.text.includes("REQUEST: DECOMPOSE")).context.commands.show, /Can run on chosen files\. Print/);
+    const { command_runs } = env.contexts.find((c) => c.text.includes("REQUEST: INTEGRATE")).context;
+    assert.deepEqual(command_runs.map((r: any) => [r.command, r.only_files, r.passed, r.files_changed_since]),
+      [["show", ["add.mjs", "check.mjs"], true, true], ["show", undefined, true, true]]);
+  });
+
+  it("marks a test run as old after a command changed files, or may have", async (t) => {
+    for (const change_review of ["team", undefined] as const) {
+      const env = setup(t, (_, turn) => turn === 1 ? { tool_calls: [use("run_command", { name: "test" }), use("run_command", { name: "format" })] } : submit());
+      fs.writeFileSync(env.file("add.mjs"), FIXED);
+      const { coordinator } = createBuildingBlocksServer({ adapters: env.registry, execution: { root: env.root, commands: {
+        format: { argv: [process.execPath, "-e", "require('fs').writeFileSync('extra.js','// x')"] }, test: { argv: [process.execPath, "check.mjs"] } } } });
+      coordinator.profiles.register(profile());
+      const run = await runAutonomousSwarm(coordinator, { request: "coding", profile_hint: "coding", complexity: "M", init: env.init, change_review });
+      assert.equal(run.status, "delivered", run.failure_reason ?? "");
+      const { command_runs } = env.contexts.find((c) => c.text.includes("REQUEST: INTEGRATE")).context;
+      const test = command_runs.find((r: any) => r.command === "test");
+      assert.equal(test[change_review ? "files_changed_since" : "other_commands_since"], true);
+    }
+  });
+
+  it("keeps runs on different files apart, however many files there are", async (t) => {
+    const names = Array.from({ length: 26 }, (_, i) => `f${String(i).padStart(2, "0")}.txt`), base = names.slice(0, 24);
+    const show = (files: string[]) => use("run_command", { name: "show", files });
+    const env = setup(t, (_, turn) => turn === 1 ? { tool_calls: [show([...base, names[24]]), show([...base, names[25]])] } : submit());
+    for (const name of names) fs.writeFileSync(env.file(name), "");
+    fs.writeFileSync(env.file("add.mjs"), FIXED);
+    const { coordinator } = createBuildingBlocksServer({ adapters: env.registry, execution: { root: env.root, commands: {
+      show: { argv: [process.execPath, "-e", "0", "--"], accepts_files: true }, test: { argv: [process.execPath, "check.mjs"] } } } });
+    coordinator.profiles.register(profile());
+    const run = await runAutonomousSwarm(coordinator, { request: "coding", profile_hint: "coding", complexity: "M", init: env.init });
+    assert.equal(run.status, "delivered", run.failure_reason ?? "");
+    const { command_runs } = env.contexts.find((c) => c.text.includes("REQUEST: INTEGRATE")).context;
+    assert.deepEqual(command_runs.map((r: any) => [r.only_files.length, r.only_files.at(-1), r.other_commands_since]), [[11, "+15 more", undefined], [11, "+15 more", true]]);
+  });
+
+  it("shows a failure in one private copy next to a pass in another", async (t) => {
+    const env = setup(t, (req, turn) => turn === 1
+      ? { tool_calls: [...(JSON.stringify(req.messages).includes("Fix add") ? [use("fs_write", { path: "add.mjs", edits: [{ find: "a - b", replace: "a + b" }] })] : []), use("run_command", { name: "test" })] }
+      : submit(), { tasks: ["Fix add", "Look around"].map((objective) => ({ specialist_role: "coder", objective, output_spec: "JSON", acceptance: ["fixed"] })) });
+    const run = await env.auto({ init: { ...env.init, execution: { ...env.init.execution, isolation: "task" } } });
+    assert.equal(run.status, "delivered", run.failure_reason ?? "");
+    const { command_runs } = env.contexts.find((c) => c.text.includes("REQUEST: INTEGRATE")).context;
+    assert.deepEqual(command_runs.map((r: any) => r.passed), [false, true]);
+  });
+
+  it("leaves out what a discarded private copy proved", async (t) => {
+    const env = setup(t, (_, turn) => {
+      if (turn === 1) return { tool_calls: [use("run_command", { name: "test" })] };
+      if (turn === 2) throw new SwarmAdapterError({ code: "server_error", message: "busy", retryable: true });
+      return submit();
+    });
+    fs.writeFileSync(env.file("add.mjs"), FIXED);
+    const run = await env.auto({ init: { ...env.init, execution: { ...env.init.execution, isolation: "task" } } });
+    assert.equal(run.status, "delivered", run.failure_reason ?? "");
+    assert.equal(env.contexts.find((c) => c.text.includes("REQUEST: INTEGRATE")).context.command_runs, undefined);
+    assert.deepEqual(env.contexts.find((c) => c.text.includes("REQUEST: REVIEW")).context.tool_activity, []);
+  });
+
+  it("gives a retry the file that the failed attempt created", async (t) => {
+    let last = "";
+    const env = setup(t, (req, turn) => {
+      last = JSON.stringify(req.messages);
+      if (turn === 1) return { tool_calls: [use("fs_write", { path: "new.mjs", content: "created before the error" })] };
+      if (turn === 2) throw new SwarmAdapterError({ code: "server_error", message: "busy", retryable: true });
+      return submit();
+    }, { tasks: [{ specialist_role: "coder", objective: "Add it", output_spec: "JSON", acceptance: ["fixed"], files: ["new.mjs"] }] });
+    fs.writeFileSync(env.file("add.mjs"), FIXED);
+    assert.equal((await env.auto()).status, "delivered");
+    assert.ok(last.includes("created before the error"));
   });
 
   it("shows a retry the files as the failed attempt left them", async (t) => {
@@ -212,7 +311,8 @@ describe("autonomous work with executable gates", () => {
       : submit(), { claim: true });
     fs.writeFileSync(env.file("add.mjs"), FIXED);
     assert.equal((await env.auto()).status, "delivered");
-    const { untrusted_diff } = env.contexts.find((c) => c.text.includes("REQUEST: REVIEW")).context;
+    const { untrusted_diff, tool_activity } = env.contexts.find((c) => c.text.includes("REQUEST: REVIEW")).context;
+    assert.deepEqual(tool_activity.map((a: any) => [a.tool, a.ok, a.paths]), [["fs_write", true, ["new.mjs"]], ["fs_write", false, undefined]]);
     assert.match(untrusted_diff, /^--- \(new file\)\n\+\+\+ new\.mjs\n@@ -1 \+1 @@\n\+first\n(\+same\n){20}\+right$/);
   });
 

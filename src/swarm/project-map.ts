@@ -130,9 +130,15 @@ function rank(files: MapFile[], topic: string, names: boolean, focus?: MapFocus)
   const wanted = weigh(files, topic, names);
   const ranked = files.map(row => ({ row, score: [...wanted].reduce((sum, [word, weight]) =>
     sum + (row.path.has(word) ? 2 * weight : 0) + (names && row.words.has(word) ? weight : 0), 0) * (TEST.test(row.file) ? 0.2 : 1) }));
+  const best = Math.max(1, ...ranked.map(r => r.score));
+  // A path written out in full counts, even when its words are too short or common, as in src/db.js.
+  const spelled = new Set(topic.split(/[^\w./-]/));
+  for (const { row, ...r } of ranked.splice(0)) {
+    const named = ["", "./"].some(start => ["", "."].some(end => spelled.has(start + row.file + end)));
+    ranked.push({ row, score: named ? Math.max(r.score, best * 1.1) : r.score });
+  }
   if (focus) {
     // A team's own files come first, then what they import. Files of another team rarely matter to its plan.
-    const best = Math.max(1, ...ranked.map(r => r.score));
     const mine = new Set(ranked.filter(r => owned(focus.mine, r.row.file)));
     // Imports come from file contents, and other leads may have read those.
     const imports = new Set(names ? [...mine].flatMap(r => r.row.imports ?? []) : []);
