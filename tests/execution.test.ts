@@ -1235,7 +1235,7 @@ describe("local pull request output", () => {
 
   it("delivers autonomously with inert prose, disabled hooks and recovery after a ref update", async t => {
     const env = repo(t, { onIntegrate: () => ({ action: "deliver", rationale: "done", gate_results: [],
-      pull_request: { title: "Example @@team ##42", summary: "- Fix src/a_b.mjs and/or tests. Closes #23, GH-24, https://github.com/o/r/issues/25 \"/home/Jane Doe/private\" ~/private ##26 @@evil\n## Checks\n- Passed: <script> @evil ``` C:\\private\\file" } }) });
+      pull_request: { title: "Example @@team ##42", summary: "- Fix src/a_b.mjs and/or tests. Closes #23, GH-24, https://github.com/o/r/issues/25 \"/home/Jane O'Brien/private\" ~/private ##26 @@evil\n## Checks\n- Passed: <script> @evil ``` C:\\private\\file" } }) });
     const { git, cwd, execution } = env;
     const hook = path.join(cwd, ".git/hooks/reference-transaction");
     fs.writeFileSync(hook, "#!/bin/sh\necho ran > hook-ran\nexit 1\n", { mode: 0o755 });
@@ -1246,7 +1246,7 @@ describe("local pull request output", () => {
     assert.match(pr.body!, /^\\- Fix/m);
     assert.equal(run.pull_request!.body, undefined);
     assert.match(pr.body!, /Fix src\/a\\_b\.mjs and\/or tests/);
-    assert.doesNotMatch(pr.body!, /@\w|(?<!\\)<|private|#2|GH-2|:\/\/|```/);
+    assert.doesNotMatch(pr.body!, /Brien|@\w|(?<!\\)<|private|#2|GH-2|:\/\/|```/);
     assert.equal(pr.body!.match(/^## Checks/gm)?.length, 1);
     assert.equal(fs.existsSync(env.file("hook-ran")), false);
     const sw = env.coordinator.getSwarm(run.swarm_id);
@@ -1258,6 +1258,7 @@ describe("local pull request output", () => {
     fresh.profiles.register(profile());
     await assert.rejects(fresh.resumeSwarm(sw.checkpoint_path!, { execution: env.init.execution }), /pull_request/);
     await fresh.resumeSwarm(sw.checkpoint_path!, { execution });
+    fs.appendFileSync(env.file("add.mjs"), "// later edit");
     assert.equal((await fresh.checkAndMerge({ swarm_id: run.swarm_id })).pull_request?.commit, git("rev-parse", pr.branch));
   });
 
@@ -1270,7 +1271,7 @@ describe("local pull request output", () => {
     assert.equal(env.coordinator.terminateSwarm(swarm_id, "stop").pull_request, undefined);
   });
 
-  for (const reason of ["identity", "HEAD", "secret", "secret in UTF-16", "protected", "partial", "exists", "exists, then edited", "nothing"]) it("reports " + reason, async t => {
+  for (const reason of ["identity", "HEAD", "secret", "secret in a replaced object", "secret in UTF-16", "protected", "partial", "exists", "exists, then edited", "nothing"]) it("reports " + reason, async t => {
     const env = repo(t);
     const { coordinator, git, execution } = env;
     const { swarm_id, dispatch } = await env.manual({ ...execution, required_gates: [] });
@@ -1280,6 +1281,11 @@ describe("local pull request output", () => {
     if (reason === "HEAD") git("commit", "--allow-empty", "-qm", "move");
     if (reason.startsWith("exists")) git("branch", execution.pull_request.branch);
     if (reason === "secret") fs.writeFileSync(env.file("token"), "sk-123456789abcdef");
+    if (reason === "secret in a replaced object") {
+      const blob = (text: string) => execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: env.cwd, input: text, encoding: "utf8" }).trim();
+      git("replace", blob("sk-123456789abcdef"), blob("harmless"));
+      fs.writeFileSync(env.file("token"), "sk-123456789abcdef");
+    }
     if (reason === "secret in UTF-16") {
       fs.writeFileSync(env.file(".gitattributes"), "token working-tree-encoding=UTF-16LE\n");
       fs.writeFileSync(env.file("token"), "sk-123456789abcdef", "utf16le");

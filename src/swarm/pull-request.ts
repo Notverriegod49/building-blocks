@@ -22,7 +22,7 @@ async function repository<T>(runtime: ExecutionRuntime, workspace: string, fn: (
     for (const key of ["PATH", "SystemRoot", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP",
       "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL",
       "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"]) env[key] = process.env[key];
-    Object.assign(env, { GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0",
+    Object.assign(env, { GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0",
       GIT_ALLOW_PROTOCOL: "", GIT_ASKPASS: "", GIT_EDITOR: "", GCM_INTERACTIVE: "never" });
     const raw: Git["raw"] = (args, input) => new Promise((resolve, reject) => {
       // Status reads the real index with optional writes disabled. All other index operations are private.
@@ -62,7 +62,7 @@ export function startBranch(runtime: ExecutionRuntime, workspace: string, branch
   });
 }
 
-const QUOTED_PATH = /(["'`])(?:[a-z]:[\\/]|\\\\|file:\/\/|~?\/)[^"'`\n]*\1/gi;
+const QUOTED_PATH = /(["'`])(?:[a-z]:[\\/]|\\\\|file:\/\/|~?\/)(?:(?!\1)[^\n])*\1/gi;
 const LOCAL_PATH = /(?:\b[a-z]:[\\/]|\\\\|file:\/\/|(?<![\w~])~[\\/]|(?<![\w.~/:-])\/(?:home|Users|root|tmp|var|private|mnt|opt|etc|usr|srv)\/)[^\s"'`)\]>,;]*/gi;
 
 /** Untrusted text on one line, without secrets, local paths or control characters. */
@@ -144,12 +144,19 @@ export async function publishBranch(runtime: ExecutionRuntime, sw: SwarmRecord, 
   const { branch, base } = state;
   const previous = final.pull_request;
   const result = final.pull_request = { branch, base, ...(previous?.body ? { title: previous.title, body: previous.body } : describe(sw, final, opts.draft)) } as NonNullable<FinalDeliverable["pull_request"]>;
+  // Kept across failed retries, because a crash may have left the branch in place.
+  if (previous?.commits) Object.assign(result, { commits: previous.commits, files: previous.files });
   // Until this settles, status and saved state must not look finished.
   result.problem = "Branch creation pending. Retry swarm_merge.";
   let problem: string | undefined;
   try {
     const workspace = sw.execution!.workspace;
     await repository(runtime, workspace, async git => {
+      const tip = await branchTip(git, branch);
+      if (tip && tip === state.pending && previous?.commits?.at(-1) === tip) {
+        result.commit = tip; // Created just before a crash, from the files the checks saw.
+        return;
+      }
       const prefix = (await git(["rev-parse", "--show-prefix"])).slice(0, -1);
       if (opts.retry && !state.tree) throw new Problem("The delivered files were never recorded, so later edits can't be ruled out. Commit the work yourself.");
       await git(["read-tree", base]);
@@ -157,14 +164,7 @@ export async function publishBranch(runtime: ExecutionRuntime, sw: SwarmRecord, 
       const tree = (await git(["write-tree"])).trim();
       if (state.tree && state.tree !== tree) throw new Problem("Workspace changed since delivery.");
       state.tree = tree;
-      const tip = await branchTip(git, branch);
-      if (tip) {
-        if (tip === state.pending && previous?.commits?.at(-1) === tip) {
-          Object.assign(result, { commits: previous.commits, files: previous.files, commit: tip });
-          return;
-        }
-        throw new Problem("Branch already exists. No ref was overwritten.");
-      }
+      if (tip) throw new Problem("Branch already exists. No ref was overwritten.");
       const checkHead = async () => {
         if ((await git(["rev-parse", "--verify", "HEAD"])).trim() !== base) throw new Problem("HEAD moved from the recorded base.");
       };
