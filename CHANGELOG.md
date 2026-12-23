@@ -61,6 +61,8 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 - A lead whose inputs all come from unfinished teams isn't asked to plan before they arrive. In a live comparison, 10 of 22 lead calls only answered that they needed input.
 
 - Checkpoints of large active runs now append only what changed, to the same file. Every save still reaches the disk before the run continues. Older server versions can't read a checkpoint copied mid-run. See [checkpoint storage](docs/checkpoints.md).
+- Anthropic models read the conversation of a tool loop from the prompt cache instead of paying the full price again at every step. Usage shows `cached_input_tokens` for every provider that reports them, and `budgets.cost_units` accepts a `cached_in` rate.
+
 - On Windows, a save no longer fails because another program, such as the viewer, briefly has the checkpoint open.
 
 - Added optional summary results for foreground autonomous runs, merges and termination, with links to available deliveries. Added `swarm_log` for filtered event pages.
@@ -71,6 +73,7 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 - **Smaller swarms by default.** Small and medium software projects leave out departments the request doesn't mention, and their staffing floors are lower. A team no longer expects work from a team that isn't in the plan. Planners and leads are asked for the fewest teams and tasks that fit. Set `complexity`, `staffing` or `must_include_teams` for more.
 - Requests to change existing code now use `code_change` instead of `software_project`. Set `profile_hint` to keep the old choice. An `S` change by one team skips the planning call when nothing needs deciding.
 - Tool results are compact JSON without indentation. A `swarm_init` result with a software plan fell from about 3,980 to 2,750 estimated tokens.
+- Token counts for Anthropic models include cached tokens. Budgets reserve the 25% surcharge for storing a prompt.
 - Autonomous leads review up to four ready tasks per call. Set `limits.review_batch_size` to 1 for single reviews.
 - Large swarms spend much less time saving. A mock run with 400 tasks took 15 seconds instead of 23.
 - The model alias `host` is reserved for the connected app's own model.

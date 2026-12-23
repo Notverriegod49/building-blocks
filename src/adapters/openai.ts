@@ -17,6 +17,7 @@ import {
   effectiveMaxOutputTokens,
   estimateOutputTokens,
   estimateRequestTokens,
+  tokenCount,
   httpJsonPost,
   mapHttpError,
   mergeCapabilities,
@@ -175,9 +176,14 @@ export async function runOpenAiChatCompletion(
     });
 
     const rawUsage = raw.usage as Record<string, unknown> | undefined;
+    const cached = tokenCount((rawUsage?.prompt_tokens_details as Record<string, unknown> | null | undefined)?.cached_tokens);
     const usage =
       rawUsage && typeof rawUsage.prompt_tokens === "number" && typeof rawUsage.completion_tokens === "number"
-        ? { input_tokens: rawUsage.prompt_tokens, output_tokens: rawUsage.completion_tokens }
+        ? {
+            input_tokens: rawUsage.prompt_tokens,
+            output_tokens: rawUsage.completion_tokens,
+            ...(cached ? { cached_input_tokens: cached } : {}),
+          }
         : { input_tokens: estimateRequestTokens(req), output_tokens: estimateOutputTokens(text, toolCalls), estimated: true };
 
     // A safety-blocked completion is a provider error, not a successful empty

@@ -24,7 +24,7 @@ import type {
 } from "../types.js";
 import { SwarmAdapterError } from "../types.js";
 import type { AdapterRegistry } from "../adapters/base.js";
-import { estimateOutputTokens, estimateRequestTokens, stripCodeFencesAndExtractJson } from "../adapters/base.js";
+import { CACHE_WRITE_RATE, cachesPrompt, estimateOutputTokens, estimateRequestTokens, stripCodeFencesAndExtractJson, tokenCount } from "../adapters/base.js";
 import { applyPromptAdapter } from "../prompts/assembler.js";
 import { DEFAULT_LIMITS, ModelRouter, NoCapableModelError, type AgentTarget, type ResolutionRequirements } from "./router.js";
 
@@ -194,6 +194,15 @@ export interface BudgetReservation {
   team_id?: string;
   tokens: number;
   cost: number;
+  /** Prompt tokens assumed to be written to the provider's cache. */
+  cache_write_tokens?: number;
+}
+
+/** What a call may use. All of the prompt can be a cache write, which costs extra. */
+export interface CallEstimate {
+  input_tokens: number;
+  output_tokens: number;
+  cache_write_tokens?: number;
 }
 
 interface BudgetWaiter {
@@ -319,11 +328,17 @@ export class BudgetTracker {
 
   computeCost(config: SwarmConfig, alias: string, usage: Usage): number {
     const rate = config.budgets?.cost_units?.[alias];
+    const extra = (usage.cache_write_tokens ?? 0) * (CACHE_WRITE_RATE - 1);
     if (rate) {
-      return (usage.input_tokens / 1000) * rate.in + (usage.output_tokens / 1000) * rate.out;
+      const cached = usage.cached_input_tokens ?? 0;
+      return (
+        ((usage.input_tokens - cached + extra) / 1000) * rate.in +
+        (cached / 1000) * (rate.cached_in ?? rate.in) +
+        (usage.output_tokens / 1000) * rate.out
+      );
     }
     const tier = config.models[alias]?.cost_tier ?? 1;
-    return ((usage.input_tokens + usage.output_tokens) / 1000) * tier * 0.2;
+    return ((usage.input_tokens + extra + usage.output_tokens) / 1000) * tier * 0.2;
   }
 
   /**
@@ -348,7 +363,7 @@ export class BudgetTracker {
     alias: string,
     tier: Tier,
     teamId: string | undefined,
-    estimate: { input_tokens: number; output_tokens: number },
+    estimate: CallEstimate,
     opts?: { optional?: boolean }
   ): BudgetReservation {
     const { tokenLimit, costLimit } = this.limits(config);
@@ -385,7 +400,7 @@ export class BudgetTracker {
     const estOut = this.options.conservative
       ? Math.ceil(this.options.worst_case_output_tokens!)
       : Math.max(0, Math.ceil(estimate.output_tokens));
-    const minCost = this.computeCost(config, alias, { input_tokens: estIn, output_tokens: 0 });
+    const minCost = this.computeCost(config, alias, { input_tokens: estIn, output_tokens: 0, cache_write_tokens: estimate.cache_write_tokens });
     if (availTokens < estIn || availCost < minCost) {
       throw new SwarmAdapterError({
         code: "budget_exceeded",
@@ -395,7 +410,7 @@ export class BudgetTracker {
     }
 
     const desiredTokens = estIn + estOut;
-    const desiredCost = this.computeCost(config, alias, { input_tokens: estIn, output_tokens: estOut });
+    const desiredCost = this.computeCost(config, alias, { input_tokens: estIn, output_tokens: estOut, cache_write_tokens: estimate.cache_write_tokens });
     if (this.options.conservative && (desiredTokens > availTokens || desiredCost > availCost)) {
       throw new SwarmAdapterError({
         code: "budget_exceeded",
@@ -421,6 +436,7 @@ export class BudgetTracker {
       team_id: teamId,
       tokens: Math.min(desiredTokens, availTokens),
       cost: Math.min(desiredCost, availCost),
+      ...(estimate.cache_write_tokens ? { cache_write_tokens: estimate.cache_write_tokens } : {}),
     };
     this.reservations.set(reservation.id, reservation);
     this.exposureByReservation.set(reservation.id, {
@@ -463,13 +479,13 @@ export class BudgetTracker {
     alias: string,
     tier: Tier,
     teamId: string | undefined,
-    estimate: { input_tokens: number; output_tokens: number },
+    estimate: CallEstimate,
     opts?: { optional?: boolean; abort?: AbortSignal; wait_ms?: number }
   ): Promise<BudgetReservation> {
     const abort = opts?.abort;
     const deadline = Date.now() + Math.max(0, opts?.wait_ms ?? DEFAULT_BUDGET_WAIT_MS);
     const estIn = Math.max(0, Math.ceil(estimate.input_tokens));
-    const minCost = this.computeCost(config, alias, { input_tokens: estIn, output_tokens: 0 });
+    const minCost = this.computeCost(config, alias, { input_tokens: estIn, output_tokens: 0, cache_write_tokens: estimate.cache_write_tokens });
     let lastError: SwarmAdapterError | null = null;
     let boosted = false;
     let woken = false;
@@ -603,7 +619,7 @@ export class BudgetTracker {
   affordableOutput(config: SwarmConfig, reservation: BudgetReservation, inputTokens: number): number {
     const estIn = Math.max(0, Math.ceil(inputTokens));
     const tokenHeadroom = Math.max(0, reservation.tokens - estIn);
-    const inputCost = this.computeCost(config, reservation.alias, { input_tokens: estIn, output_tokens: 0 });
+    const inputCost = this.computeCost(config, reservation.alias, { input_tokens: estIn, output_tokens: 0, cache_write_tokens: reservation.cache_write_tokens });
     const outputBudget = Math.max(0, reservation.cost - inputCost);
     const rate = config.budgets?.cost_units?.[reservation.alias];
     const outPer1k = rate ? rate.out : (config.models[reservation.alias]?.cost_tier ?? 1) * 0.2;
@@ -678,7 +694,7 @@ export class BudgetTracker {
     }
     for (const map of [snapshot.by_alias, snapshot.by_team, snapshot.by_tier]) {
       for (const bucket of Object.values(map ?? {})) {
-        const fields = [bucket.input_tokens, bucket.output_tokens, bucket.total_tokens, bucket.cost_units, bucket.calls, bucket.errors, bucket.fallbacks];
+        const fields = [bucket.input_tokens, bucket.output_tokens, bucket.total_tokens, bucket.cost_units, bucket.calls, bucket.errors, bucket.fallbacks, bucket.cached_input_tokens ?? 0];
         if (!fields.every(finiteNonNegative)) {
           throw new Error("BudgetTracker.restore: snapshot contains an invalid usage bucket.");
         }
@@ -718,6 +734,7 @@ export class BudgetTracker {
     const addTo = (b: UsageBucket) => {
       b.input_tokens += usage.input_tokens;
       b.output_tokens += usage.output_tokens;
+      if (usage.cached_input_tokens) b.cached_input_tokens = (b.cached_input_tokens ?? 0) + usage.cached_input_tokens;
       b.total_tokens += total;
       b.cost_units = Number((b.cost_units + cost).toFixed(4));
       b.calls += 1;
@@ -825,7 +842,14 @@ function normalizeUsage(
 ): { usage: Usage; substituted: boolean } {
   const valid = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0;
   if (usage && valid(usage.input_tokens) && valid(usage.output_tokens)) {
-    return { usage, substituted: false };
+    // Neither part can be larger than the prompt it belongs to.
+    const { cached_input_tokens, cache_write_tokens, ...rest } = usage;
+    const cached = Math.min(tokenCount(cached_input_tokens) ?? 0, usage.input_tokens);
+    const written = Math.min(tokenCount(cache_write_tokens) ?? 0, usage.input_tokens - cached);
+    return {
+      usage: { ...rest, ...(cached ? { cached_input_tokens: cached } : {}), ...(written ? { cache_write_tokens: written } : {}) },
+      substituted: false,
+    };
   }
   const input = usage && valid(usage.input_tokens) ? usage.input_tokens : estimateRequestTokens(req);
   const output = usage && valid(usage.output_tokens) ? usage.output_tokens : estimateOutputTokens(text, toolCalls);
@@ -1213,7 +1237,7 @@ export class CallPipeline {
     decision: { reworkRequired: boolean }
   ): Promise<AttemptOutcome> {
     const callbacks = acct.callbacks;
-    const totals = { input_tokens: 0, output_tokens: 0, cost: 0, calls: 0, estimated: false };
+    const totals = { input_tokens: 0, output_tokens: 0, cached: 0, written: 0, cost: 0, calls: 0, estimated: false };
 
     // Every provider call (initial, tool iteration, repair) reserves budget
     // atomically before admission and reconciles actual usage afterwards.
@@ -1232,7 +1256,11 @@ export class CallPipeline {
         acct.alias,
         acct.tier,
         acct.teamId,
-        { input_tokens: estIn, output_tokens: estOut },
+        {
+          input_tokens: estIn,
+          output_tokens: estOut,
+          ...(entry.provider === "anthropic" && cachesPrompt(req) ? { cache_write_tokens: estIn } : {}),
+        },
         { optional: acct.optional, abort: ctx.abort, wait_ms: ctx.timeout_ms }
       );
       // Enforce the reservation-derived output cap on the wire: when the
@@ -1286,6 +1314,8 @@ export class CallPipeline {
       if (recorded.crossed95) callbacks?.onBudgetThreshold?.(95, acct.budget.snapshot(acct.config));
       totals.input_tokens += usage.input_tokens;
       totals.output_tokens += usage.output_tokens;
+      totals.cached += usage.cached_input_tokens ?? 0;
+      totals.written += usage.cache_write_tokens ?? 0;
       totals.cost = Number((totals.cost + recorded.cost).toFixed(4));
       totals.calls += 1;
       if (usage.estimated) totals.estimated = true;
@@ -1537,10 +1567,18 @@ export class CallPipeline {
   }
 }
 
-function aggregateUsage(totals: { input_tokens: number; output_tokens: number; estimated: boolean }): Usage {
+function aggregateUsage(totals: {
+  input_tokens: number;
+  output_tokens: number;
+  cached: number;
+  written: number;
+  estimated: boolean;
+}): Usage {
   return {
     input_tokens: totals.input_tokens,
     output_tokens: totals.output_tokens,
+    ...(totals.cached ? { cached_input_tokens: totals.cached } : {}),
+    ...(totals.written ? { cache_write_tokens: totals.written } : {}),
     ...(totals.estimated ? { estimated: true } : {}),
   };
 }

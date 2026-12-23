@@ -16,6 +16,7 @@ import {
   effectiveMaxOutputTokens,
   estimateOutputTokens,
   estimateRequestTokens,
+  tokenCount,
   httpJsonPost,
   mapHttpError,
   mergeCapabilities,
@@ -162,9 +163,14 @@ export class GoogleAdapter implements ProviderAdapter {
         meta && typeof meta.thoughtsTokenCount === "number" && Number.isFinite(meta.thoughtsTokenCount) && meta.thoughtsTokenCount >= 0
           ? meta.thoughtsTokenCount
           : 0;
+      const cached = tokenCount(meta?.cachedContentTokenCount);
       const usage =
         meta && typeof meta.promptTokenCount === "number" && typeof meta.candidatesTokenCount === "number"
-          ? { input_tokens: meta.promptTokenCount, output_tokens: meta.candidatesTokenCount + thoughts }
+          ? {
+              input_tokens: meta.promptTokenCount,
+              output_tokens: meta.candidatesTokenCount + thoughts,
+              ...(cached ? { cached_input_tokens: cached } : {}),
+            }
           : { input_tokens: estimateRequestTokens(req), output_tokens: estimateOutputTokens(text, toolCalls), estimated: true };
 
       const finish = String(first.finishReason ?? "");

@@ -52,6 +52,23 @@ export function estimateRequestTokens(req: NormalizedRequest): number {
   return Math.max(1, Math.ceil(chars / 4));
 }
 
+/** Anthropic charges this much of the input price to store a prompt for five minutes. */
+export const CACHE_WRITE_RATE = 1.25;
+
+/**
+ * Whether caching this prompt on Anthropic can pay off. Only a tool loop sends
+ * the same beginning again.
+ */
+export function cachesPrompt(req: NormalizedRequest): boolean {
+  if (!req.tools?.length) return false;
+  return req.tool_choice === "auto" || (typeof req.tool_choice === "object" && req.messages.some((m) => m.role === "tool"));
+}
+
+/** A token count from a provider, or nothing when it is missing, zero or invalid. */
+export function tokenCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
 /**
  * Local output-token estimate including tool-call overhead: tool-only
  * responses carry their payload in tool arguments, not in text, so estimating

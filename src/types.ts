@@ -146,8 +146,13 @@ export interface NormalizedRequest {
 }
 
 export interface Usage {
+  /** The whole prompt, cached or not. */
   input_tokens: number;
   output_tokens: number;
+  /** Part of input_tokens the provider read from its cache. */
+  cached_input_tokens?: number;
+  /** Part of input_tokens written to the cache at a surcharge. */
+  cache_write_tokens?: number;
   estimated?: boolean;
 }
 
@@ -216,6 +221,8 @@ export interface RetryPolicy {
 export interface CostUnitRate {
   in: number;  // per 1k tokens
   out: number; // per 1k tokens
+  /** Per 1k tokens read from the provider's cache. Defaults to `in`. */
+  cached_in?: number;
 }
 
 export interface BudgetConfig {
@@ -807,6 +814,8 @@ export interface Blackboard {
 export interface UsageBucket {
   input_tokens: number;
   output_tokens: number;
+  /** Part of input_tokens read from the provider's cache. */
+  cached_input_tokens?: number;
   total_tokens: number;
   cost_units: number;
   calls: number;

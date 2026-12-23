@@ -562,3 +562,57 @@ describe("Budget boundaries: conservative opt-in mode (no shrink, configured wor
     assert.deepEqual(dflt.getExposure(), { tokens: 0, cost: 0 });
   });
 });
+
+describe("Prompt cache accounting", () => {
+  const config = normalizeSwarmConfig({
+    models: { m: { provider: "mock", model: "m1" }, tier: { provider: "mock", model: "m1", cost_tier: 1 } },
+    budgets: { token_budget_total: 1_000_000, cost_ceiling: 100, cost_units: { m: { in: 10, out: 20, cached_in: 1 } } },
+  } as unknown as Partial<SwarmConfig>);
+
+  it("prices cached reads and writes, and keeps counting every token", () => {
+    const budget = new BudgetTracker();
+    const usage = { input_tokens: 1000, output_tokens: 100, cached_input_tokens: 800, cache_write_tokens: 100 };
+    // 200 at 10, a quarter extra on the 100 written, 800 at 1, 100 out at 20.
+    assert.equal(Number(budget.computeCost(config, "m", usage).toFixed(6)), 2 + 0.25 + 0.8 + 2);
+    assert.equal(Number(budget.computeCost(config, "tier", usage).toFixed(6)), 0.225, "no cached rate, so no discount");
+    budget.record(config, "m", "specialist", undefined, usage, false, false);
+    const snap = budget.snapshot(config);
+    assert.equal(snap.total_tokens, 1100);
+    assert.equal(snap.by_alias.m.cached_input_tokens, 800);
+    const restored = new BudgetTracker();
+    restored.restore(snap);
+    assert.deepEqual(restored.snapshot(config), snap);
+  });
+
+  it("reserves the write surcharge, so storing the prompt can't pass the cost ceiling", () => {
+    const budget = new BudgetTracker();
+    const held = budget.tryReserve(config, "m", "specialist", undefined, { input_tokens: 4000, output_tokens: 1000, cache_write_tokens: 4000 });
+    assert.equal(held.cost, 70);
+    assert.equal(budget.affordableOutput(config, held, 4000), 1000);
+    assert.throws(
+      () => budget.tryReserve(config, "m", "specialist", undefined, { input_tokens: 2500, output_tokens: 1, cache_write_tokens: 2500 }),
+      isBudgetExceeded
+    );
+  });
+
+  it("adds up cached tokens over a tool loop and ignores impossible counts", async () => {
+    const replies: Usage[] = [
+      { input_tokens: 100, output_tokens: 5, cache_write_tokens: 100 },
+      { input_tokens: 150, output_tokens: 5, cached_input_tokens: 9999, cache_write_tokens: Number.NaN },
+    ];
+    let call = 0;
+    const env = makeEnv({
+      caps: { tool_calling: true },
+      handler: async () => {
+        const usage = replies[call++];
+        return call === 1 ? { text: "", tool_calls: [{ id: "1", name: "lookup", input: {} }], usage } : { text: "done", usage };
+      },
+    });
+    let logged: Usage | undefined;
+    await exec(env, {
+      request: { ...textRequest("hi"), tools: LOOKUP_TOOLS, tool_choice: "auto" },
+      callbacks: { toolExecutor: async () => "42", onLog: (entry) => (logged = entry.usage) },
+    });
+    assert.deepEqual(logged, { input_tokens: 250, output_tokens: 10, cached_input_tokens: 150, cache_write_tokens: 100 });
+  });
+});
