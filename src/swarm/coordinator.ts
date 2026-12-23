@@ -614,7 +614,7 @@ export class SwarmCoordinator {
       plan_requirements: structuredClone({
         floor: profile?.min_staffing?.[classification.complexity],
         gates: requiredGates,
-        tool_limits: profileToolLimits(profile),
+        tool_limits: profile && (profileToolLimits(profile) ?? []),
       }),
       reference_material: input.reference_material ?? [],
       constraints: input.constraints,
@@ -774,12 +774,15 @@ export class SwarmCoordinator {
       if (errors.length) throw new Error(`The checkpoint's plan doesn't match the authorized settings: ${errors.join(" ")}`);
     }
     const limits = this.toolLimits(sw);
-    // Older checkpoints don't hold the limits of a custom profile that is missing now. Keep the tools they had.
-    const unknown = !requires_meta_prompt && !profile && !sw.plan_requirements.tool_limits;
+    // Older checkpoints don't hold the limits of a custom profile that is missing now. Give no tool they didn't have.
+    const named = sw.blackboard.plan?.profile_id;
+    const unknown = (!requires_meta_prompt && !profile && !sw.plan_requirements.tool_limits) ||
+      (named && (requires_meta_prompt || named !== profile_id) && !this.profiles.get(named) && !sw.plan_requirements.plan_tool_limits);
     for (const team of Object.values(sw.teams)) {
       const source = sw.blackboard.plan?.teams.find((t) => t.team_id === team.team_id)?.like ?? team.team_id;
       for (const agent of team.specialists) {
-        agent.tool_allowlist = grantedTools(sw, agent.role_id, unknown ? agent.tool_allowlist : toolLimit(limits, source, agent.role_id));
+        agent.tool_allowlist = grantedTools(sw, agent.role_id, toolLimit(limits, source, agent.role_id))
+          .filter((tool) => !unknown || agent.tool_allowlist.includes(tool));
       }
     }
   }
@@ -1052,8 +1055,9 @@ export class SwarmCoordinator {
 
     // Store plan, contracts, style guide on blackboard
     sw.blackboard.plan = structuredClone(plan);
-    if (plan.profile_id && plan.profile_id !== sw.classification.profile_id) {
-      const plan_tool_limits = profileToolLimits(this.profiles.get(plan.profile_id));
+    // A swarm without a profile can still name one here.
+    if (plan.profile_id && (sw.classification.requires_meta_prompt || plan.profile_id !== sw.classification.profile_id)) {
+      const plan_tool_limits = profileToolLimits(this.profiles.get(plan.profile_id)) ?? [];
       sw.plan_requirements = { ...(sw.plan_requirements ?? { gates: [] }), plan_tool_limits };
     } else delete sw.plan_requirements?.plan_tool_limits;
     sw.blackboard.style_guide = structuredClone(plan.style_guide ?? {});

@@ -296,3 +296,21 @@ it("a snapshot that reuses an earlier one equals a full one, and rescans when a 
   try { assert.doesNotMatch(JSON.stringify(checkpointSnapshot(text, early)), /plum/); }
   finally { delete process.env[env]; }
 });
+
+it("a secret set between saves leaves no trace in the file", () => {
+  const { base, sw } = fixture();
+  const kv = sw.blackboard.kv as Record<string, unknown>, value = "quiet-harbor-73", env = "BB_TEST_NEW_SECRET";
+  kv[value] = { note: "Use " + value };
+  saveCheckpoint(base, sw);
+  assert.match(fs.readFileSync(base, "utf8"), /quiet-harbor/);
+  trackSecretEnvVar(env);
+  process.env[env] = value;
+  try {
+    saveCheckpoint(base, sw);
+    assert.doesNotMatch(fs.readFileSync(base, "utf8"), /quiet-harbor/);
+    kv.after = 1;
+    saveCheckpoint(base, sw);
+    assert.equal((load(base).blackboard.kv as Record<string, unknown>).after, 1);
+    assert.ok(fs.readFileSync(base, "utf8").trimEnd().includes("\n"), "Later saves are small again.");
+  } finally { delete process.env[env]; }
+});

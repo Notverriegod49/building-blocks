@@ -327,12 +327,20 @@ it("routes change passes privately across families, retries malformed output and
   assert.equal(resumed.change_review?.trust, "model_asserted");
 });
 
-it("shows shared reference material once in a batch, within one limit", async () => {
+it("shows shared reference material once in a batch, and never less of it than a single review", async () => {
   const f = fixture({ assignments: tasks.map((t, i) => ({ ...t, reference_material: i ? [0, 1] : [1] })) });
-  const result = await f.run(4, { reference_material: ["a".repeat(20_000), "b".repeat(20_000), "unused"] });
+  const result = await f.run(4, { reference_material: ["a".repeat(10_000), "b".repeat(10_000), "unused"] });
   assert.equal(result.status, "delivered", result.failure_reason ?? "");
   const batch = f.reviews.find(r => r.objectives.length === 3)!;
   const context = JSON.parse(batch.text.split("# CONTEXT (JSON)\n")[1]);
-  assert.deepEqual(context.reference_material.map((item: { index: number; text: string }) => [item.index, item.text.length]), [[0, 12_000], [1, 12_000]]);
+  assert.deepEqual(context.reference_material.map((item: { index: number; text: string }) => [item.index, item.text.length]), [[0, 10_000], [1, 10_000]]);
   assert.deepEqual(context.tasks.map((t: { reference_material: number[] }) => t.reference_material), [[1], [0, 1], [0, 1]]);
+});
+
+it("reviews tasks apart when their reference items don't fit together", async () => {
+  const f = fixture({ assignments: tasks.slice(0, 2).map((t, i) => ({ ...t, reference_material: [i] })) });
+  const items = ["a".repeat(16_000) + "END A", "b".repeat(18_000) + "END B"];
+  assert.equal((await f.run(4, { reference_material: items })).status, "delivered");
+  assert.deepEqual(f.reviews.map(r => r.objectives.length), [1, 1]);
+  assert.ok(f.reviews.every((r, i) => r.text.includes(i ? "END B" : "END A") || r.text.includes(i ? "END A" : "END B")));
 });

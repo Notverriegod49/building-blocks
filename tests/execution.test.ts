@@ -10,6 +10,7 @@ import { runAutonomousSwarm } from "../src/swarm/autonomy.js";
 import { testSigner } from "./approver.js";
 import { reviewText } from "../src/approval-cli.js";
 import { evaluateSuite } from "../src/swarm/suite.js";
+import { readCheckpoint } from "../src/swarm/checkpoint-journal.js";
 import { mayMap } from "../src/swarm/project-map.js";
 import { TaskCopy } from "../src/tools/task-workspace.js";
 import { runCommand } from "../src/tools/command.js";
@@ -568,7 +569,7 @@ describe("resume", () => {
     open.profile_id = "open";
     for (const team of open.team_templates) team.specialists[0].tool_allowlist = [];
     env.coordinator.profiles.registerCustom(open);
-    const start = async (change: (plan: any) => void, profile_hint = "limited") => {
+    const start = async (change: (plan: any) => void, profile_hint = "limited", older = false) => {
       const name = `limits-${Date.now()}-${Math.random().toString(36).slice(2)}.json`;
       const { swarm_id, suggested_plan } = await env.coordinator.initSwarm({ ...env.init, request: "coding", profile_hint, complexity: "M", checkpoint_path: name });
       change(suggested_plan);
@@ -578,6 +579,13 @@ describe("resume", () => {
       const before = tools(env.coordinator.getSwarm(swarm_id));
       const { coordinator } = createBuildingBlocksServer({ adapters: env.registry, execution: { root: env.root, commands: {} } });
       fs.copyFileSync(env.coordinator.getSwarm(swarm_id).checkpoint_path!, env.coordinator.getSwarm(swarm_id).checkpoint_path!.replace(name, "copy-" + name));
+      if (older) {
+        coordinator.profiles.registerCustom(open);
+        const file = env.coordinator.getSwarm(swarm_id).checkpoint_path!.replace(name, "copy-" + name);
+        const saved: any = readCheckpoint(file);
+        delete saved.plan_requirements.plan_tool_limits;
+        fs.writeFileSync(file, JSON.stringify(saved));
+      }
       const after = tools(await coordinator.resumeSwarm("copy-" + name, { execution: { workspace: "app", allow: { coder: ["fs_read", "fs_write"] } } }));
       env.coordinator.terminateSwarm(swarm_id, "Checked");
       return [before, after];
@@ -586,6 +594,9 @@ describe("resume", () => {
     assert.deepEqual(await start(() => {}), [kept, kept]);
     assert.deepEqual(await start((plan) => { plan.profile_id = "made_up"; }), [kept, kept]);
     assert.deepEqual(await start((plan) => { plan.profile_id = "limited"; }, "open"), [kept, kept], "The plan's own profile is gone after the resume.");
+    // An older checkpoint without recorded limits, whose own profile is still there.
+    const legacy = await start((plan) => { plan.profile_id = "limited"; }, "open", true);
+    assert.deepEqual(legacy, [kept, kept], "A resume can't add tools when the limits are unknown.");
     const renamed = { dev: ["fs_write"], helpers: [] };
     assert.deepEqual(await start((plan) => {
       plan.teams[1].team_id = "helpers";
