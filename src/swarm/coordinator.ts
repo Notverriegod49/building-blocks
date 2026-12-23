@@ -137,6 +137,8 @@ export class SwarmCoordinator {
   private readonly executionGrants = new Set<string>();
   private readonly merges = new Map<string, Promise<unknown>>();
   private readonly finished = new Set<string>();
+  /** Called with a swarm's ID after every change, including its creation or resume. */
+  onChange?: (swarmId: string) => void;
   private swarms = new Map<string, SwarmRecord>();
   /** Includes queued continuations that haven't emitted autonomy_started yet. */
   private readonly autonomousOwners = new Set<string>();
@@ -3451,6 +3453,7 @@ export class SwarmCoordinator {
     // A resume replaced this record. Work still finishing on the old one must
     // not save over the resumed state.
     if (this.swarms.get(sw.swarm_id) !== sw) return;
+    this.onChange?.(sw.swarm_id);
     if (!sw.checkpoint_path) return this.rememberFinal(sw);
     this.finished.delete(sw.swarm_id);
     const budget = this.budgets.get(sw.swarm_id);

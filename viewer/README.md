@@ -2,6 +2,12 @@
 
 Open [index.html](index.html) directly in Edge or Chrome. The self-contained viewer runs locally and starts with a looping, fictional XL Kira production demo covering 10 leads and 40 specialists under one orchestrator. Use the run menu to switch to the smaller demo. All demo assignments and messages are illustrative; the **Run** view labels them as simulated and records no tier calls for them.
 
+### Watch live
+
+The stdio MCP server serves this page with its own swarms and opens it when one starts. See [Watch a swarm live](../README.md#watch-a-swarm-live) for settings and security notes. In this mode there are no demos. The run menu lists the server's swarms, and updates arrive at most once a second. A hidden tab catches up when you return to it. **Open run** still opens a checkpoint file. Pick a swarm from the menu to go back.
+
+The page gets assignments, states, messages, calls, reviews and gates. Prompts, reference texts and deliverables stay in the server.
+
 ### Follow a run
 
 The viewer reads finished checkpoints and the change records of a live run. See [checkpoint storage](../docs/checkpoints.md).
@@ -32,7 +38,7 @@ All checkpoint text is escaped before rendering; hostile titles, objectives, mes
 
 ### Development
 
-Run `npm ci`, then `npm run build` after editing the source. Run `npm test` for graph and fixture tests and `node ui-test.js` for the Edge smoke test. Optionally pass a spawned swarm checkpoint path to the smoke test. Set `BROWSER_CHANNEL=chrome` for Chrome.
+Run `npm ci`, then `npm run build` after editing the source. Run `npm test` for graph and fixture tests and `node ui-test.js` for the Edge smoke test. Optionally pass a spawned swarm checkpoint path to the smoke test. Run `node live-test.js` to check the live page against the built server and a mock provider. Set `BROWSER_CHANNEL=chrome` for Chrome.
 
 Fixtures in [fixtures/](fixtures/) cover the observability surfaces:
 

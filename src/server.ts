@@ -10,6 +10,7 @@ import { getCoordinatorInternals } from "./swarm/autonomy-runtime.js";
 import { gateCheckSchema, issuePaths, planIssues } from "./swarm/plan-schema.js";
 import { budgetTrackerOptionsFromConfig } from "./routing/pipeline.js";
 import { VERSION } from "./version.js";
+import { LiveViewer, type LiveViewerOptions } from "./viewer/live.js";
 import type { ExecutionConfig } from "./tools/workspace.js";
 import { findArtifact } from "./tools/specialist-tools.js";
 import { withoutBody } from "./swarm/pull-request.js";
@@ -149,6 +150,8 @@ export interface CreateServerOptions {
   /** Operator settings. Tool callers can't change them. */
   execution?: ExecutionConfig;
   jobLimits?: JobLimits;
+  /** Shows running swarms in a local browser page. Off without this. */
+  viewer?: LiveViewerOptions;
   requireUserMessages?: boolean;
   adapters?: AdapterRegistry;
   profiles?: ProfileRegistry;
@@ -206,7 +209,14 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
   });
   const jobs = new AutonomousJobs(coordinator, opts.jobLimits);
   const priorClose = server.server.onclose;
-  server.server.onclose = () => { jobs.close(); priorClose?.(); };
+  const viewer = opts.viewer && opts.viewer.mode !== "off" ? new LiveViewer(coordinator, opts.viewer) : undefined;
+  if (viewer) coordinator.onChange = id => viewer.changed(id);
+  /** Tool result with a link to the live page, once there is one. */
+  const withViewer = async (data: object, starting = false) => {
+    const viewer_url = await viewer?.url(starting);
+    return jsonText(viewer_url ? { ...data, viewer_url } : data);
+  };
+  server.server.onclose = () => { jobs.close(); viewer?.close(); priorClose?.(); };
 
   // ---------------------------------------------------------------------------
   // TOOLS (15 core tools matching SWARM_MCP.md §6.1 + validation + 5 autonomous runtime tools)
@@ -293,7 +303,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
           return errorResult("swarm_init requires either `specialist_model` (shorthand) or both `models` and `model_bindings`.");
         }
         const res = await coordinator.initSwarm(args as Parameters<SwarmCoordinator["initSwarm"]>[0]);
-        return jsonText(res);
+        return withViewer(res);
       } catch (e) {
         return errorResult(e);
       }
@@ -416,7 +426,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     },
     async (args) => {
       try {
-        return jsonText(coordinator.getStatus(args.swarm_id));
+        return withViewer(coordinator.getStatus(args.swarm_id));
       } catch (e) {
         return errorResult(e);
       }
@@ -820,16 +830,16 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
         if (typeof args.retry_interrupted === "boolean") {
           options.retry_interrupted = args.retry_interrupted;
         }
-        if (args.background) return jsonText(jobs.enqueue(options, args.job_timeout_ms));
+        if (args.background) return withViewer(jobs.enqueue(options, args.job_timeout_ms), true);
         if (args.job_timeout_ms !== undefined) throw new Error("job_timeout_ms requires background=true");
         const token = extra._meta?.progressToken;
         const result = await jobs.foreground(options, token === undefined ? undefined :
           (progress, message) => extra.sendNotification({
             method: "notifications/progress", params: { progressToken: token, progress, message },
           }));
-        if (args.result_mode !== "summary") return jsonText(result);
+        if (args.result_mode !== "summary") return withViewer(result);
         const { final, ...summary } = result;
-        return jsonText({ ...summary, ...finalLink(result.swarm_id, final) });
+        return withViewer({ ...summary, ...finalLink(result.swarm_id, final) });
       } catch (e) {
         return errorResult(e);
       }
@@ -867,7 +877,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
       },
     },
     async args => {
-      try { return jsonText(jobs.status(args.job_id, args.cursor, args.limit)); }
+      try { return await withViewer(jobs.status(args.job_id, args.cursor, args.limit)); }
       catch (e) { return errorResult(e); }
     }
   );
@@ -931,7 +941,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
         const safePath = resolveSafeCheckpointPath(args.checkpoint_path);
         const record = await internals.resumeSwarm(safePath, { execution: args.execution, review_policy: args.review_policy, minimum_gate_trust: args.minimum_gate_trust });
         const locked = coordinator.executionLocked(record);
-        return jsonText({
+        return withViewer({
           swarm_id: record.swarm_id,
           phase: record.phase,
           teams: Object.keys(record.teams).length,

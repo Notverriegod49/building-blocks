@@ -88,7 +88,18 @@ let data,
   drag,
   index = 0,
   manual = false,
-  version = 0;
+  version = 0,
+  picked = false;
+// Set by the MCP server when it serves this page for its own swarms.
+const live = document.body.hasAttribute("data-live") && {
+  swarms: [],
+  chosen: null,
+  shown: null,
+  version: null,
+  following: true,
+  connected: false,
+  busy: false,
+};
 const byId = (id) => data.nodes.find((n) => n.id === id);
 const color = (id) => byId(id)?.color || "#adbacd";
 const name = (id) => esc(byId(id)?.title || id);
@@ -119,6 +130,7 @@ function status(n) {
 const W = 266,
   H = 136;
 function showBoard(on) {
+  picked = true;
   document.body.classList.remove("obsview");
   document.body.classList.toggle("overview", on);
   if (!on && !manual) fit();
@@ -129,6 +141,7 @@ function renderRun() {
     $("#runview").innerHTML = runView(data.obs, { esc, icon, icons: runIcons });
 }
 function showRun() {
+  picked = true;
   document.body.classList.remove("overview");
   document.body.classList.add("obsview");
   renderRun();
@@ -414,6 +427,7 @@ canvas.onpointermove = (e) => {
   if (!drag.moved && Math.hypot(dx, dy) < 4) return;
   drag.moved = manual = true;
   if (drag.n) {
+    drag.n.placed = true;
     drag.n.x = drag.left + dx / scale;
     drag.n.y = drag.top + dy / scale;
     drag.el.style.left = drag.n.x + "px";
@@ -428,6 +442,7 @@ canvas.onpointermove = (e) => {
 canvas.onpointerup = () => {
   if (drag && !drag.moved) select(drag.n?.id);
   drag = null;
+  if (live) sync();
 };
 canvas.onpointercancel = () => (drag = null);
 $("#cards").onclick = (e) => {
@@ -455,13 +470,18 @@ function setPaused(value) {
       ? "Simulating"
       : handle
         ? "Following"
-        : "Snapshot";
+        : live?.following
+          ? liveState()
+          : "Snapshot";
   document.body.classList.toggle("paused", paused);
   links();
 }
-$("#pause").onclick = () => setPaused(!paused);
+$("#pause").onclick = () => {
+  setPaused(!paused);
+  if (live) sync();
+};
 function showBoardOnLoad(parsed) {
-  if (document.body.classList.contains("obsview")) return;
+  if (document.body.classList.contains("obsview") || picked) return;
   document.body.classList.toggle("overview", parsed.nodes.length > 14);
   $("#board").scrollTop = 0;
 }
@@ -469,16 +489,20 @@ function load(next, update = false) {
   const parsed = graph(next);
   if (update) {
     for (const n of parsed.nodes) {
+      // Other nodes move over when an agent joins.
       const old = byId(n.id);
-      if (old) {
+      if (old?.placed) {
         n.x = old.x;
         n.y = old.y;
+        n.placed = true;
       }
     }
   } else {
+    picked = false;
     selected = null;
     $("#search").value = "";
   }
+  const scroll = update ? $("#board").scrollTop : 0;
   if (run !== next) showBoardOnLoad(parsed);
   run = next;
   data = parsed;
@@ -496,6 +520,7 @@ function load(next, update = false) {
   setPaused(false);
   document.body.classList.toggle("hide", hidden);
   document.body.classList.toggle("show", shown);
+  $("#board").scrollTop = scroll;
   if (!$("#finder").hidden) listing();
   if (!update || !manual) fit();
 }
@@ -562,7 +587,7 @@ function large() {
   handle = null;
   load(xl);
 }
-large();
+if (!live) large();
 function warn(msg) {
   $("#notice").textContent = msg;
   $("#notice").hidden = false;
@@ -576,6 +601,11 @@ async function openFile(file, h) {
   version++;
   handle = h;
   lastText = text;
+  if (live) {
+    live.shown = null;
+    live.following = false;
+    liveMenu();
+  }
   load(next);
 }
 $("#input").onchange = async (e) => {
@@ -605,6 +635,84 @@ $("#open").onclick = $("#file").onclick = async () => {
 };
 $("#sample").onclick = sample;
 $("#xl").onclick = large;
+function liveState() {
+  if (!live.connected) return "Disconnected";
+  return live.shown ? "Live" : "Waiting";
+}
+function showLiveState() {
+  if (!paused && live.following) $("#state").textContent = liveState();
+}
+function liveMenu() {
+  $("#menu").innerHTML =
+    live.swarms
+      .map(
+        (s, i) =>
+          `<button data-swarm="${i}" class="${s.id === live.shown ? "on" : ""}">${icon(Network)}<span>${esc(s.title)}</span><small>${esc(s.phase)}</small></button>`,
+      )
+      .reverse()
+      .join("") || "<p>No swarms yet</p>";
+}
+// Shows the newest swarm unless the reader picked one or opened a file.
+async function sync() {
+  if (live.busy || paused || drag || !live.following || document.hidden) return;
+  const next =
+    live.swarms.find((s) => s.id === live.chosen) || live.swarms.at(-1);
+  if (!next) return;
+  if (next.id === live.shown && next.version === live.version) return;
+  live.busy = true;
+  const v = version;
+  let ok = false;
+  try {
+    const res = await fetch("run?id=" + encodeURIComponent(next.id));
+    if (!res.ok) throw Error("This swarm is no longer available.");
+    const body = await res.json();
+    if (v === version && !paused && !drag) {
+      const same = live.shown === next.id;
+      live.shown = next.id;
+      live.version = body.version;
+      load(body.run, same);
+      liveMenu();
+      ok = true;
+    }
+  } catch (err) {
+    if (live.connected) warn(err.message);
+  } finally {
+    live.busy = false;
+  }
+  if (ok) sync();
+}
+if (live) {
+  load({
+    swarm_id: "Waiting for a swarm",
+    request: "A swarm appears here when the MCP server starts one.",
+    phase: "",
+    teams: {},
+    blackboard: {},
+  });
+  $("#menu").onclick = (e) => {
+    const item = e.target.closest("[data-swarm]");
+    if (!item) return;
+    live.chosen = live.swarms[item.dataset.swarm].id;
+    live.shown = live.version = handle = null;
+    live.following = true;
+    version++;
+    setPaused(false);
+    sync();
+  };
+  const source = new EventSource("events");
+  source.onmessage = (e) => {
+    live.connected = true;
+    live.swarms = JSON.parse(e.data);
+    liveMenu();
+    showLiveState();
+    sync();
+  };
+  source.onerror = () => {
+    live.connected = false;
+    showLiveState();
+  };
+  document.addEventListener("visibilitychange", sync);
+}
 document.onclick = (e) => {
   $("#menu").hidden = e.target.closest("#run") ? !$("#menu").hidden : true;
   if (!e.target.closest("#finder,#stats")) $("#finder").hidden = true;
