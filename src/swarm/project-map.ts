@@ -1,5 +1,6 @@
 import { posix } from "node:path";
 import { setImmediate } from "node:timers/promises";
+import { brief } from "../prompts/assembler.js";
 import { redactSource } from "../security.js";
 import type { SwarmRecord } from "../types.js";
 import type { Workspace } from "../tools/workspace.js";
@@ -20,7 +21,7 @@ const RELEVANT = 0.25;
 const REUSE_MS = 1_000;
 
 interface MapFile { file: string; path: Set<string>; words: Set<string>; code?: ReturnType<typeof declarations>; imports?: string[] }
-interface Scan { at: number; files: MapFile[]; capped: boolean; reads: number; bytes: number }
+interface Scan { at: number; files: MapFile[]; capped: boolean; reads: number; bytes: number; package?: string }
 /** Paths that teams own. Topics in the same lists match no file and change nothing. */
 export interface MapFocus { mine: string[]; others: string[] }
 export interface ProjectMap {
@@ -32,6 +33,8 @@ export interface ProjectMap {
   incomplete?: true;
   /** File to declarations, each with its line number. Most relevant files first. */
   code?: Record<string, string[]>;
+  /** What the root package.json says about the module type, scripts and dependencies. */
+  package?: string;
 }
 
 /** Lowercase words, with camelCase and snake_case names split and plurals joined. */
@@ -98,6 +101,19 @@ async function readCode(ws: Workspace, found: Scan, files: MapFile[]) {
   }
 }
 
+/** Tells a lead which framework and test runner to plan for. */
+function packageFacts(ws: Workspace, found: Scan): string | undefined {
+  if (found.package === undefined && !ws.busy) {
+    try {
+      const { type = "commonjs", scripts = {}, dependencies = {}, devDependencies = {} } = JSON.parse(ws.readForMap("package.json", MAX_BYTES).text);
+      const names = Object.keys({ ...dependencies, ...devDependencies });
+      found.package = brief([`type ${type}`, ...["test", "build", "lint"].flatMap(s => scripts[s] ? [`${s}: ${scripts[s]}`] : []),
+        "packages: " + (names.join(", ") || "none")].join("; "), 500);
+    } catch { found.package = ""; }
+  }
+  return found.package || undefined;
+}
+
 /** The topic's words that some file uses. Rarer words weigh more. */
 function weigh(files: MapFile[], topic: string, names: boolean) {
   return new Map([...terms(topic)].flatMap(word => {
@@ -118,7 +134,8 @@ function rank(files: MapFile[], topic: string, names: boolean, focus?: MapFocus)
     // A team's own files come first, then what they import. Files of another team rarely matter to its plan.
     const best = Math.max(1, ...ranked.map(r => r.score));
     const mine = new Set(ranked.filter(r => owned(focus.mine, r.row.file)));
-    const imports = new Set([...mine].flatMap(r => r.row.imports ?? []));
+    // Imports come from file contents, and other leads may have read those.
+    const imports = new Set(names ? [...mine].flatMap(r => r.row.imports ?? []) : []);
     for (const r of ranked) {
       const path = stem(r.row.file);
       if (mine.has(r)) r.score += best;
@@ -204,6 +221,7 @@ export async function projectMap(ws: Workspace, topic: string, fileRoom: number,
     room -= used;
   }
   if (code.length) map.code = Object.fromEntries(code);
+  if (codeRoom && found.files.some(f => f.file === "package.json")) map.package = packageFacts(ws, found);
   return map;
 }
 

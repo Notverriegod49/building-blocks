@@ -424,7 +424,7 @@ The default session allows 4 concurrent background runs, 32 pending and 128 reta
 
 **Pull request output.** Set `execution.pull_request` to turn a delivery into a local branch with one commit per team and a [description backed by evidence](docs/execution.md#pull-request-output). You review and push it.
 
-**Batched review.** Set `"limits": { "review_batch_size": 4 }` on a new autonomous run to review up to four ready tasks per lead call. The default is 1. Private work and revisions stay separate. The 46-task mock benchmark used 72 calls instead of 102. Review quality on live models remains unmeasured. See [batching and the optional quality check](docs/execution.md#batched-review).
+**Batched review.** In autonomous runs, a lead reviews up to four ready tasks per call. Private work and revisions stay separate, and large changes share a call with fewer others. The 46-task mock benchmark used 72 calls instead of 102. In a small live check with one model, reviews in fours caught 8 of 8 planted defects in 16 code tasks without false alarms. Single reviews did the same with 2.2 times the input. Set `"limits": { "review_batch_size": 1 }` to review each task alone. See [batching and the optional quality check](docs/execution.md#batched-review).
 
 **Independent review.** The default `review_policy` is `different_agent`. Each task keeps its authors across revisions and handoffs. A host-supplied reviewer is an asserted identity. Choose `different_family` for autonomous review on a model family distinct from every recorded author. This requires known families and excludes manual verdicts. Repeat it on resume. See [review routing and evidence](docs/execution.md#independent-review).
 

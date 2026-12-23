@@ -132,6 +132,20 @@ describe("project map", () => {
     const ws = project(t, { "aa/plain.ts": "export const x1y = 1;", "zz/plain.ts": "export function billing() {}" });
     assert.deepEqual(Object.keys((await projectMap(ws, "billing", 3000, 3000)).files), ["zz", "aa"]);
     assert.deepEqual(Object.keys((await projectMap(ws, "billing", 3000)).files), ["aa", "zz"]);
+
+    // A lead who may read code shares its scan with one who may not.
+    const shared = project(t, { "a/run.ts": 'import "../c/run.js";\n', "b/run.ts": "", "c/run.ts": "", "package.json": '{"type":"module"}' });
+    const focus = { mine: ["a"], others: [] }, order = async (code: number) => await projectMap(shared, "other", 3000, code, focus);
+    const before = await order(0);
+    assert.deepEqual(Object.keys((await order(3000)).files).slice(0, 2), ["a", "c"]);
+    assert.deepEqual(await order(0), before);
+  });
+
+  it("sums up package.json for leads who may see code", async t => {
+    const ws = project(t, { "package.json": JSON.stringify({ type: "module", scripts: { test: "node --test", start: "node ." }, dependencies: { express: "5" }, devDependencies: { tsx: "4" } }) });
+    assert.equal((await projectMap(ws, "x", 3000, 3000)).package, "type module; test: node --test; packages: express, tsx");
+    assert.equal((await projectMap(ws, "x", 3000)).package, undefined);
+    assert.equal((await projectMap(project(t, { "package.json": "{" }), "x", 3000, 3000)).package, undefined);
   });
 
   it("reads no contents while the workspace is in use, and limits a shared scan", async t => {

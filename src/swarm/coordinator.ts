@@ -1600,6 +1600,7 @@ export class SwarmCoordinator {
     if (sw.limits.communication !== false) {
       // Every attempt starts a new conversation, so it needs earlier updates again.
       record.update_receipts = [];
+      delete record.crew_updates;
       assembled.system += "\n" + instructions(tools.defs.length > 0);
       assembled.user += receive(sw, record);
     }

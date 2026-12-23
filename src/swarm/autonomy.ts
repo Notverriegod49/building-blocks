@@ -947,6 +947,7 @@ function leadContext(ctx: RunContext, teamId: string, mail: MailWindow, project:
     reference_material: references(sw),
     project,
     specialists: team.specialists.map((s) => ({ agent_id: s.agent_id, role_id: s.role_id, ...(s.status === "idle" ? {} : { status: s.status }) })),
+    roles: Object.fromEntries(team.specialists.map((s) => [s.role_id, brief(`${s.title}: ${s.skills.join(", ")}`, 160)])),
     ...(sw.execution ? { tools_by_role: Object.fromEntries(team.specialists.map((s) => [s.role_id, s.tool_allowlist])) } : {}),
     contracts: contracts.map((c) => ({ contract_id: c.contract_id, from_team: c.from_team, to_team: c.to_team, artifact: c.artifact, format: c.format,
       ...(ctx.leads.has(c.from_team) && c.from_team !== teamId ? { upstream_still_working: true } : {}) })),
@@ -963,6 +964,8 @@ function leadContext(ctx: RunContext, teamId: string, mail: MailWindow, project:
 /** Explains fields only when they are present. Lines about absent ones distract the lead. */
 const leadContextNotes = (context: ReturnType<typeof leadContext>) => [
   ...(context.other_teams ? ["other_teams shows what the other teams own. Leave that work to them, and use messages to tell a lead about anything that affects it."] : []),
+  ...(context.tools_by_role && !Object.values(context.tools_by_role).some(tools => tools.includes("run_command")) ?
+    ["Your specialists can't run commands or tests. Ask them to write tests, never to report test results."] : []),
   ...(context.required_rework ? ["When required_rework is present, dispatch new mandatory tasks to fulfill it."] : []),
   ...(Object.keys(context.upstream_artifacts).length ? ["upstream_artifacts holds accepted work from teams you build on. Put the task_ids that a task needs in its depends_on. Its specialist gets those in full, and no others. If no task names any, every specialist gets short previews of all."] : []),
   ...(context.contracts.some(c => "upstream_still_working" in c) ? ["upstream_still_working marks a contract whose producer has not finished. Dispatch what does not need it, or choose request_input to wait for the accepted result."] : []),
@@ -1103,6 +1106,9 @@ function validateLeadBatch(ctx: RunContext, teamId: string, decision: LeadTasksD
   if (request && tasks.every((task) => task.optional)) throw new InvalidDecision("Rework requires a mandatory task.");
 }
 
+const namesUpstream = (sw: SwarmRecord, teamId: string, tasks: LeadTask[]) =>
+  tasks.some((t) => t.depends_on?.some((id) => sw.tasks[id] && sw.tasks[id].team_id !== teamId));
+
 function recordLeadBatch(ctx: RunContext, teamId: string, decision: LeadTasksDecision): void {
   if (decision.action !== "dispatch_tasks") return;
   const { state } = ctx;
@@ -1112,6 +1118,8 @@ function recordLeadBatch(ctx: RunContext, teamId: string, decision: LeadTasksDec
   const base = plan.length;
   state.lead_dispatched[teamId] ??= [];
   const ids = state.lead_task_ids[teamId] ??= [];
+  // Later batches choose for themselves, so rework doesn't lose its inputs.
+  if (namesUpstream(ctx.sw, teamId, tasks)) ((state.chose_upstream ??= {})[teamId] ??= []).push(...tasks.map((_, i) => base + i));
   for (const task of tasks) {
     const id = `task_${crypto.randomUUID()}`;
     if (request && !task.optional) {
@@ -1201,6 +1209,13 @@ async function waitForTeams({ sw, waiting, leads, internals }: RunContext, teamI
   }
 }
 
+/** Whether a team waits for another, directly or through others. Visits each team once, since plans can share many inputs. */
+export function waitsFor(waiting: Map<string, string[]>, from: string, to: string): boolean {
+  const reached = new Set([from]);
+  for (const id of reached) for (const next of waiting.get(id) ?? []) reached.add(next);
+  return reached.has(to);
+}
+
 /**
  * A lead asked for input. If contracted upstream teams are still working, wait
  * for them. Returns true when the lead has accepted work it had not seen.
@@ -1209,9 +1224,8 @@ async function waitForTeams({ sw, waiting, leads, internals }: RunContext, teamI
 async function waitForUpstream(ctx: RunContext, teamId: string, seen: string): Promise<boolean> {
   const { sw, waiting, leads } = ctx;
   // Two leads that wait for each other would never finish.
-  const waitsForUs = (id: string): boolean => (waiting.get(id) ?? []).some((next) => next === teamId || waitsForUs(next));
   const upstream = [...new Set(Object.values(sw.blackboard.contracts).filter((c) => c.to_team === teamId).map((c) => c.from_team))]
-    .filter((id) => id !== teamId && leads.has(id) && !waitsForUs(id));
+    .filter((id) => id !== teamId && leads.has(id) && !waitsFor(waiting, id, teamId));
   await waitForTeams(ctx, teamId, upstream);
   return !sw.final && acceptedUpstream(sw, teamId) !== seen;
 }
@@ -1519,7 +1533,7 @@ async function dispatchWave(
     if (task.agent_id !== undefined) waveLoad.set(task.agent_id, (waveLoad.get(task.agent_id) ?? 0) + 1);
   }
 
-  const choseUpstream = (ctx.state.lead_plans[teamId] ?? []).some((t) => t.depends_on?.some((id) => sw.tasks[id] && sw.tasks[id].team_id !== teamId));
+  const chosen = new Set(state.chose_upstream?.[teamId]);
   const assignments: Array<{ task: LeadTask; index: number; agent: AgentInstance }> = [];
   for (const { task, index } of ready) {
     let agent: AgentInstance | undefined;
@@ -1558,7 +1572,7 @@ async function dispatchWave(
         const dependsOn = Array.from(new Set([...(task.depends_on ?? []), ...localDepIds]));
         // The coordinator adds everything in depends_on to the prompt. Other teams' work
         // goes to every task only when the lead didn't say who needs what.
-        const contractInputs = choseUpstream ? {} : collectUpstreamArtifacts(sw, teamId, 4_000);
+        const contractInputs = chosen.has(index) ? {} : collectUpstreamArtifacts(sw, teamId, 4_000);
         // A cross-file finding on public code may quote a private peer.
         const privateFix = state.change_review && Object.values(state.change_review.replacements).includes(taskIds[index]!) &&
           Object.values(sw.tasks).some(t => t.spec.private);
@@ -1750,6 +1764,10 @@ async function applyReview(ctx: RunContext, task: TaskRecord, decision: LeadRevi
   }
 }
 
+const DEFAULT_REVIEW_BATCH = 4;
+/** About 10,000 tokens. Defects are easier to miss in long prompts, so large changes share with fewer others. */
+const MAX_BATCH_CHARS = 40_000;
+
 // Only first-pass, complete, public work shares a prompt. An interrupted or
 // exhausted batch leaves its members on the ordinary single-review path.
 async function reviewBatches(ctx: RunContext, lead: AgentInstance, awaiting: TaskRecord[], size: number) {
@@ -1772,6 +1790,7 @@ async function reviewBatches(ctx: RunContext, lead: AgentInstance, awaiting: Tas
       const named = batch.flatMap(t => t.spec.reference_material ?? []);
       const tasks = batch.map(t => ({ ...reviewContext(sw, t, review), attempt: t.execution_attempts!,
         ...(t.spec.reference_material?.length ? { reference_material: t.spec.reference_material } : {}) }));
+      if (JSON.stringify(tasks).length > MAX_BATCH_CHARS) continue;
       const prompt = decisionUserText("REVIEW_BATCH", [
         "Judge each task independently on its own evidence against every acceptance criterion.",
         REVIEW_RULE,
@@ -1848,7 +1867,7 @@ async function reviewAndDrain(ctx: RunContext, teamId: string): Promise<void> {
     }
     // A reply that arrives during a review would force a second one.
     for (const task of awaiting) await answerQuestions(ctx, task);
-    const size = sw.limits.review_batch_size ?? 1;
+    const size = sw.limits.review_batch_size ?? DEFAULT_REVIEW_BATCH;
     if (size > 1 && size <= 4 && Number.isInteger(size) && !sw.config.privacy?.default_private)
       await reviewBatches(ctx, lead, awaiting, size);
     // Serialize reviews/revisions per specialist identity; parallel across agents.

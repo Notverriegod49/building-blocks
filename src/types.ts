@@ -648,6 +648,8 @@ export interface TaskRecord {
   questions?: string[];
   intent_id?: string;
   update_receipts?: string[];
+  /** Updates from teams on the same kind of work that this attempt has received. */
+  crew_updates?: number;
   authors?: Array<{ agent_id: string; alias: string; family: string | null; model_key: string }>;
   task_id: string;
   swarm_id: string;

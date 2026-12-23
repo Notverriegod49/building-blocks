@@ -180,7 +180,7 @@ Measured on a mock run with 8 teams, 46 tasks and 102 model calls. **The 10x gai
 |---|---:|---:|---:|---|---|
 | Return a summary and a link instead of the whole delivery | 43,567 tokens | 831 tokens | 52x | Measured | ✅ |
 | Save only what changed in each checkpoint | 89.85 MB written | 4.15 MB | 21.6x | [Measured with compact JSON](docs/checkpoints.md) | ✅ |
-| Batch up to four reviews per call | 46 review calls, 102 total | 16 review calls, 72 total | 25.2% less estimated total input | Mock benchmark, [live quality unmeasured](docs/execution.md#batched-review) | ✅ Opt-in |
+| Batch up to four reviews per call | 46 review calls, 102 total | 16 review calls, 72 total | 25.2% less estimated total input | Mock benchmark, [small live check](docs/execution.md#live-check) | ✅ Default |
 | Remove whitespace from JSON sent to models | 140,383 input tokens | about 135,000 | 1.04x | Measured | ✅ |
 | Page the log resource | 111,404 tokens | 1,000 to 3,000 a page | Depends on use | Estimated | ✅ |
 | [Staff the work, not the org chart](README.md#how-big-should-a-swarm-be) | 60 calls for a typo, 60 for a 60-file migration | 4 calls, 19 calls | 15x, 3.2x | Mock benchmark | ✅ |

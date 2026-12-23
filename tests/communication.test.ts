@@ -74,6 +74,11 @@ it("shares news within a crew, in small amounts, and files across teams in one w
   for (let i = 0; i < 12; i++) publish(sw, i % 2 ? a : b, { kind: "decision", body: "Decision " + i });
   const rows = () => receive(sw, c).split("\n").filter((line) => line.startsWith("{")).length;
   assert.deepEqual([rows(), rows(), rows(), rows()], [3, 3, 1, 0]);
+  sw.limits.messages_per_agent = 100;
+  sw.updates!.push(...Array.from({ length: 70 }, (_, i) => ({ ...sw.updates!.at(-1)!, id: "late" + i, body: "Late " + i })));
+  const restored = structuredClone(sw);
+  validateUpdates(restored);
+  assert.equal(receive(restored, restored.tasks.c), "", "Later news doesn't lift the limit.");
 
   (sw as { execution?: object }).execution = {};
   const shared = fixture();
