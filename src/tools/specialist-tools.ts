@@ -182,10 +182,12 @@ export async function callTool(
     }
     case "run_command": {
       const command = str(input.name, "name");
-      const files = input.files ?? [];
-      if (!Array.isArray(files) || files.some((f) => typeof f !== "string" || !f)) throw new Error("files must be an array of paths.");
+      const asked = input.files ?? [];
+      if (!Array.isArray(asked) || asked.some((f) => typeof f !== "string" || !f)) throw new Error("files must be an array of paths.");
       const changes: Record<string, unknown> = {};
+      let files: string[] = [];
       const result = await ws.exclusive(async () => {
+        files = ws.fileArguments(asked);
         if (!trackChanges) return ws.run(command, signal, files);
         const before = new Map<string, string>(), after = new Map<string, string>();
         const tracked = await ws.snapshot(before).catch(() => undefined);
@@ -198,7 +200,7 @@ export async function callTool(
         return output;
       });
       return { result: { ...result }, mutated: true,
-        summary: { command, ...(files.length ? { files: files.slice(0, 20).map((f) => redactSecrets(f).slice(0, 200)) } : {}), ...changes, exit_code: result.exit_code, output: result.output.slice(-2000), ...(result.error ? { error: result.error } : {}) } };
+        summary: { command, ...(files.length ? { files: files.map((f) => redactSecrets(f)) } : {}), ...changes, exit_code: result.exit_code, output: result.output.slice(-2000), ...(result.error ? { error: result.error } : {}) } };
     }
     default: throw new Error(`Tool "${name}" is not available.`);
   }

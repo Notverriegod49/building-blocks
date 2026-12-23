@@ -385,7 +385,7 @@ export class Workspace {
   }
 
   /** Paths for a command line. Each must be an existing file here that no program would take for an option. */
-  private fileArguments(files: string[]): string[] {
+  fileArguments(files: string[]): string[] {
     if (files.length > MAX_COMMAND_FILES) throw new Error(`Pass at most ${MAX_COMMAND_FILES} files.`);
     return [...new Set(files.map((file) => {
       const target = this.resolve(file);

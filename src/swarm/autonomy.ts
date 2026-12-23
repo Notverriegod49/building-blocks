@@ -818,7 +818,7 @@ type PlannerMap = Awaited<ReturnType<typeof mapFor>>;
 /** Leads who know the files can name them and keep tasks apart. */
 const leadMapNotes = (project: PlannerMap) => project ? [
   MAP_NOTE + (project.code ? ", and declarations with line numbers from the files closest to your mandate" : "") + ". It is partial, and other teams may be changing it. You can't open files yourself, so have a specialist read what the map doesn't show.",
-  "List every file a task should read or change in its files. The specialist starts with their contents. Two tasks must not change the same file unless one depends on the other.",
+  "List every file a task should read or change in its files. The specialist starts with their contents. Tasks can share files they only read. Two tasks must not change the same file unless one depends on the other.",
 ] : [];
 
 async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffing?: StaffingTargets): Promise<void> {
@@ -855,7 +855,7 @@ async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffin
     decisionUserText(
       "PLAN",
       [
-        "Plan this swarm with the fewest teams that can work side by side. Every team costs planning and review calls. An extra specialist costs nothing until its lead gives it a task.",
+        "Plan this swarm with the fewest teams that can work side by side. Every team costs planning and review calls. If one small step has to come first, such as a shared helper, make it the first task of the team that needs it and not a team of its own. An extra specialist costs nothing until its lead gives it a task.",
         ...(plan ? [
           "Actions: approve_suggested takes the suggested plan as it is. adjust_suggested keeps its contracts and gates and changes the teams. submit_plan replaces it with a complete plan in the shape of suggested_plan, which is rarely needed. abort stops the run.",
           "For adjust_suggested, set teams to every team to use. team_id is a suggested team, or a new one with like set to the suggested team it copies. Optional: mandate, owns (paths or topics), specialists (total), after (team_ids whose accepted work it needs). Split by parts of the work that can change separately, and leave out teams this mission doesn't need.",
@@ -1348,7 +1348,7 @@ async function leadLoop(ctx: RunContext, teamId: string, forceFollowUp: boolean)
           DELIVERABLE_RULE + " Say so in output_spec.",
           "Split your mandate into tasks that one specialist can finish in one pass. Use as few as the work needs: one for each part that can be done and checked on its own. Specialists without a task cost nothing." +
             (state.fixed_staffing !== false ? "" : " If more tasks can run side by side than you have specialists for, more of that role join."),
-          "Use depends_on_local (indices into your tasks array) to order dependent work; the runtime injects accepted upstream artifacts automatically.",
+          "Use depends_on_local (indices into your tasks array) to order dependent work; the runtime injects accepted upstream artifacts automatically. If one task adds something that others will use, decide its exact names and signatures now and put them in all of those objectives.",
           "action: dispatch_tasks | request_input (wait for upstream work or ask the orchestrator) | escalate (contract conflict/missing input) | complete (nothing to do). resolve_blocked is only for follow-up rounds.",
           ...leadContextNotes(context),
         ],
@@ -1735,14 +1735,15 @@ function concerns(task: TaskRecord, max = 600) {
   return { ...(said ? { assumptions: said } : {}), ...(notes ? { author_notes: notes } : {}), ...(self_check?.passed === false ? { self_check_failed: true } : {}) };
 }
 
-/** The task's tool calls in order, without what a reviewer can't use. Neighbouring reads share an entry. */
+/** The task's tool calls in order, without what a reviewer can't use. Neighbouring reads, and writes that the diff shows, share an entry. */
 function activity(sw: SwarmRecord, task: TaskRecord) {
   const rows: Record<string, unknown>[] = [];
-  for (const { tool, ok, detail, task_id, attempt } of sw.tool_log ?? []) {
+  const shown = task.untrusted_diff || task.workspace_changes?.untrusted_diff;
+  for (const { tool, ok, detail, task_id, attempt } of (sw.tool_log ?? []).slice(task.discarded_log ?? 0)) {
     if (task_id !== task.task_id || attempt !== task.execution_attempts) continue;
     const { sha256: _, ...rest } = detail;
     const last = rows.at(-1);
-    if (!ok || tool !== "fs_read") rows.push({ tool, ok, ...rest });
+    if (!ok || !(tool === "fs_read" || (tool === "fs_write" && shown))) rows.push({ tool, ok, ...rest });
     else if (last?.tool === tool && last.ok) (last.paths as unknown[]).includes(rest.path) || (last.paths as unknown[]).push(rest.path);
     else rows.push({ tool, ok, paths: [rest.path] });
   }
@@ -2111,13 +2112,24 @@ function commandRuns(sw: SwarmRecord, tasks: TaskRecord[]) {
   const ids = new Set(tasks.map(t => t.task_id)), log = sw.tool_log ?? [];
   const isolated = sw.execution?.isolation === "task";
   const last = new Map<string, number>();
-  log.forEach((e, i) => { if (e.tool === "run_command" && e.detail.command && ids.has(e.task_id)) last.set(JSON.stringify([e.detail.command, e.detail.files]), i); });
+  log.forEach((e, i) => {
+    if (e.tool !== "run_command" || !e.detail.command || !ids.has(e.task_id)) return;
+    // A failed attempt's private copy is gone, and so is what its tests proved.
+    if (i < (sw.tasks[e.task_id].discarded_log ?? 0)) return;
+    last.set(JSON.stringify([e.detail.command, [...(e.detail.files as string[] ?? [])].sort()]), i);
+  });
+  const later = (i: number) => {
+    const rest = log.slice(i + 1).filter(e => !isolated || e.task_id === log[i].task_id);
+    if (rest.some(e => (e.ok && e.tool === "fs_write") || (e.detail.paths as unknown[] | undefined)?.length || e.detail.omitted)) return { files_changed_since: true };
+    // Without tracking, nobody knows what another command did.
+    return rest.some(e => e.tool === "run_command" && !e.detail.paths && e.detail.command !== log[i].detail.command) ? { other_commands_since: true } : {};
+  };
+  const names = (files: string[]) => files.length > 10 ? [...files.slice(0, 10), `+${files.length - 10} more`] : files;
   const runs = [...last].sort((a, b) => b[1] - a[1]).slice(0, MAX_COMMAND_RUNS).map(([, i]) => ({
-    command: log[i].detail.command, ...(log[i].detail.files ? { only_files: log[i].detail.files } : {}), passed: log[i].ok, exit_code: log[i].detail.exit_code,
+    command: log[i].detail.command, ...(log[i].detail.files ? { only_files: names(log[i].detail.files as string[]) } : {}), passed: log[i].ok, exit_code: log[i].detail.exit_code,
     // The end holds the totals of most test runners.
     untrusted_output: String(log[i].detail.output ?? "").trim().slice(-600),
-    ...(isolated ? { ran_in: "the author's private copy, before merging" }
-      : log.slice(i + 1).some(e => e.ok && e.tool === "fs_write") ? { files_changed_since: true } : {}),
+    ...(isolated ? { ran_in: "the author's private copy, before merging" } : {}), ...later(i),
   }));
   return runs.length ? { command_runs: runs } : {};
 }

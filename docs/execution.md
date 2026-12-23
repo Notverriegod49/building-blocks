@@ -108,7 +108,7 @@ File contents that a specialist reads are sent to its model provider. What it ch
 
 In an autonomous run, the orchestrator and team leads get a short map of the workspace when they plan, as long as some role may list, read or search files. Leads name the files each task changes, and keep two tasks from changing the same file unless one depends on the other.
 
-- The orchestrator gets up to 4,000 characters of file names by folder. Files whose full path the request names come first.
+- The orchestrator gets up to 4,000 characters of file names by folder. Files whose full path the request names are kept when not everything fits.
 - A lead whose team may list, read or search files gets up to 3,000 characters of file names. If the team may read or search them, the lead gets up to 5,000 characters of declarations with line numbers. Classes and exported objects in JavaScript and TypeScript include their members. The files a team owns come first, then the files those import, then files that share words with its mandate. Folders that only other teams own are listed with a file count, and code owned by other teams is left out unless this team's files import it. Files that match weakly are listed without declarations.
 - Ownership comes from the paths in a plan's `owns`. Imports are read from relative JavaScript and TypeScript paths and from Python modules.
 - Leads who may see code also get the module type, the test, build and lint scripts and the package names from the root `package.json`, in up to 500 characters.
@@ -141,7 +141,7 @@ A lead reviewing a task gets a diff of the files the author wrote, next to the a
 Before it delivers an autonomous run, the orchestrator gets what the server recorded, next to what the authors reported:
 
 - The files each accepted task wrote, up to eight per task. Files that a command changed are included with separate task workspaces or a combined review.
-- The last run of up to six commands by accepted tasks: exit code, the last 600 characters of output, and whether a file was written afterwards. With separate task workspaces those runs happened before merging, and the entry says so.
+- The last run of up to six commands by accepted tasks: exit code, the last 600 characters of output, and whether files changed afterwards. If another command ran later and the server didn't track what it changed, the entry says that. With separate task workspaces the runs happened before merging, which the entry also says, and runs from a failed attempt are left out.
 
 It doesn't replace [gate checks](#executable-gates), which run again on the final workspace. Private tasks are left out.
 

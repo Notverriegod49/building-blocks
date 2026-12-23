@@ -648,6 +648,8 @@ export interface ArtifactRecord {
 export interface TaskRecord {
   copy_id?: string;
   retired_copy?: string;
+  /** Entries of this task before this position in tool_log belong to a private copy that was thrown away. */
+  discarded_log?: number;
   pending_merge?: string;
   workspace_changes?: { paths: string[]; omitted: number; digest: string; merged_revision?: number;
     not_merged?: { count: number; paths: string[] }; untrusted_diff?: string };

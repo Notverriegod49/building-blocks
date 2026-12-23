@@ -60,6 +60,7 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 - Shorter prompts in autonomous runs. Planners no longer get the full plan schema next to a suggested plan, and leads get their roster, mandate and scope once instead of twice.
 - Accepted work that a task depends on is in its prompt once instead of twice. Leads name the upstream results each task needs, so other specialists don't pay for them. Without names, everyone gets short previews.
+- A small step that has to come first, such as a shared helper, is planned as a task and not as a separate team. In six live plans for one migration, the old wording gave five teams each time and the new one a single team.
 - A lead whose inputs all come from unfinished teams isn't asked to plan before they arrive. In a live comparison, 10 of 22 lead calls only answered that they needed input.
 
 - Checkpoints of large active runs now append only what changed, to the same file. Every save still reaches the disk before the run continues. Older server versions can't read a checkpoint copied mid-run. See [checkpoint storage](docs/checkpoints.md).

@@ -207,7 +207,48 @@ describe("autonomous work with executable gates", () => {
     assert.match(env.contexts.find((c) => c.text.includes("REQUEST: DECOMPOSE")).context.commands.show, /Can run on chosen files\. Print/);
     const { command_runs } = env.contexts.find((c) => c.text.includes("REQUEST: INTEGRATE")).context;
     assert.deepEqual(command_runs.map((r: any) => [r.command, r.only_files, r.passed, r.files_changed_since]),
-      [["show", ["./add.mjs", "check.mjs", "add.mjs"], true, true], ["show", undefined, true, true]]);
+      [["show", ["add.mjs", "check.mjs"], true, true], ["show", undefined, true, true]]);
+  });
+
+  it("marks a test run as old after a command changed files, or may have", async (t) => {
+    for (const change_review of ["team", undefined] as const) {
+      const env = setup(t, (_, turn) => turn === 1 ? { tool_calls: [use("run_command", { name: "test" }), use("run_command", { name: "format" })] } : submit());
+      fs.writeFileSync(env.file("add.mjs"), FIXED);
+      const { coordinator } = createBuildingBlocksServer({ adapters: env.registry, execution: { root: env.root, commands: {
+        format: { argv: [process.execPath, "-e", "require('fs').writeFileSync('extra.js','// x')"] }, test: { argv: [process.execPath, "check.mjs"] } } } });
+      coordinator.profiles.register(profile());
+      const run = await runAutonomousSwarm(coordinator, { request: "coding", profile_hint: "coding", complexity: "M", init: env.init, change_review });
+      assert.equal(run.status, "delivered", run.failure_reason ?? "");
+      const { command_runs } = env.contexts.find((c) => c.text.includes("REQUEST: INTEGRATE")).context;
+      const test = command_runs.find((r: any) => r.command === "test");
+      assert.equal(test[change_review ? "files_changed_since" : "other_commands_since"], true);
+    }
+  });
+
+  it("leaves out what a discarded private copy proved", async (t) => {
+    const env = setup(t, (_, turn) => {
+      if (turn === 1) return { tool_calls: [use("run_command", { name: "test" })] };
+      if (turn === 2) throw new SwarmAdapterError({ code: "server_error", message: "busy", retryable: true });
+      return submit();
+    });
+    fs.writeFileSync(env.file("add.mjs"), FIXED);
+    const run = await env.auto({ init: { ...env.init, execution: { ...env.init.execution, isolation: "task" } } });
+    assert.equal(run.status, "delivered", run.failure_reason ?? "");
+    assert.equal(env.contexts.find((c) => c.text.includes("REQUEST: INTEGRATE")).context.command_runs, undefined);
+    assert.deepEqual(env.contexts.find((c) => c.text.includes("REQUEST: REVIEW")).context.tool_activity, []);
+  });
+
+  it("gives a retry the file that the failed attempt created", async (t) => {
+    let last = "";
+    const env = setup(t, (req, turn) => {
+      last = JSON.stringify(req.messages);
+      if (turn === 1) return { tool_calls: [use("fs_write", { path: "new.mjs", content: "created before the error" })] };
+      if (turn === 2) throw new SwarmAdapterError({ code: "server_error", message: "busy", retryable: true });
+      return submit();
+    }, { tasks: [{ specialist_role: "coder", objective: "Add it", output_spec: "JSON", acceptance: ["fixed"], files: ["new.mjs"] }] });
+    fs.writeFileSync(env.file("add.mjs"), FIXED);
+    assert.equal((await env.auto()).status, "delivered");
+    assert.ok(last.includes("created before the error"));
   });
 
   it("shows a retry the files as the failed attempt left them", async (t) => {
@@ -245,7 +286,8 @@ describe("autonomous work with executable gates", () => {
       : submit(), { claim: true });
     fs.writeFileSync(env.file("add.mjs"), FIXED);
     assert.equal((await env.auto()).status, "delivered");
-    const { untrusted_diff } = env.contexts.find((c) => c.text.includes("REQUEST: REVIEW")).context;
+    const { untrusted_diff, tool_activity } = env.contexts.find((c) => c.text.includes("REQUEST: REVIEW")).context;
+    assert.deepEqual(tool_activity.map((a: any) => [a.tool, a.ok, a.paths]), [["fs_write", true, ["new.mjs"]], ["fs_write", false, undefined]]);
     assert.match(untrusted_diff, /^--- \(new file\)\n\+\+\+ new\.mjs\n@@ -1 \+1 @@\n\+first\n(\+same\n){20}\+right$/);
   });
 

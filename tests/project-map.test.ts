@@ -115,6 +115,14 @@ describe("project map", () => {
     assert.deepEqual(Object.keys(map.code!).sort(), ["src/db.js", "src/orders/list.js"]);
   });
 
+  it("prefers a named file when room is short, and reads a long request quickly", async t => {
+    const files = Object.fromEntries([...Array.from({ length: 30 }, (_, i) => [`orders/orders${i}.js`, `export function orders${i}() {}\n`]), ["src/db.js", "export const db = {\n};\n"]]);
+    const start = Date.now();
+    const map = await projectMap(project(t, files), "orders in src/db.js " + "a".repeat(300_000), 3000, 100);
+    assert.deepEqual(Object.keys(map.code!), ["src/db.js"]);
+    assert.ok(Date.now() - start < 3000);
+  });
+
   it("lists folders with special names and short names after a long one", async t => {
     const map = await projectMap(project(t, { "__proto__/a.ts": "", ["src/" + "a".repeat(200) + ".ts"]: "", "src/b.ts": "" }), "x", 180);
     assert.deepEqual(Object.keys(map.files).sort(), ["__proto__", "src"]);
