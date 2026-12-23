@@ -17,7 +17,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { AdapterRegistry, MockAdapter, estimateRequestTokens } from "../src/adapters/index.js";
-import { BudgetTracker, CallPipeline } from "../src/routing/pipeline.js";
+import { BudgetTracker, CallPipeline, budgetTrackerOptionsFromConfig } from "../src/routing/pipeline.js";
 import { DEFAULT_LIMITS, ModelRouter, normalizeSwarmConfig } from "../src/routing/router.js";
 import { SwarmAdapterError } from "../src/types.js";
 import type { Capabilities, ModelEntry, NormalizedRequest, SwarmConfig, Usage } from "../src/types.js";
@@ -582,6 +582,12 @@ describe("Prompt cache accounting", () => {
     const restored = new BudgetTracker();
     restored.restore(snap);
     assert.deepEqual(restored.snapshot(config), snap);
+  });
+
+  it("refuses a cached rate that could pass the ceiling or earn credit", () => {
+    const check = (cached_in: unknown) => () => budgetTrackerOptionsFromConfig({ cost_units: { m: { in: 1, out: 1, cached_in: cached_in as number } } });
+    for (const bad of [-1, 2, Number.NaN, "0.1", null]) assert.throws(check(bad), /cached_in must be a number from 0 to its "in" rate/);
+    for (const good of [0, 0.1, 1, undefined]) assert.doesNotThrow(check(good));
   });
 
   it("reserves the write surcharge, so storing the prompt can't pass the cost ceiling", () => {

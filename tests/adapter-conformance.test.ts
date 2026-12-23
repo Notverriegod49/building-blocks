@@ -436,9 +436,15 @@ describe("Adapter conformance: forced tool_choice and tool wire formats", () => 
       assert.equal(captured.length, 2, name);
       assert.equal(captured[1].body[name], undefined);
     }
-    const captured = stubFetch(() => jsonResponse({ error: { message: "tool_choice and temperature are fine, max_tokens is not" } }, 400));
-    await assert.rejects(new AnthropicAdapter(fakePolicy()).complete(textRequest("hi"), anthropicEntry(), makeCtx()), { code: "invalid_request" });
-    assert.equal(captured.length, 1);
+    // A bad value or another setting is the caller's to fix, and says nothing about the model.
+    for (const message of ["temperature: Input should be less than or equal to 1", "max_tokens: not supported"]) {
+      const captured = stubFetch(() => jsonResponse({ error: { message } }, 400));
+      const adapter = new AnthropicAdapter(fakePolicy());
+      const req = { ...textRequest("hi"), params: { temperature: 3 } };
+      await assert.rejects(adapter.complete(req, anthropicEntry(), makeCtx()), { code: "invalid_request" });
+      await assert.rejects(adapter.complete(req, anthropicEntry(), makeCtx()), { code: "invalid_request" });
+      assert.deepEqual(captured.map((c) => c.body.temperature), [3, 3], message);
+    }
   });
 
   it("anthropic caches tool loops only", async () => {
