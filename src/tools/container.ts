@@ -75,6 +75,20 @@ export function containerArgs(c: ContainerSettings, name: string, root: string, 
     "--workdir", "/workspace", "--entrypoint", argv[0], c.image, ...argv.slice(1)];
 }
 
+/** Wait until the engine has written the container's ID, or its client has ended. */
+export async function containerCreated(idFile: string, ended: () => boolean): Promise<void> {
+  for (const deadline = Date.now() + CREATE_MS; Date.now() < deadline && !ended();) {
+    try { if (fs.statSync(idFile).size) return; } catch { /* Not written yet, or unreadable. The time limit covers both. */ }
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+}
+
+const CREATE_MS = 8_000;
+/** Longest stop: creating, removing and a margin. */
+export const CONTAINER_STOP_MS = 20_000;
+/** Shorter than the time a stopped command gets, so the result still counts. */
+const REMOVE_MS = 8_000;
+
 export const containerName = () => "bb-" + randomUUID();
 
 /**
@@ -99,18 +113,23 @@ export function findEngine(engine: string, agentFolders: string[], PATH = proces
 /**
  * Remove a container once its client has ended. False means the engine didn't
  * confirm it is gone. The client asks for a container and only then starts it,
- * so one that doesn't exist yet can never start. The second look usually
- * removes one that the engine was still creating. If creating takes longer, a
- * container that never ran stays behind.
+ * so one that doesn't exist yet can never start. Callers wait for it to be
+ * created first. If that takes too long, a container that never ran can stay
+ * behind. Errors are tried again, because the
+ * engine reports one while it is already removing the container itself.
  */
 export async function removeContainer(engine: string, name: string, env: NodeJS.ProcessEnv): Promise<boolean> {
+  const deadline = Date.now() + REMOVE_MS;
   const remove = () => new Promise<"removed" | "absent" | "failed">(resolve => {
-    execFile(engine, ["rm", "--force", name], { cwd: path.dirname(engine), env, windowsHide: true, timeout: 4_000 }, (error, _out, stderr) =>
+    execFile(engine, ["rm", "--force", name], { cwd: path.dirname(engine), env, windowsHide: true, timeout: Math.max(1, Math.min(4_000, deadline - Date.now())) }, (error, _out, stderr) =>
       // Podman succeeds without an ID when there is nothing to remove.
       resolve(error ? /no such container|no container with/i.test(String(stderr)) ? "absent" : "failed" : String(_out).trim() ? "removed" : "absent"));
   });
-  const first = await remove();
-  if (first !== "absent") return first === "removed";
-  await new Promise(resolve => setTimeout(resolve, 1_000));
-  return await remove() !== "failed";
+  for (let absent = 0; ;) {
+    const result = await remove();
+    if (result === "removed" || (result === "absent" && ++absent === 2)) return true;
+    const wait = result === "absent" ? 1_000 : 250;
+    if (Date.now() + wait >= deadline) return false;
+    await new Promise(resolve => setTimeout(resolve, wait));
+  }
 }

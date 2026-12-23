@@ -493,6 +493,7 @@ export const LEAD_TASKS_SCHEMA: JSONSchema = {
           output_spec: { type: "string" },
           acceptance: { type: "array", items: { type: "string" } },
           inputs: { type: "object" },
+          reference_material: { type: "array", items: { type: "integer", minimum: 0 } },
           constraints: { type: "array", items: { type: "string" } },
           depends_on_local: { type: "array", items: { type: "integer", minimum: 0 } },
           depends_on: { type: "array", items: { type: "string" } },
@@ -579,6 +580,7 @@ export interface LeadTask {
   output_spec: string;
   acceptance: string[];
   inputs?: Record<string, unknown>;
+  reference_material?: number[];
   constraints?: string[];
   depends_on_local?: number[];
   depends_on?: string[];

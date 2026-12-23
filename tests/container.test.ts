@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { containerArgs, containerSettings, findEngine } from "../src/tools/container.js";
+import { containerArgs, containerCreated, containerSettings, findEngine } from "../src/tools/container.js";
 import { TaskCopy, discard } from "../src/tools/task-workspace.js";
 import { ExecutionRuntime } from "../src/tools/workspace.js";
 
@@ -92,9 +92,51 @@ describe("commands with a container configured", () => {
     assert.equal(findEngine("docker", [app], [...PATH, bin].join(path.delimiter)), path.join(bin, program));
   });
 
+  it("keep trying while the engine is already removing the container", { skip: process.platform === "win32" && "needs a script as the engine" }, async t => {
+    const root = folder(t), bin = path.join(folder(t), "app"), PATH = process.env.PATH;
+    fs.writeFileSync(path.join(bin, "docker"), `#!/bin/sh
+if [ "$1" != rm ]; then echo id > "$3"; exec sleep 30; fi
+echo x >> "${bin}/tries"
+if [ $(wc -l < "${bin}/tries") -lt 3 ]; then echo "removal of container bb is already in progress" >&2; exit 1; fi
+echo "Error: No such container: bb" >&2; exit 1
+`, { mode: 0o755 });
+    process.env.PATH = bin + path.delimiter + PATH;
+    t.after(() => { process.env.PATH = PATH; });
+    const ws = new ExecutionRuntime({ root, container: { image }, commands: { slow: { argv: ["x"], timeout_ms: 200 } } }).workspace("app");
+    const result = await ws.run("slow");
+    assert.match(result.error!, /timed out/);
+    assert.equal(ws.unsafe, false);
+    assert.equal(fs.readFileSync(path.join(bin, "tries"), "utf8"), "x\n".repeat(4));
+  });
+
+  it("give removal its full time when cancelled after the client has ended", { skip: process.platform === "win32" && "needs a script as the engine" }, async t => {
+    const root = folder(t), bin = path.join(folder(t), "app"), PATH = process.env.PATH;
+    // Something keeps the output open for 5 seconds, and removal works after 3.
+    fs.writeFileSync(path.join(bin, "docker"), `#!/bin/sh
+if [ "$1" != rm ]; then echo id > "$3"; setsid sleep 5 & sleep 0.2; exit 0; fi
+echo x >> "${bin}/tries"
+if [ $(wc -l < "${bin}/tries") -lt 12 ]; then echo busy >&2; exit 1; fi
+echo removed
+`, { mode: 0o755 });
+    process.env.PATH = bin + path.delimiter + PATH;
+    t.after(() => { process.env.PATH = PATH; });
+    const ws = new ExecutionRuntime({ root, container: { image }, commands: { go: { argv: ["x"] } } }).workspace("app");
+    const result = await ws.run("go", AbortSignal.timeout(500));
+    assert.match(result.error!, /cancelled/);
+    assert.ok(result.duration_ms > 2_500, String(result.duration_ms));
+    assert.equal(ws.unsafe, false);
+  });
+
+  it("don't wait for an ID file that can't be read once the client has ended", async t => {
+    const root = folder(t);
+    let checks = 0;
+    await containerCreated(path.join(root, "app", "\0"), () => ++checks > 2);
+    assert.equal(checks, 3);
+  });
+
   it("lock the workspace when a container can't be confirmed gone", { skip: process.platform === "win32" && "needs a script as the engine" }, async t => {
     const root = folder(t), bin = path.join(folder(t), "app"), PATH = process.env.PATH;
-    fs.writeFileSync(path.join(bin, "docker"), '#!/bin/sh\nif [ "$1" = rm ]; then echo "cannot reach the engine" >&2; exit 1; fi\nexec sleep 30\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, "docker"), '#!/bin/sh\nif [ "$1" = rm ]; then echo "cannot reach the engine" >&2; exit 1; fi\necho id > "$3"\nexec sleep 30\n', { mode: 0o755 });
     process.env.PATH = bin + path.delimiter + PATH;
     t.after(() => { process.env.PATH = PATH; });
     const ws = new ExecutionRuntime({ root, container: { image }, commands: { slow: { argv: ["x"], timeout_ms: 300 } } }).workspace("app");
@@ -124,7 +166,8 @@ for (const engine of (process.env.BUILDING_BLOCKS_TEST_CONTAINERS ?? "").split("
       const runtime = new ExecutionRuntime({ root, container: { image: full, engine, ...extra }, commands: { go: { argv: ["node", "run.cjs"], timeout_ms } } });
       return { root, app: path.join(root, "app"), runtime, ws: runtime.workspace("app") };
     };
-    const left = () => execFileSync(engine, ["ps", "--all", "--quiet", "--filter", "name=bb-"]).toString().trim();
+    const ids = () => fs.readdirSync(tmpdir()).filter(file => /^bb-.*\.id$/.test(file));
+    const left = () => execFileSync(engine, ["ps", "--all", "--filter", "name=bb-", "--format", "{{.Names}} {{.Status}}"]).toString().trim();
 
     it("runs in the workspace as the same user, cut off from the machine and the network", async t => {
       const outside = path.join(tmpdir(), "bb-outside-" + process.pid);
@@ -190,6 +233,7 @@ for (const engine of (process.env.BUILDING_BLOCKS_TEST_CONTAINERS ?? "").split("
       const script = `require("child_process").spawn(process.execPath, ["-e", "setInterval(() => require('fs').appendFileSync('ticks', 'x'), 50)"], { detached: true, stdio: "ignore" });
         console.log("started"); setInterval(() => {}, 1000);`;
       const { app, ws } = setup(t, script, {}, 4_000);
+      const earlier = ids();
       const late = await ws.run("go");
       assert.match(late.error!, /timed out/);
       assert.equal(late.still_running, undefined);
@@ -212,13 +256,17 @@ for (const engine of (process.env.BUILDING_BLOCKS_TEST_CONTAINERS ?? "").split("
       assert.equal(size(), after);
 
       // Stopping while the engine is still starting must leave nothing behind either.
-      for (const wait of [0, 40, 120, 250]) {
+      for (const wait of [0, 40, 80, 120, 160, 200, 250, 300, 400]) {
         const early = new AbortController();
         setTimeout(() => early.abort(), wait);
-        assert.match((await ws.run("go", early.signal)).error!, /cancelled/);
+        const stopped = await ws.run("go", early.signal);
+        assert.match(stopped.error!, /cancelled/);
+        assert.equal(stopped.still_running, undefined, `stopped after ${wait} ms`);
+        assert.equal(left(), "", `stopped after ${wait} ms`);
       }
-      await new Promise(resolve => setTimeout(resolve, 1_000));
+      await new Promise(resolve => setTimeout(resolve, 2_000));
       assert.equal(left(), "");
+      assert.deepEqual(ids().filter(id => !earlier.includes(id)), []);
       assert.equal(ws.unsafe, false);
     });
 

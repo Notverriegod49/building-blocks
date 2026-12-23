@@ -32,7 +32,8 @@ import type {
 import { SwarmAdapterError } from "../types.js";
 import type { BudgetTracker } from "../routing/pipeline.js";
 import { scalePlanStaffing, type StaffingTargets } from "../profiles/staffing.js";
-import { brief, buildModelCatalogText, withoutHostTools } from "../prompts/assembler.js";
+import { brief, buildModelCatalogText, DELIVERABLE_RULE, withoutHostTools } from "../prompts/assembler.js";
+import { references, unknownReference } from "./reference.js";
 import { redactData, redactSecrets, validateSafeIdentifier } from "../security.js";
 import { checkpointName, isInterruptedTask, type SwarmCoordinator } from "./coordinator.js";
 import {
@@ -851,10 +852,12 @@ async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffin
       [
         "Plan this swarm. approve_suggested accepts the suggested plan as-is; submit_plan supplies a complete SwarmPlan; abort stops the run.",
         "Staff enough teams and specialists for the complexity. Keep interface contracts and acceptance gates (including requires_human gates).",
+        ...(sw.reference_material?.length ? ["reference_material holds texts the user supplied with the mission. Team leads get them too, and choose which ones each specialist gets."] : []),
         ...(project ? [MAP_NOTE + ". Give teams mandates that match how it is divided."] : []),
       ],
       {
         mission: sw.request,
+        reference_material: references(sw),
         project,
         swarm_id: sw.swarm_id,
         classification: sw.classification,
@@ -916,6 +919,7 @@ function leadContext(ctx: RunContext, teamId: string, mail: MailWindow, project:
     team_id: teamId,
     mandate: team.mandate,
     required_rework,
+    reference_material: references(sw),
     project,
     produces: team.produces,
     consumes: team.consumes,
@@ -937,6 +941,7 @@ const leadContextNotes = (context: ReturnType<typeof leadContext>) => [
   ...(context.required_rework ? ["When required_rework is present, dispatch new mandatory tasks to fulfill it."] : []),
   ...(Object.keys(context.upstream_artifacts).length ? ["A truncated upstream artifact carries an artifact_ref. The runtime lets a tool-capable specialist read the full text when the ref is in its inputs."] : []),
   ...(context.contracts.some(c => "upstream_still_working" in c) ? ["upstream_still_working marks a contract whose producer has not finished. Dispatch what does not need it, or choose request_input to wait for the accepted result."] : []),
+  ...(context.reference_material ? ["reference_material holds texts the user supplied with the mission. A specialist gets an item only if you list its index in the task's reference_material. An item with omitted_characters was cut, and a specialist with fewer items sees more of it."] : []),
   ...leadMapNotes(context.project),
 ];
 
@@ -1063,6 +1068,10 @@ function validateLeadBatch(ctx: RunContext, teamId: string, decision: LeadTasksD
     throw new InvalidDecision(`Lead "${teamId}" proposed ${tasks.length} tasks, remaining batch capacity is ${limit}.`, "batch");
   }
   validateLeadGraph(sw, teamId, tasks);
+  for (const task of tasks) {
+    const missing = unknownReference(sw, task.reference_material);
+    if (missing) throw new InvalidDecision(missing, "reference");
+  }
   const duplicate = tasks.findIndex((entry, i) => tasks.slice(0, i).some(other => isDeepStrictEqual(entry, other)));
   if (duplicate >= 0) throw new InvalidDecision(`Duplicate task at index ${duplicate}. Give each assignment a distinct objective or agent_id.`, "batch");
   const request = unassignedRework(state, teamId);
@@ -1240,6 +1249,7 @@ async function leadLoop(ctx: RunContext, teamId: string, forceFollowUp: boolean)
       decisionUserText(
         "DECOMPOSE",
         [
+          DELIVERABLE_RULE + " Say so in output_spec.",
           "Decompose your team mandate into narrow one-pass specialist tasks (one per specialist where possible).",
           "Use depends_on_local (indices into your tasks array) to order dependent work; the runtime injects accepted upstream artifacts automatically.",
           "action: dispatch_tasks | request_input (wait for upstream work or ask the orchestrator) | escalate (contract conflict/missing input) | complete (nothing to do). resolve_blocked is only for follow-up rounds.",
@@ -1307,6 +1317,7 @@ async function leadLoop(ctx: RunContext, teamId: string, forceFollowUp: boolean)
       decisionUserText(
         "DECOMPOSE",
         [
+          DELIVERABLE_RULE + " Say so in output_spec.",
           "Follow-up round: consume mailbox messages, unblock blocked tasks, or dispatch remaining work.",
           "To answer a recoverable specialist need using existing inputs, choose resolve_blocked and set resolution: {task_id, guidance}. Never invent missing facts or duplicate blocked work.",
           "Otherwise respond with dispatch_tasks (new tasks only), escalate, request_input, or complete.",
@@ -1495,6 +1506,7 @@ async function dispatchWave(
           objective: task.objective,
           output_spec: task.output_spec,
           acceptance: task.acceptance,
+          ...(task.reference_material?.length ? { reference_material: task.reference_material } : {}),
           constraints: task.constraints,
           inputs: {
             ...(task.inputs ?? {}),
@@ -1608,6 +1620,8 @@ async function answerQuestions(ctx: RunContext, completed?: TaskRecord) {
   }
 }
 
+const REVIEW_RULE = DELIVERABLE_RULE + " If output_spec asks for something else, accept that content in a field. Never ask for a bare list or bare text.";
+
 function reviewContext(sw: SwarmRecord, task: TaskRecord, review: ReviewCall) {
   const peer = digest(sw, task, true);
   (review.receipts ??= new Map()).set(task.task_id, peer.ids);
@@ -1617,6 +1631,7 @@ function reviewContext(sw: SwarmRecord, task: TaskRecord, review: ReviewCall) {
     objective: task.spec.objective,
     output_spec: task.spec.output_spec,
     acceptance: task.spec.acceptance,
+    ...(task.spec.reference_material?.length ? { reference_material: references(sw, task.spec.reference_material) } : {}),
     deliverable: task.envelope?.deliverable ?? null,
     envelope_status: task.envelope?.status ?? null,
     round: task.review_rounds + 1,
@@ -1685,11 +1700,16 @@ async function reviewBatches(ctx: RunContext, lead: AgentInstance, awaiting: Tas
       const aliases = strict ? batch.map(t => reviewAliases(sw.config, coordinator.router, t))
         .reduce((common, next) => common.filter(alias => next.includes(alias))) : undefined;
       const review: ReviewCall = { task: batch[0], batch, aliases };
-      const tasks = batch.map(t => ({ ...reviewContext(sw, t, review), attempt: t.execution_attempts! }));
+      // Tasks often share items, so the prompt holds each one once, within one limit.
+      const named = batch.flatMap(t => t.spec.reference_material ?? []);
+      const tasks = batch.map(t => ({ ...reviewContext(sw, t, review), attempt: t.execution_attempts!,
+        ...(t.spec.reference_material?.length ? { reference_material: t.spec.reference_material } : {}) }));
       const prompt = decisionUserText("REVIEW_BATCH", [
         "Judge each task independently on its own evidence against every acceptance criterion.",
+        REVIEW_RULE,
         "Return one review per task with its task_id and attempt. Accept, revise with concrete feedback, or reject.",
-      ], { tasks });
+        ...(named.length ? ["A task's reference_material lists the items its author was given, by index."] : []),
+      ], { ...(named.length ? { reference_material: references(sw, named) } : {}), tasks });
       // Match the pipeline estimate, including schema and output headroom.
       try {
         coordinator.router.resolve(sw.config, { ...lead, assigned_model: strict ? lead.assigned_model : undefined }, undefined, {
@@ -1785,6 +1805,7 @@ async function reviewAndDrain(ctx: RunContext, teamId: string): Promise<void> {
                 "REVIEW",
                 [
                   "Review this specialist deliverable against its acceptance criteria, point by point.",
+                  REVIEW_RULE,
                   "verdict: accept | revise (concrete feedback deltas) | reject. The runtime enforces max_review_rounds.",
                 ],
                 reviewContext(sw, task, review)

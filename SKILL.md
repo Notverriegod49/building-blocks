@@ -94,6 +94,8 @@ Call `swarm_spawn_team({ swarm_id })` (omit `team_id` to spawn all planned teams
 
 ### 5. Dispatch Specialist Tasks (`swarm_dispatch`)
 - Keep every specialist task **narrow, explicit, and completable in one pass**: one objective, concrete `inputs`, strict `output_spec`, and verifiable `acceptance` criteria.
+- The deliverable is always a JSON object. Ask for a list as a named field, such as `{"items": [...]}`, never as a bare array.
+- If you passed `reference_material` to `swarm_init`, give a task the items it needs with `reference_material: [0, 2]`, counting from 0. A specialist sees no others.
 - Omit `agent_id` to balance assignments across matching specialists by outstanding workload. Specify the ID to pin a task.
 - With `execute: true` (the default) the server's scheduler runs the task and returns it settled: `awaiting_review`, `blocked`, `failed`, or `frozen_budget`. Execution respects one in-flight call per agent identity, the global specialist concurrency cap, and atomic budget admission. Transient budget contention waits briefly for pending settlements (bounded by the task timeout, abortable, FIFO-fair); `optional` work and calls already ruled out by committed usage fail fast with `budget_exceeded`.
 - Use `depends_on` for tasks that must wait until upstream task IDs are `accepted` (references must exist; cycles are rejected). Accepted upstream artifacts are injected into the dependent task's prompt automatically.

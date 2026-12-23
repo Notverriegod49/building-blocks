@@ -63,7 +63,7 @@ Before you use it:
 
 - Dependencies must work on Linux. Packages with native code that you installed on Windows or macOS won't load. Install them in a container.
 - If a dotenv file is in the workspace, commands are refused, because they could read it. Files ending in `.example`, `.sample` or `.template` are allowed and readable. Move the file, or use [separate task workspaces](#separate-task-workspaces), which leave dotenv files out of the copies. Gate checks still run in main, so they need it moved. Dotenv files inside `.git` and `node_modules` aren't checked, because published packages sometimes contain them. Commands can read those folders, so keep secrets out of them.
-- If a command is cancelled while its container is still being created, a container that never ran can be left behind. Its name starts with `bb-`. You can remove it with `docker rm`.
+- If a command is cancelled and its container then takes more than 8 seconds to be created, a container that never ran can be left behind. Its name starts with `bb-`. You can remove it with `docker rm`.
 - The engine must be on `PATH`, in a folder outside `root`.
 - Use Linux commands and paths in `argv`, such as `npm` instead of `C:/…/npm-cli.js`.
 - Containers share the machine's kernel, so use a VM for code you consider hostile. Review what agents changed before you run it yourself outside a container, including `package.json` scripts and tool configuration.
