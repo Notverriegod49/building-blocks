@@ -307,7 +307,7 @@ export function assembleSpecialistPrompt(opts: {
     opts.agent.persona,
     "",
     "# [L2] CONTEXT",
-    brief(opts.missionOneLiner, 220),
+    (opts.missionOneLiner.length > 220 ? "Your task is part of this request, shortened here: " : "Your task is part of this request: ") + brief(opts.missionOneLiner, 220),
     "",
     "# [L3] RULES",
     "- Do only this task. Do not expand scope.",

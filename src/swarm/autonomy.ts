@@ -368,6 +368,7 @@ export async function runAutonomousSwarm(
     }
     indexGateResults(sw.blackboard.plan?.gates ?? [], opts.human_gate_results, true);
     state = getAutonomyState(sw) ?? freshAutonomyState();
+    if (opts.staffing?.target_specialists) state.fixed_staffing = true;
     if (sw.final) {
       if (opts.human_gate_results?.length) throw new Error("Swarm is already final.");
       state = { ...state, status: sw.final.status === "delivered" ? "delivered" : "terminated" };
@@ -386,7 +387,7 @@ export async function runAutonomousSwarm(
     });
     sw = coordinator.getSwarm(init.swarm_id);
     state = freshAutonomyState();
-    if (opts.staffing?.target_specialists) state.fixed_staffing = true;
+    state.fixed_staffing = Boolean(opts.staffing?.target_specialists);
     suggestedPlan = init.suggested_plan;
     state.notes.push(...(init.warnings ?? []));
   }
@@ -941,7 +942,7 @@ function leadContext(ctx: RunContext, teamId: string, mail: MailWindow, project:
   const required_rework = unassignedRework(state, teamId)?.instruction;
   const others = Object.values(sw.teams).filter((t) => t !== team);
   const commands = team.specialists.some((s) => s.tool_allowlist.includes("run_command")) &&
-    Object.fromEntries(Object.entries(ctx.internals.executionFor(sw)?.commands ?? {}).map(([name, c]) => [name, brief(c.description ?? c.argv.join(" "), 100)]));
+    Object.fromEntries(Object.entries(ctx.internals.executionFor(sw)?.commands ?? {}).map(([name, c]) => [name, brief(c.description ?? "", 100)]));
   // The system prompt already holds the mandate, inputs, outputs and mission.
   return {
     team_id: teamId,
@@ -1034,7 +1035,7 @@ async function resolveBlocked(ctx: RunContext, task: TaskRecord, guidance: strin
 const GROWN_TEAM = 4;
 
 /** How many specialists a team can count on, including ones that join when its tasks need them. */
-function crewSize({ limits, teams }: SwarmRecord, teamId: string, fixed?: boolean): number {
+function crewSize({ limits, teams }: SwarmRecord, teamId: string, fixed = true): number {
   const size = teams[teamId].specialists.length;
   return fixed ? size : Math.max(size, Math.min(GROWN_TEAM, limits.max_specialists_per_team));
 }
@@ -1346,7 +1347,7 @@ async function leadLoop(ctx: RunContext, teamId: string, forceFollowUp: boolean)
         [
           DELIVERABLE_RULE + " Say so in output_spec.",
           "Split your mandate into tasks that one specialist can finish in one pass. Use as few as the work needs: one for each part that can be done and checked on its own. Specialists without a task cost nothing." +
-            (state.fixed_staffing ? "" : " If more tasks can run side by side than you have specialists for, more of that role join."),
+            (state.fixed_staffing !== false ? "" : " If more tasks can run side by side than you have specialists for, more of that role join."),
           "Use depends_on_local (indices into your tasks array) to order dependent work; the runtime injects accepted upstream artifacts automatically.",
           "action: dispatch_tasks | request_input (wait for upstream work or ask the orchestrator) | escalate (contract conflict/missing input) | complete (nothing to do). resolve_blocked is only for follow-up rounds.",
           ...leadContextNotes(context),
@@ -1575,7 +1576,7 @@ async function dispatchWave(
       const load = (s: AgentInstance) => waveLoad.get(s.agent_id) ?? 0;
       agent = team.specialists.filter((s) => s.role_id === task.specialist_role)
         .sort((a, b) => load(a) - load(b) || Number(b.status === "idle") - Number(a.status === "idle"))[0];
-      if (agent && load(agent) && !state.fixed_staffing && team.specialists.length < sw.limits.max_specialists_per_team) {
+      if (agent && load(agent) && state.fixed_staffing === false && team.specialists.length < sw.limits.max_specialists_per_team) {
         agent = addSpecialist(ctx, team, agent);
       }
     }

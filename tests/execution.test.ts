@@ -159,7 +159,7 @@ describe("autonomous work with executable gates", () => {
         seen.push(req.messages[0].content.map((c) => (c as { text: string }).text).join(""));
         offered.push(req.tools!.map((tool) => tool.name));
       }
-      return turn === 1 && seen.length === 1 ? { tool_calls: [write("add.mjs", FIXED, BROKEN), use("run_command", { name: "test" })] } : submit();
+      return turn === 1 && seen.length === 1 ? { tool_calls: [use("fs_write", { path: "add.mjs", content: FIXED, expected_sha256: sha256(BROKEN) }), use("run_command", { name: "test" })] } : submit();
     }, { claim: true, tasks: [
       { specialist_role: "coder", objective: "Fix add", output_spec: "JSON", acceptance: ["fixed"], files: ["add.mjs", "add.mjs", "new.mjs", "long.txt", "../outside.txt"] },
       { specialist_role: "coder", objective: "Check it", output_spec: "JSON", acceptance: ["fixed"], files: ["add.mjs"], depends_on_local: [0] },
@@ -187,6 +187,17 @@ describe("autonomous work with executable gates", () => {
     assert.ok(!JSON.stringify(first!.messages).includes("a + b"));
     assert.ok(!first!.tools!.some((tool) => tool.name === "peer_update"));
     assert.ok(!first!.system!.includes("Peer data"));
+  });
+
+  it("shows reviewers all of a new file, also when its author corrected it", async (t) => {
+    const env = setup(t, (_, turn) => turn === 1
+      ? { tool_calls: [use("fs_write", { path: "new.mjs", content: "first\n" + "same\n".repeat(20) + "wrong\n" })] }
+      : turn === 2 ? { tool_calls: [use("fs_write", { path: "new.mjs", edits: [{ find: "wrong", replace: "right" }] }), use("fs_write", { path: "../x", content: "no" })] }
+      : submit(), { claim: true });
+    fs.writeFileSync(env.file("add.mjs"), FIXED);
+    assert.equal((await env.auto()).status, "delivered");
+    const { untrusted_diff } = env.contexts.find((c) => c.text.includes("REQUEST: REVIEW")).context;
+    assert.match(untrusted_diff, /^--- \(new file\)\n\+\+\+ new\.mjs\n@@ -1 \+1 @@\n\+first\n(\+same\n){20}\+right$/);
   });
 
   it("refuses delivery when the model claims a pass and the command fails, then shows it the evidence", async (t) => {

@@ -44,12 +44,16 @@ describe("diffs for reviewers", () => {
     const shown = showChanges([{ path: "big.js", before: null, after: lines(5000) }, { path: "small.js", before: null, after: "tiny\n" }], 2000);
     assert.ok(shown.includes("+tiny"));
     assert.match(shown, /\(cut, \d+ more characters in this file\)/);
-    assert.ok(shown.length < 2100);
+    assert.ok(shown.length <= 2000);
+    for (const [count, max] of [[1, 16_000], [40, 16_000], [500, 1000]]) {
+      const many = Array.from({ length: count }, (_, i) => ({ path: `f${i}.js`, before: null, after: lines(2000) }));
+      assert.ok(showChanges(many, max).length <= max, `${count} files`);
+    }
   });
 
-  it("stays fast on a large rewrite", () => {
+  it("handles a large rewrite of short lines", () => {
     const start = Date.now();
-    const shown = showChanges([{ path: "r.js", before: lines(20_000), after: lines(20_000).replaceAll("line", "row") }]);
-    assert.ok(shown.includes("-line 1") && Date.now() - start < 3000);
+    const shown = showChanges([{ path: "r.js", before: "a\n".repeat(400_000), after: "b\n".repeat(400_000) }]);
+    assert.ok(shown.includes("\n-a\n") && Date.now() - start < 5000);
   });
 });

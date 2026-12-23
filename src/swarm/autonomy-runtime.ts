@@ -656,7 +656,7 @@ export interface AutonomyState {
   chose_upstream?: Record<string, number[]>;
   lead_task_ids: Record<string, Array<string | null>>;
   mailbox_cursors: Record<string, number>;
-  /** The caller set the number of specialists, so teams don't grow. */
+  /** Teams grow only when this is false. Older checkpoints don't have it, and keep the teams they planned with. */
   fixed_staffing?: boolean;
   human_gates: Record<string, { signed_decision?: string; passed: boolean; notes?: string; rework_round?: number }>;
   escalations: Array<{ team_id: string; task_id?: string; reason: string }>;

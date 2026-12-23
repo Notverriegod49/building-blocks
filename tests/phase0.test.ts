@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { MockAdapter, createDefaultAdapterRegistry } from "../src/adapters/index.js";
+import type { ExecutionConfig } from "../src/tools/workspace.js";
 import { createBuildingBlocksServer } from "../src/server.js";
 import { VERSION } from "../src/version.js";
 import { CAPS, configuredProviders, smoke } from "../scripts/provider-smoke.js";
@@ -31,7 +32,7 @@ const base = {
   model_bindings: { tiers: { orchestrator: "m", team_lead: "m", specialist: "m" } },
 };
 
-async function env(t: TestContext, opts: { tasks?: number; pin?: number; gate?: unknown; integrate?: unknown } = {}) {
+async function env(t: TestContext, opts: { tasks?: number; pin?: number; gate?: unknown; integrate?: unknown } = {}, execution?: ExecutionConfig) {
   const previous = process.env.BUILDING_BLOCKS_CHECKPOINT_DIR;
   const dir = mkdtempSync(join(tmpdir(), "phase0-"));
   process.env.BUILDING_BLOCKS_CHECKPOINT_DIR = dir;
@@ -55,7 +56,7 @@ async function env(t: TestContext, opts: { tasks?: number; pin?: number; gate?: 
     })) } };
   });
   registry.register(mock);
-  const { server, coordinator, jobs } = createBuildingBlocksServer({ adapters: registry });
+  const { server, coordinator, jobs } = createBuildingBlocksServer({ adapters: registry, execution });
   coordinator.profiles.register(profile);
   const [a, b] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "phase0", version: "1" });
@@ -158,6 +159,27 @@ describe("autonomous assignment", () => {
     assert.deepEqual(added, ["copy_writer_4", "copy_writer_5", "copy_writer_6"]);
     const [first, , , fourth] = sw.teams.copy.specialists;
     assert.deepEqual({ ...fourth, agent_id: first.agent_id }, first);
+  });
+
+  it("keeps the team of a run that was planned before it continues", async (t) => {
+    const { call, coordinator } = await env(t, { tasks: 6 });
+    const { swarm_id } = await call("swarm_init", base);
+    await call("swarm_plan", { swarm_id });
+    await call("swarm_spawn_team", { swarm_id });
+    const run = await call("swarm_run_autonomous", { swarm_id });
+    assert.equal(run.status, "delivered", run.failure_reason);
+    assert.equal(coordinator.getSwarm(swarm_id).teams.copy.specialists.length, 3);
+  });
+
+  it("does not show leads a command's arguments", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "phase0-ws-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const { call, mock } = await env(t, {}, { root, commands: { check: { argv: [process.execPath, "--token", "example-value"] },
+      test: { argv: [process.execPath, "t.js"], description: "Run the tests" } } });
+    await call("swarm_run_autonomous", { ...base, execution: { workspace: ".", allow: { "*": ["run_command"] } } });
+    const sent = JSON.stringify(mock.calls.map((c) => c.req));
+    assert.match(sent, /\\"commands\\":\{\\"check\\":\\"\\",\\"test\\":\\"Run the tests\\"\}/);
+    assert.ok(!sent.includes("example-value"));
   });
 
   it("spreads a wave larger than a team that can't grow instead of piling overflow on one agent", async (t) => {

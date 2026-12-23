@@ -173,7 +173,7 @@ export async function callTool(
         if (signal.aborted) throw new Error("The swarm has stopped.");
         const before = written && ws.textForDiff(file);
         const done = content === undefined ? ws.edit(file, edits, expected) : ws.write(file, content, expected);
-        written?.set(done.path, { path: done.path, before: written.get(done.path)?.before ?? before ?? null, after: ws.textForDiff(file) });
+        written?.set(done.path, { path: done.path, before: written.has(done.path) ? written.get(done.path)!.before : before ?? null, after: ws.textForDiff(file) });
         return done;
       });
       return { result, summary: { ...result }, mutated: true };
