@@ -575,7 +575,7 @@ describe("resume", () => {
       const { coordinator } = createBuildingBlocksServer({ adapters: env.registry, execution: { root: env.root, commands: {} } });
       fs.copyFileSync(env.coordinator.getSwarm(swarm_id).checkpoint_path!, env.coordinator.getSwarm(swarm_id).checkpoint_path!.replace(name, "copy-" + name));
       const after = tools(await coordinator.resumeSwarm("copy-" + name, { execution: { workspace: "app", allow: { coder: ["fs_read", "fs_write"] } } }));
-      env.coordinator.terminate(swarm_id, "Checked");
+      env.coordinator.terminateSwarm(swarm_id, "Checked");
       return [before, after];
     };
     const kept = { dev: ["fs_write"], readers: ["fs_read"] };
