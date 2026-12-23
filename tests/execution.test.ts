@@ -556,6 +556,39 @@ describe("resume", () => {
     assert.equal(fs.readFileSync(env.file("add.mjs"), "utf8"), FIXED);
   });
 
+  it("keeps a profile's tool limits under another name, another profile, and after a resume without the profile", async (t) => {
+    const env = setup(t);
+    const limited = profile();
+    const [dev] = limited.team_templates;
+    dev.specialists[0].tool_allowlist = ["fs_write"];
+    limited.team_templates.push({ ...structuredClone(dev), team_id: "readers", produces: ["notes"], specialists: [{ ...dev.specialists[0], tool_allowlist: ["fs_read"] }] });
+    Object.assign(limited, { profile_id: "limited", integration_order: ["dev", "readers"] });
+    env.coordinator.profiles.registerCustom(limited);
+    const start = async (change: (plan: any) => void) => {
+      const name = `limits-${Date.now()}-${Math.random().toString(36).slice(2)}.json`;
+      const { swarm_id, suggested_plan } = await env.coordinator.initSwarm({ ...env.init, request: "coding", profile_hint: "limited", complexity: "M", checkpoint_path: name });
+      change(suggested_plan);
+      env.coordinator.submitPlan(suggested_plan!);
+      env.coordinator.spawnTeam(swarm_id);
+      const tools = (sw: any) => Object.fromEntries(Object.values<any>(sw.teams).map((team) => [team.team_id, team.specialists[0].tool_allowlist]));
+      const before = tools(env.coordinator.getSwarm(swarm_id));
+      const { coordinator } = createBuildingBlocksServer({ adapters: env.registry, execution: { root: env.root, commands: {} } });
+      fs.copyFileSync(env.coordinator.getSwarm(swarm_id).checkpoint_path!, env.coordinator.getSwarm(swarm_id).checkpoint_path!.replace(name, "copy-" + name));
+      const after = tools(await coordinator.resumeSwarm("copy-" + name, { execution: { workspace: "app", allow: { coder: ["fs_read", "fs_write"] } } }));
+      env.coordinator.terminate(swarm_id, "Checked");
+      return [before, after];
+    };
+    const kept = { dev: ["fs_write"], readers: ["fs_read"] };
+    assert.deepEqual(await start(() => {}), [kept, kept]);
+    assert.deepEqual(await start((plan) => { plan.profile_id = "made_up"; }), [kept, kept]);
+    const renamed = { dev: ["fs_write"], helpers: [] };
+    assert.deepEqual(await start((plan) => {
+      plan.teams[1].team_id = "helpers";
+      plan.integration_order = ["dev", "helpers"];
+      plan.contracts = [];
+    }), [renamed, renamed], "Teams with that role share no tool, so an unknown one gets none.");
+  });
+
   it("takes grants from the caller, not from an edited checkpoint", async (t) => {
     const env = await saved(t);
     env.tamper((sw) => {

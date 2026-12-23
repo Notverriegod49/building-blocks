@@ -1,7 +1,7 @@
 import { connectOrder, adjustPlan, gateScope, orderProblems, type TeamChoice } from "../profiles/adjust.js";
 import { announce, instructions, lateChanges, publish, receive, updateTool, validateUpdates } from "./communication.js";
 import { canReview, reviewPolicy, recordAuthor, reviewEvidence, verifyAcceptedReview } from "./review.js";
-import type { ProducedBy } from "../types.js";
+import type { ProducedBy, ToolLimit } from "../types.js";
 import { approvers, bindApprovers, requestApproval, secured, verified, canonical } from "./approvals.js";
 import { startBranch, publishBranch, withoutBody, type Draft } from "./pull-request.js";
 import { deliveryState } from "./partial.js";
@@ -63,7 +63,7 @@ import { BudgetTracker, CallPipeline, checkEmbeddedSchemas, checkSchemaPatterns,
 import { DEFAULT_LIMITS, limitErrors, MODEL_CEILINGS, ModelRouter, normalizeSwarmConfig } from "../routing/router.js";
 import { TaskCopy, discard } from "../tools/task-workspace.js";
 import { ExecutionRuntime, publicError, type ExecutionConfig } from "../tools/workspace.js";
-import { artifactRef, callTool, grantedTools, toolsForTask, validateGrants, type TaskTools } from "../tools/specialist-tools.js";
+import { artifactRef, callTool, grantedTools, profileToolLimits, toolLimit, toolsForTask, validateGrants, type TaskTools } from "../tools/specialist-tools.js";
 import { checkProblem, describeEvidence, freshEvidence, runChecks } from "./gate-checks.js";
 import { isDeepStrictEqual } from "node:util";
 import { getAutonomyState } from "./autonomy-runtime.js";
@@ -567,6 +567,7 @@ export class SwarmCoordinator {
       plan_requirements: structuredClone({
         floor: profile?.min_staffing?.[classification.complexity],
         gates: requiredGates,
+        tool_limits: profileToolLimits(profile),
       }),
       reference_material: input.reference_material ?? [],
       constraints: input.constraints,
@@ -696,13 +697,25 @@ export class SwarmCoordinator {
       const errors = missingRequiredGates(sw.blackboard.plan, trusted, this.isAutonomousSwarm(sw), secured(sw));
       if (errors.length) throw new Error(`The checkpoint's plan doesn't match the authorized settings: ${errors.join(" ")}`);
     }
-    const planProfile = sw.blackboard.plan?.profile_id ? this.profiles.get(sw.blackboard.plan.profile_id) : profile;
+    const limits = this.toolLimits(sw);
+    // Older checkpoints don't hold the limits of a custom profile that is missing now. Keep the tools they had.
+    const unknown = !requires_meta_prompt && !profile && !sw.plan_requirements.tool_limits;
     for (const team of Object.values(sw.teams)) {
       const source = sw.blackboard.plan?.teams.find((t) => t.team_id === team.team_id)?.like ?? team.team_id;
       for (const agent of team.specialists) {
-        agent.tool_allowlist = grantedTools(sw, agent.role_id, roleTools(planProfile, source, agent.role_id));
+        agent.tool_allowlist = grantedTools(sw, agent.role_id, unknown ? agent.tool_allowlist : toolLimit(limits, source, agent.role_id));
       }
     }
+  }
+
+  /**
+   * Every set of tool limits that applies: the ones recorded at the start, those of the same profile now,
+   * and those of the profile a plan names. Naming another profile, or losing one, can't lift a limit.
+   */
+  private toolLimits(sw: SwarmRecord): (ToolLimit[] | undefined)[] {
+    const { profile_id, requires_meta_prompt } = sw.classification;
+    const profiles = new Set([requires_meta_prompt ? undefined : profile_id, sw.blackboard.plan?.profile_id]);
+    return [sw.plan_requirements?.tool_limits, ...[...profiles].map((id) => profileToolLimits(id === undefined ? undefined : this.profiles.get(id)))];
   }
 
   private prepareExecution(input: ExecutionInput, profileGates: AcceptanceGate[], except?: string): SwarmExecution {
@@ -1040,6 +1053,7 @@ export class SwarmCoordinator {
       lead_prompt: string;
     }> = [];
 
+    const limits = this.toolLimits(sw);
     for (const pt of targetTeams) {
       const state = sw.teams[pt.team_id];
       const tmpl = findTeamTemplate(profile, pt.like ?? pt.team_id);
@@ -1047,7 +1061,7 @@ export class SwarmCoordinator {
       const specialists: AgentInstance[] = [];
       for (const group of pt.specialists) {
         const sTmpl = tmpl?.specialists.find((s) => s.role_id === group.role_id);
-        const allowed = roleTools(profile, pt.like ?? pt.team_id, group.role_id);
+        const allowed = toolLimit(limits, pt.like ?? pt.team_id, group.role_id);
         for (let i = 1; i <= group.count; i++) {
           const agentId = `${pt.team_id}_${group.role_id}_${i}`;
           const assignedModel = sw.config.model_selection === "assisted" ? group.model : undefined;
@@ -1069,7 +1083,7 @@ export class SwarmCoordinator {
             model_hint: sTmpl?.model_hint,
             assigned_model: assignedModel,
             resolved_alias: resolvedAlias,
-            tool_allowlist: sw.execution ? grantedTools(sw, group.role_id, allowed) : allowed ?? [],
+            tool_allowlist: sw.execution ? grantedTools(sw, group.role_id, allowed) : sTmpl?.tool_allowlist ?? allowed ?? [],
             system_prompt: "",
             status: "idle",
           });
@@ -3633,20 +3647,6 @@ function rosterErrors(plan: SwarmPlan): string[] {
     }
   }
   return errors;
-}
-
-/**
- * A role's tool limit. A team the profile doesn't know, such as a renamed one,
- * gets only what every team with that role may use, so a new name can't lift a limit.
- */
-function roleTools(profile: RoleProfile | undefined, teamId: string, roleId: string): string[] | undefined {
-  const role = findTeamTemplate(profile, teamId)?.specialists.find((s) => s.role_id === roleId);
-  if (role || !profile) return role?.tool_allowlist;
-  const limits = [...profile.team_templates, ...profile.cross_cutting_teams].flatMap((t) => t.specialists)
-    .flatMap((s) => s.role_id === roleId && s.tool_allowlist?.length ? [s.tool_allowlist] : []).sort((a, b) => a.length - b.length);
-  const shared = limits[0]?.filter((tool) => limits.every((list) => list.includes(tool)));
-  // An empty list would mean no limit at all.
-  return shared?.length ? shared : limits[0];
 }
 
 function findTeamTemplate(profile: RoleProfile | undefined, teamId: string) {
