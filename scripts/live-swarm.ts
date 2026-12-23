@@ -6,10 +6,12 @@
  *
  * Add --scenario same-file for a smaller run: two agents fix different functions
  * in one file at the same time, each in a private copy that merges on acceptance.
+ * The result also becomes a branch in a throwaway repository, with a PR description.
  *
  * --input and --output are the model's prices per million tokens. The store team
  * picks new names that the client team needs, so somebody has to speak up.
  */
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -77,7 +79,7 @@ const PROFILE: RoleProfile = {
   min_staffing: { S: floor, M: floor, L: floor, XL: floor },
 };
 
-interface Scenario { files: Record<string, string>; request: string; profile: RoleProfile; roles: string[]; isolation?: "task" }
+interface Scenario { files: Record<string, string>; request: string; profile: RoleProfile; roles: string[]; isolation?: "task"; pull_request?: { branch: string } }
 const TEXT_FILES = {
   "text.mjs": `/** Lowercase words joined by single hyphens, with none at either end. */
 export function slugify(text) {
@@ -106,7 +108,7 @@ const FLOOR = { min_teams: 1, min_specialists: 2 };
 export const SCENARIOS: Record<string, Scenario> = {
   teams: { files: FILES, request: REQUEST, profile: PROFILE, roles: ["store_coder", "client_coder"] },
   "same-file": {
-    files: TEXT_FILES, roles: ["text_coder"], isolation: "task",
+    files: TEXT_FILES, roles: ["text_coder"], isolation: "task", pull_request: { branch: "swarm/live" },
     request: `Fix both functions in text.mjs so they match their comments. Give each function to a different developer. They work at the same time, each in a private copy, and the runtime merges accepted work.
 Each developer changes only their own function and leaves the rest of the file exactly as it is. Don't edit test.mjs. The "test" command reports each function separately, so in a private copy the other function still fails. That is expected.`,
     profile: { ...PROFILE, profile_id: "live_same_file", keywords: ["text"], team_templates: [TEXT_TEAM], integration_order: ["text"],
@@ -157,6 +159,14 @@ export async function liveSwarm(entry: ModelEntry, price: { input: number; outpu
   fs.mkdirSync(app);
   for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(app, name), text);
   try {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: app, encoding: "utf8", stdio: "pipe" }).trim();
+    if (scenario.pull_request) {
+      git("init", "-q");
+      git("config", "user.name", "Live swarm");
+      git("config", "user.email", "swarm@example.invalid");
+      git("add", ".");
+      git("-c", "commit.gpgSign=false", "commit", "-qm", "Add text helpers");
+    }
     const { registry } = createDefaultAdapterRegistry();
     const { wrapped, usage } = dollarCap(adapter ?? registry.get(entry.provider)!, price, cap);
     registry.register(wrapped);
@@ -170,7 +180,7 @@ export async function liveSwarm(entry: ModelEntry, price: { input: number; outpu
       init: {
         models: { live: capped(entry, 0).entry }, model_bindings: { tiers: { orchestrator: "live", team_lead: "live", specialist: "live" } },
         budgets: { token_budget_total: 2_000_000 },
-        execution: { workspace: "app", allow: Object.fromEntries(scenario.roles.map(role => [role, tools])), isolation: scenario.isolation,
+        execution: { workspace: "app", allow: Object.fromEntries(scenario.roles.map(role => [role, tools])), isolation: scenario.isolation, pull_request: scenario.pull_request,
           required_gates: [{ gate_id: "tests_pass", owner: "orchestrator", criteria: ["The test command passes"], check: { type: "command", command: "test" } }] },
       },
     });
@@ -184,7 +194,8 @@ export async function liveSwarm(entry: ModelEntry, price: { input: number; outpu
     return {
       status: run.status, failure_reason: run.failure_reason, seconds: Math.round((Date.now() - started) / 1000),
       dollars: Number(usage.spent.toFixed(3)), calls: usage.calls, input_tokens: usage.input, output_tokens: usage.output,
-      independent_test: independent, test_file_unchanged: testUnchanged, contracts: Object.values(sw.blackboard.contracts),
+      independent_test: independent, pull_request: run.pull_request,
+      branch_log: run.pull_request?.commit && git("log", "--stat", "--format=%s%n%b", "HEAD.." + run.pull_request.commit), test_file_unchanged: testUnchanged, contracts: Object.values(sw.blackboard.contracts),
       messages: (sw.updates ?? []).map(u => ({ kind: u.kind, from: u.from, to: u.to, body: u.body, at: u.at - started,
         read_by: tasks.filter(t => t.update_receipts?.includes(u.id)).map(t => t.agent_id) })),
       dropped: sw.events.filter(e => e.type === "update_dropped").map(e => e.payload),

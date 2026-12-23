@@ -209,7 +209,7 @@ git push -u origin swarm/cents
 gh pr create --head swarm/cents --title "Hold prices in cents" --body-file body.md
 ```
 
-**If the branch can't be created,** the delivery still stands and `pull_request.problem` says why. Reasons include a base that moved, no changes, a protected file such as `.env`, a missing Git identity, or text that looks like a secret in a changed file. The message names the file and never shows the value. A test fixture with a fake key also counts. Fix the cause and call `swarm_merge` again with the same swarm ID, including for autonomous runs. The files must still match any earlier attempt. After a restart, resume with the same `execution` settings first. A partial delivery never creates a branch.
+**If the branch can't be created,** the delivery still stands and `pull_request.problem` says why. Reasons include a base that moved, no changes, a protected file such as `.env`, a missing Git identity, or text that looks like a secret in a changed file. The message names the file and never shows the value. A test fixture with a fake key also counts. For a problem outside the files, such as the Git identity, fix it and call `swarm_merge` again with the same swarm ID. This works for autonomous runs too. After a restart, resume with the same `execution` settings first. If a file has to change, commit the work yourself, because the server only commits what the checks saw. A partial delivery never creates a branch.
 
 The secret check only knows common formats. Read the diff before you push.
 
