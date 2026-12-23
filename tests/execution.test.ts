@@ -290,12 +290,13 @@ describe("autonomous work with executable gates", () => {
   });
 
   it("shows a blocker that arrived with the report before accepting it", async (t) => {
-    const seen: string[] = [];
+    const seen: string[] = [], turns: number[] = [];
     const env = setup(t, (req, turn, task) => {
       const sw = env.coordinator.getSwarm(env.coordinator.listSwarms()[0]);
       const me = sw.tasks[task], peer = Object.values(sw.tasks).find((other) => other !== me)!;
       if (me.spec.objective === "Part 1") return submit();
       seen.push(JSON.stringify(req.messages));
+      turns.push(turn);
       if (turn > 1) return submit();
       // The teammate speaks up while this reply is being written.
       (env.coordinator as any).sendUpdate(sw, peer, { kind: "blocker", to: me.agent_id, body: "stop using add" });
@@ -304,6 +305,7 @@ describe("autonomous work with executable gates", () => {
     fs.writeFileSync(env.file("add.mjs"), FIXED);
     const run = await env.auto();
     assert.equal(run.status, "delivered", run.failure_reason ?? "");
+    assert.deepEqual(turns.slice(0, 2), [1, 2]);
     assert.ok(!seen[0].includes("stop using add") && seen[1].includes("stop using add"));
   });
 
