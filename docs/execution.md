@@ -95,7 +95,7 @@ Without `allow`, every specialist gets the three read-only tools. A role entry r
 | Tool | What it does |
 |---|---|
 | `fs_list`, `fs_read`, `fs_search` | Browse and read text files up to 2 MiB. |
-| `fs_write` | Create a file, or replace one in full. Replacing needs the hash from the latest read, so specialists can't silently overwrite each other. |
+| `fs_write` | Change exact pieces of a file, create one, or replace one in full. An edit applies only if its text matches one place, and either all edits of a call apply or none. Replacing a whole file needs the hash from the latest read, so specialists can't silently overwrite each other. |
 | `run_command` | Run a configured command. Commands and writes take turns. |
 | `artifact_read` | Read a long upstream deliverable in full. Offered in any swarm when a task's inputs include an `artifact_ref`. |
 

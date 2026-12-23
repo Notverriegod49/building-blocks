@@ -14,6 +14,7 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 - Teams that split the same kind of work [share decisions and warnings](docs/communication.md#routing-and-timing), and peers in different teams see when they touch the same file.
 - Leads see what the other teams own, and the code map puts a team's own files and their imports first.
 - Authors' assumptions and notes reach their reviewer and the orchestrator, which now sees what each accepted task did when it judges the gates.
+- `fs_write` accepts `edits`, so a specialist sends only what changes instead of the whole file.
 - `swarm_init` returns `advice` when a single agent would probably do.
 
 - A [swarm panel inside the chat](README.md#watch-a-swarm-live) for clients that support MCP Apps. The browser page opens only if no panel appears.
