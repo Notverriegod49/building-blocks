@@ -60,6 +60,26 @@ File tools refuse paths that leave the workspace, including through links. They 
 
 File contents that a specialist reads are sent to its model provider. Specialists with workspace tools need a model that supports tool calling.
 
+### Separate task workspaces
+
+Set `"isolation": "task"` inside `execution` on `swarm_init` or `swarm_run_autonomous`. Repeat it on resume. The default is `"shared"`. Task mode requires a writable checkpoint directory. Both entry points choose a checkpoint if you omit the name. Keep checkpoints outside the project.
+
+A specialist with write or command access gets a copy on its first workspace call. The server locks main while copying. Commands in separate copies can run together. Read-only grants use main. Provider retries and explicit retries of interrupted tasks start fresh. A normal reviewer revision keeps the copy.
+
+- Use regular files and directories. Each snapshot allows 20,000 files and 256 MiB. Links and special files can stop a task. Copies skip Git metadata, all `.env` variants, `.building-blocks-checkpoints` and dependency trees. Only file contents merge. Mode-only changes, empty directories and file-to-directory replacements are unsupported.
+- The top-level `node_modules` is linked for commands. File tools cannot follow it. Install dependencies beforehand. Commands can change shared dependencies, other tasks and main with your user permissions. **This is not a sandbox.** Private routing does not keep merged files secret from other workspace users.
+- The server uses `bb-task-<uuid>` directories in the OS temporary directory, outside the execution root. Keep them and the checkpoint on the same host until recovery finishes. Base files use content hashes and copy-on-write where supported. Budget disk space for each active copy, base and staged changes.
+
+Reviewers get up to 64 changed paths from the runtime, including command edits and deletions. The server compares the submitted files with their base and current main under the main lock. It skips identical results. For concurrent UTF-8 edits it runs standalone `git merge-file` with fixed arguments and user configuration disabled. Git must be on PATH for these merges. This preserves line endings and needs no repository.
+
+Any conflict stops the whole plan before installation. Overlapping edits, competing binary edits, different creations and delete versus edit go back to the author. The review keeps its original verdict and lists up to 12 conflicts in `merge_conflicts`. The author must reapply **all** intended edits to a fresh copy. The normal review limit and escalation apply.
+
+A clean plan installs in acceptance order before dependents start. Each merge advances the workspace revision. Gates, combined change review and approvals use main. Combined review uses the bounded merge paths in task mode. Missing or omitted files can make it incomplete.
+
+The checkpoint identifies a saved merge plan. Resume with the same grants to finish interrupted installs. Installation uses local hard links, temporary sibling files and per-file receipts. Outside programs may see intermediate states. Keep other writers out. Unexpected changes during installation can block recovery and require manual reconciliation. Preserve the task directory and any `.bb-task-*` backups. Missing temporary data, a failed disk or a lost checkpoint can prevent recovery.
+
+The server removes completed copies and reports unmerged work at shutdown. It leaves uncertain copies alone, including those with a `running` marker after a crash. Check for live processes before removing leftovers.
+
 ## 3. Executable gates
 
 A gate with a `check` is decided by the server. A model or host can't pass it by saying so, but an explicit `passed: false` still fails it.
@@ -197,10 +217,9 @@ Pass the same `execution` settings to `swarm_resume` again. The server doesn't t
 
 ## Limits
 
-- Specialists in a swarm share one workspace. There's no per-task isolation, branch or merge step yet.
+- Shared mode has one command queue and one set of files. Retries in that mode see earlier edits.
 - There are no CPU, memory or network limits.
 - A command that leaves a process running fails, and its workspace stays locked until you stop that process and restart the server. On Windows, the server can't detect a leftover process that has also closed its output.
-- A task retried after a provider error starts again with the files its earlier attempt changed.
 - Automated tests use mock models and stubbed provider responses. Tool use has been tried live only with `gemini-4-neon`, in the [small swarm](communication.md#live-runs) and earlier checks.
 
 ### Output limits

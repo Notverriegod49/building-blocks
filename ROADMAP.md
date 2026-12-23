@@ -26,7 +26,7 @@ Code comes first. The other built-in profiles stay, but new work is judged by wh
 | Phase | Outcome | Status |
 |---|---|---|
 | [0. Hygiene](#phase-0-hygiene) | Runs explain their failures and save their progress | ✅ Built, not yet tested on real providers |
-| [1. Execution](#phase-1-execution) | Specialists can read, write, build and test | 🔨 Core done, isolation and merging later |
+| [1. Execution](#phase-1-execution) | Specialists can read, write, build and test | 🔨 Task copies and merging available. Containers remain open |
 | [2. Verification and trust](#phase-2-verification-and-trust) | Gates rest on evidence, not a model's claim | 🔨 Current phase |
 | [Communication](#communication-at-scale) | Hundreds of agents share context cheaply | C1–C5 implemented, mock tested |
 | [Review](#review-to-pr-ready-code) | The whole change is consistent and ready for a PR | Combined review mock tested. PR assembly remains open. |
@@ -42,7 +42,7 @@ Code comes first. The other built-in profiles stay, but new work is judged by wh
 Done: security hardening, the first efficiency changes, safer failure handling, independent review and incremental checkpoints.
 
 1. **Cheaper context and proactive communication** (C1 to C5), with the benchmark that measures both.
-2. **Isolated workspaces and merging** (1.2, 1.4). Reviewing a whole change needs one combined change to look at.
+2. **Container isolation** (1.2). Task copies and acceptance-time merging are available.
 3. **Measure review quality** (R6) with live models on planted defects.
 4. **PR-ready output** (R5) and [verified approvals](docs/approvals.md) (2.3).
 5. **A code migration profile** (6.1) as the first flagship.
@@ -76,10 +76,10 @@ Done: security hardening, the first efficiency changes, safer failure handling, 
 |---|---|
 | 1.1 Tool runtime: scoped file access and operator-configured commands, granted per role | ✅ See the [execution guide](docs/execution.md) |
 | 1.1 Git tools, and calling other MCP servers | 🗓️ |
-| 1.2 A separate workspace per task, with optional container isolation | 🗓️ |
+| 1.2 [Separate task workspaces](docs/execution.md#separate-task-workspaces) | ✅ Opt in. Containers remain open |
 | 1.3 Full upstream deliverables by `artifact_ref` | ✅ |
 | 1.3 On-disk artifact store with retention rules | 🗓️ |
-| 1.4 Merge workspaces in `integration_order` and route conflicts to a resolver | 🗓️ |
+| 1.4 Merge before acceptance and return conflicts to the author | ✅ |
 
 **Done when** a swarm can change several modules of a small repository in parallel and produce a merged result that builds, with no copy-pasting.
 
@@ -147,7 +147,7 @@ Autonomous runs can [review accepted work together](docs/execution.md#combined-c
 | R2 Review each team's combined work for consistent naming, patterns, error handling and duplicated code | Mock tested |
 | R3 Review the whole change with separate passes for correctness, security, tests and consistency | Mock tested |
 | R4 Record each finding with its file, line, severity and evidence, confirm it, send it to the author and check the fix | Mock tested |
-| R5 Produce a branch with clean commits, a PR description and the evidence behind it | ⏭️ Needs Git tools (1.1) and merging (1.4) |
+| R5 Produce a branch with clean commits, a PR description and the evidence behind it | ⏭️ Needs Git tools (1.1) |
 | R6 A benchmark of planted defects, including ones that only show up across teams | Cross-team harness mock tested. Two small live runs, larger changes unmeasured. |
 
 Reviewers get the repository's own conventions and the relevant contracts. A clean review never replaces a passing build and test run.
@@ -249,6 +249,6 @@ The package version is already past 1.0, so this milestone is called **Platform 
 |---|---|
 | Who comes first: individual developers, or teams sharing a service? | Phase 4 |
 | How are approvers authenticated on a local machine? | [Signed decisions](docs/approvals.md) |
-| What isolates workspaces by default: git worktrees, containers or microVMs? | 1.2 |
+| Which container runtime should isolate commands? | 1.2 |
 | Is GPL-3.0 intended for the library, or should it be more permissive? | 6.3 |
 | Is code migration the right first flagship? | 6.1 |
