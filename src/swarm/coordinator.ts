@@ -1,3 +1,4 @@
+import { adjustPlan, type TeamChoice } from "../profiles/adjust.js";
 import { announce, instructions, lateChanges, publish, receive, updateTool, validateUpdates } from "./communication.js";
 import { canReview, reviewPolicy, recordAuthor, reviewEvidence, verifyAcceptedReview } from "./review.js";
 import type { ProducedBy } from "../types.js";
@@ -423,6 +424,8 @@ export class SwarmCoordinator {
     orchestrator_prompt: string;
     meta_prompt?: string;
     suggested_plan?: SwarmPlan;
+    /** Said only when a swarm is probably not worth its tokens. */
+    advice?: string;
     data_disclosure: Record<string, string[]>;
     warnings: string[];
     limits: SwarmLimits;
@@ -480,7 +483,7 @@ export class SwarmCoordinator {
     }
 
     const swarmId = shortId("sw");
-    const classification = this.profiles.classify(input.request, input.profile_hint, input.complexity ?? "auto");
+    const classification = this.profiles.classify(input.request, input.profile_hint, input.complexity ?? "auto", Boolean(input.execution));
     const profile = classification.requires_meta_prompt ? undefined : this.profiles.get(classification.profile_id);
 
     const execution = input.execution ? this.prepareExecution(input.execution, profile?.acceptance_gates ?? []) : undefined;
@@ -600,23 +603,8 @@ export class SwarmCoordinator {
     this.logDecision(record, "orchestrator", "classification", `Classified as ${classification.profile_id} (${classification.complexity})`, classification.rationale);
     this.emit(record, "swarm_initialized", { classification, data_disclosure: disclosure });
 
-    let suggestedPlan: SwarmPlan | undefined;
-    let metaPrompt: string | undefined;
-    if (profile) {
-      suggestedPlan = this.profiles.buildSuggestedPlan(
-        swarmId,
-        profile,
-        input.request,
-        classification.complexity,
-        limits.max_teams,
-        limits.max_specialists_per_team,
-        input.constraints?.must_include_teams,
-        input.constraints?.must_exclude_teams
-      );
-      suggestedPlan.gates.push(...structuredClone(execution?.required_gates ?? []));
-    } else {
-      metaPrompt = buildUnknownDomainMetaPrompt(input.request);
-    }
+    const suggestedPlan = this.suggestedPlan(record);
+    const metaPrompt = profile ? undefined : buildUnknownDomainMetaPrompt(input.request);
 
     this.checkpoint(record);
 
@@ -627,10 +615,31 @@ export class SwarmCoordinator {
       orchestrator_prompt: orchPrompt,
       meta_prompt: metaPrompt,
       suggested_plan: suggestedPlan,
+      ...(classification.profile_id === "code_change" && classification.complexity === "S" ? {
+        advice: "This looks like one small change. A single agent usually makes it for fewer tokens than a swarm. A swarm still helps if you want a separate reviewer or a cheaper model to do the work.",
+      } : {}),
       data_disclosure: disclosure,
       warnings,
       limits,
     };
+  }
+
+  /** The plan the profile suggests for this swarm. The same swarm always gets the same one. */
+  suggestedPlan(sw: SwarmRecord): SwarmPlan | undefined {
+    const { profile_id, complexity, requires_meta_prompt } = sw.classification;
+    const profile = requires_meta_prompt ? undefined : this.profiles.get(profile_id);
+    if (!profile) return undefined;
+    const plan = this.profiles.buildSuggestedPlan(sw.swarm_id, profile, sw.request, complexity,
+      sw.limits.max_teams, sw.limits.max_specialists_per_team, sw.constraints?.must_include_teams, sw.constraints?.must_exclude_teams);
+    plan.gates.push(...structuredClone(sw.execution?.required_gates ?? []));
+    return plan;
+  }
+
+  /** The suggested plan, limited to the listed teams when there are any. */
+  planFromSuggestion(swarmId: string, teams?: TeamChoice[]): SwarmPlan {
+    const plan = this.suggestedPlan(this.getSwarm(swarmId));
+    if (!plan) throw new Error("This swarm has no suggested plan. Send a complete plan.");
+    return teams ? adjustPlan(plan, teams) : plan;
   }
 
   reviewWorkspace(sw: SwarmRecord) {
@@ -688,7 +697,7 @@ export class SwarmCoordinator {
     }
     const planProfile = sw.blackboard.plan?.profile_id ? this.profiles.get(sw.blackboard.plan.profile_id) : profile;
     for (const team of Object.values(sw.teams)) {
-      const template = findTeamTemplate(planProfile, team.team_id);
+      const template = findTeamTemplate(planProfile, team.team_id, team.specialists);
       for (const agent of team.specialists) {
         agent.tool_allowlist = grantedTools(sw, agent.role_id, template?.specialists.find((s) => s.role_id === agent.role_id)?.tool_allowlist);
       }
@@ -1021,7 +1030,7 @@ export class SwarmCoordinator {
 
     for (const pt of targetTeams) {
       const state = sw.teams[pt.team_id];
-      const tmpl = findTeamTemplate(profile, pt.team_id);
+      const tmpl = findTeamTemplate(profile, pt.team_id, pt.specialists);
 
       const specialists: AgentInstance[] = [];
       for (const group of pt.specialists) {
@@ -3613,10 +3622,10 @@ function rosterErrors(plan: SwarmPlan): string[] {
   return errors;
 }
 
-function findTeamTemplate(profile: RoleProfile | undefined, teamId: string) {
+/** A team's template. A team copied under another ID is known by its roles, and keeps their tool limits. */
+function findTeamTemplate(profile: RoleProfile | undefined, teamId: string, roles: { role_id: string }[]) {
   if (!profile) return undefined;
-  return (
-    profile.team_templates.find((t) => t.team_id === teamId) ??
-    profile.cross_cutting_teams.find((t) => t.team_id === teamId)
-  );
+  const templates = [...profile.team_templates, ...profile.cross_cutting_teams];
+  return templates.find((t) => t.team_id === teamId) ??
+    (roles.length ? templates.find((t) => roles.every((r) => t.specialists.some((s) => s.role_id === r.role_id))) : undefined);
 }

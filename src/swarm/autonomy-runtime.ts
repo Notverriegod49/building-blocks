@@ -1,3 +1,4 @@
+import { TEAM_CHOICES_SCHEMA, type TeamChoice } from "../profiles/adjust.js";
 import { brief } from "../prompts/assembler.js";
 import crypto from "node:crypto";
 import { planJsonSchema } from "./plan-schema.js";
@@ -459,7 +460,8 @@ const MESSAGE_SCHEMA: JSONSchema = {
 export const ORCHESTRATOR_PLAN_SCHEMA: JSONSchema = {
   type: "object",
   properties: {
-    action: { type: "string", enum: ["approve_suggested", "submit_plan", "abort"] },
+    action: { type: "string", enum: ["approve_suggested", "adjust_suggested", "submit_plan", "abort"] },
+    teams: TEAM_CHOICES_SCHEMA,
     plan: planJsonSchema,
     rationale: { type: "string" },
     messages: { type: "array", items: MESSAGE_SCHEMA },
@@ -567,7 +569,8 @@ export const PR_INTEGRATION_SCHEMA: JSONSchema = {
 };
 
 export interface OrchestratorPlanDecision {
-  action: "approve_suggested" | "submit_plan" | "abort";
+  action: "approve_suggested" | "adjust_suggested" | "submit_plan" | "abort";
+  teams?: TeamChoice[];
   plan?: Record<string, unknown>;
   rationale: string;
   messages?: Array<{ to: string; body: string; subject?: string }>;

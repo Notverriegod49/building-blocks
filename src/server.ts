@@ -30,13 +30,14 @@ function deliveryResult(final: FinalDeliverable, mode: "full" | "summary" | unde
   return jsonText({ ...metadata, pull_request: withoutBody(metadata.pull_request), checkpoint_path, ...finalLink(final.swarm_id, final) });
 }
 
+/** Models read these results, so there is no indentation to pay for. */
 function jsonText(data: unknown) {
-  return { content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] };
+  return { content: [{ type: "text" as const, text: JSON.stringify(data) }] };
 }
 
 function errorResult(err: unknown) {
   const msg = err instanceof Error ? err.message : String(err);
-  return { isError: true, content: [{ type: "text" as const, text: JSON.stringify({ error: msg }, null, 2) }] };
+  return { isError: true, content: [{ type: "text" as const, text: JSON.stringify({ error: msg }) }] };
 }
 
 const FamilySchema = z.string().trim().min(1).optional();
@@ -87,6 +88,15 @@ const BudgetsSchema = z
   .describe(
     "Budget limits (token_budget_total, cost_ceiling, cost_units, per_provider). Optional conservative: true with worst_case_output_tokens (finite number >= 1) opts into no-shrink worst-case admission on every provider call; invalid combinations are rejected before any call. Options persist in checkpoints and are restored on swarm_resume."
   );
+
+const TeamChoiceInput = z.object({
+  team_id: z.string().describe("A suggested team, or a new ID"),
+  like: z.string().optional().describe("For a new ID: the suggested team whose lead and roles it copies"),
+  mandate: z.string().optional(),
+  owns: z.array(z.string()).optional().describe("Paths or topics"),
+  specialists: z.number().int().positive().optional().describe("Total, spread over its roles"),
+  after: z.array(z.string()).optional().describe("Teams whose accepted work it needs first"),
+});
 
 /** Shape and defaults for swarm_plan. swarm_validate_plan applies the same ones. */
 const PlanInput = z.object({
@@ -320,16 +330,27 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     "swarm_plan",
     {
       description:
-        "Submit and validate a SwarmPlan (teams, specialist counts, interface contracts, integration order, gates, style guide). Validates assisted-mode model pool membership, budget ceiling, constraints, and staffing adequacy.",
+        "Validate and install the swarm's plan. To use the suggested plan, send only swarm_id. To resize it, add teams: contracts, gates and order follow by themselves. Send plan, a complete SwarmPlan, only when neither fits.",
       inputSchema: {
-        plan: PlanInput,
+        swarm_id: z.string().optional().describe("Swarm whose suggested plan to use"),
+        teams: z.array(TeamChoiceInput).min(1).optional().describe("Every team to use. Suggested teams you leave out are dropped."),
+        plan: PlanInput.optional(),
         strict_staffing: z.boolean().optional().describe("If true, reject plans below the profile's recommended minimum team/specialist count"),
       },
     },
     async (args) => {
       try {
-        const res = coordinator.submitPlan(args.plan as unknown as SwarmPlan, { strict_staffing: args.strict_staffing });
-        return jsonText(res);
+        const opts = { strict_staffing: args.strict_staffing };
+        if (args.plan) {
+          if (args.teams || (args.swarm_id && args.swarm_id !== args.plan.swarm_id)) {
+            return errorResult("Send either plan, or swarm_id with optional teams.");
+          }
+          return jsonText(coordinator.submitPlan(args.plan as unknown as SwarmPlan, opts));
+        }
+        if (!args.swarm_id) return errorResult("Send swarm_id to use the suggested plan, or a complete plan.");
+        const { plan, ...res } = coordinator.submitPlan(coordinator.planFromSuggestion(args.swarm_id, args.teams), opts);
+        // The caller has seen the suggested plan. Repeat only what changed.
+        return jsonText(args.teams ? { ...res, teams: plan.teams, contracts: plan.contracts, integration_order: plan.integration_order } : res);
       } catch (e) {
         return errorResult(e);
       }

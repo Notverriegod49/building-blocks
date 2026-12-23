@@ -31,6 +31,7 @@ import type {
 } from "../types.js";
 import { SwarmAdapterError } from "../types.js";
 import type { BudgetTracker } from "../routing/pipeline.js";
+import { adjustPlan } from "../profiles/adjust.js";
 import { scalePlanStaffing, type StaffingTargets } from "../profiles/staffing.js";
 import { brief, buildModelCatalogText, DELIVERABLE_RULE, withoutHostTools } from "../prompts/assembler.js";
 import { references, unknownReference } from "./reference.js";
@@ -819,22 +820,7 @@ async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffin
   if (!orchestrator) throw new Error("Swarm has no orchestrator instance.");
 
   let plan = suggestedPlan;
-  if (!plan && !sw.classification.requires_meta_prompt) {
-    const profile = coordinator.profiles.get(sw.classification.profile_id);
-    if (profile) {
-      plan = coordinator.profiles.buildSuggestedPlan(
-        sw.swarm_id,
-        profile,
-        sw.request,
-        sw.classification.complexity,
-        sw.limits.max_teams,
-        sw.limits.max_specialists_per_team,
-        sw.constraints?.must_include_teams,
-        sw.constraints?.must_exclude_teams
-      );
-      plan.gates.push(...structuredClone(sw.execution?.required_gates ?? []));
-    }
-  }
+  plan ??= coordinator.suggestedPlan(sw);
   if (plan && staffing && (staffing.target_teams || staffing.target_specialists)) {
     const scaled = scalePlanStaffing(plan, staffing, sw.limits);
     plan = scaled.plan;
@@ -842,6 +828,18 @@ async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffin
   }
 
   const mail = collectMailWindow(sw, orchestrator.agent_id, state.mailbox_cursors);
+  // One team for a small job leaves nothing to decide. Its lead still sees the files before splitting the work.
+  if (plan?.profile_id === "code_change" && plan.teams.length === 1 && plan.complexity === "S" && !mail.messages.length && sw.config.model_selection !== "assisted" &&
+      (staffing?.target_teams ?? 1) === 1) {
+    try {
+      internals.validatePlan(sw, plan, ctx.opts, true);
+      installAutonomousPlan(ctx, plan, "approve_suggested", "Small job for one team, so no planning call was needed.");
+      return;
+    } catch (e) {
+      if (!(e instanceof InvalidDecision)) throw e;
+    }
+  }
+  let chosen: SwarmPlan | undefined;
   const pool = coordinator.router.getApprovedPool(sw.config);
   const project = await mapFor(ctx);
   const decision = await reasoningCall<OrchestratorPlanDecision>(
@@ -850,8 +848,11 @@ async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffin
     decisionUserText(
       "PLAN",
       [
-        "Plan this swarm. approve_suggested accepts the suggested plan as-is; submit_plan supplies a complete SwarmPlan; abort stops the run.",
-        "Staff enough teams and specialists for the complexity. Keep interface contracts and acceptance gates (including requires_human gates).",
+        "Plan this swarm with the fewest teams that can work side by side. Every team costs planning and review calls. An extra specialist costs nothing until its lead gives it a task.",
+        ...(plan ? [
+          "Actions: approve_suggested takes the suggested plan as it is. adjust_suggested keeps its contracts and gates and changes the teams. submit_plan replaces it with a complete SwarmPlan, which is rarely needed. abort stops the run.",
+          "For adjust_suggested, set teams to every team to use. team_id is a suggested team, or a new one with like set to the suggested team it copies. Optional: mandate, owns (paths or topics), specialists (total), after (team_ids whose accepted work it needs). Split by parts of the work that can change separately, and leave out teams this mission doesn't need.",
+        ] : ["Actions: submit_plan supplies a complete SwarmPlan. abort stops the run."]),
         ...(sw.reference_material?.length ? ["reference_material holds texts the user supplied with the mission. Team leads get them too, and choose which ones each specialist gets."] : []),
         ...(project ? [MAP_NOTE + ". Give teams mandates that match how it is divided."] : []),
       ],
@@ -863,6 +864,8 @@ async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffin
         classification: sw.classification,
         limits: { ...sw.limits, token_budget_total: coordinator.getBudget(sw.swarm_id).token_budget_total },
         suggested_plan: plan ?? null,
+        minimum_staffing: ctx.opts.strict_staffing ? sw.plan_requirements?.floor : undefined,
+        staffing_targets: staffing,
         required_gates: plan ? undefined : sw.plan_requirements?.gates,
         requires_meta_prompt: sw.classification.requires_meta_prompt,
         minimum_gate_trust: sw.config.minimum_gate_trust,
@@ -873,25 +876,32 @@ async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffin
     ),
     ORCHESTRATOR_PLAN_SCHEMA, d => {
       if (d.action === "abort") return;
-      const candidate = d.action === "approve_suggested" ? plan : d.plan as unknown as SwarmPlan;
-      if (!candidate) throw new InvalidDecision("No suggested plan. Use submit_plan.", "plan");
+      const candidate = d.action === "submit_plan" ? d.plan as unknown as SwarmPlan
+        : d.action === "adjust_suggested" && plan ? adjustPlan(plan, d.teams ?? []) : plan;
+      if (!candidate) throw new InvalidDecision("Use submit_plan with a complete plan.", "plan");
       restoreRequiredGates(candidate, sw.plan_requirements?.gates ?? []);
       internals.validatePlan(sw, candidate, ctx.opts, true);
+      chosen = candidate;
     }
   );
   markMailConsumed(sw, orchestrator.agent_id, state.mailbox_cursors, mail);
   saveAutonomyState(sw, state, internals);
   applyDecisionMessages(ctx, orchestrator.agent_id, decision.messages);
-  internals.emit(sw, "autonomy_plan_decision", { action: decision.action, rationale: redactSecrets(decision.rationale).slice(0, 400) });
 
   if (decision.action === "abort") {
+    internals.emit(sw, "autonomy_plan_decision", { action: decision.action, rationale: redactSecrets(decision.rationale).slice(0, 400) });
     state.status = "terminated";
     terminateWithEvidence(ctx, `Orchestrator aborted planning: ${decision.rationale}`, "The orchestrator aborted planning.");
     return;
   }
 
-  const finalPlan = decision.action === "approve_suggested" ? plan! : decision.plan as unknown as SwarmPlan;
-  const submitted = internals.installPlan(finalPlan, ctx.opts, true);
+  installAutonomousPlan(ctx, chosen!, decision.action, decision.rationale);
+}
+
+function installAutonomousPlan(ctx: RunContext, plan: SwarmPlan, action: string, rationale: string): void {
+  const { sw, internals, coordinator, state } = ctx;
+  internals.emit(sw, "autonomy_plan_decision", { action, rationale: redactSecrets(rationale).slice(0, 400) });
+  const submitted = internals.installPlan(plan, ctx.opts, true);
   state.notes.push(...submitted.warnings);
   coordinator.spawnTeam(sw.swarm_id);
   internals.logDecision(
@@ -899,7 +909,7 @@ async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffin
     "orchestrator",
     "planning",
     `Autonomous planning approved ${submitted.team_count} teams / ${submitted.total_specialists} specialists`,
-    decision.rationale
+    rationale
   );
   saveAutonomyState(sw, state, internals);
 }
@@ -1250,7 +1260,7 @@ async function leadLoop(ctx: RunContext, teamId: string, forceFollowUp: boolean)
         "DECOMPOSE",
         [
           DELIVERABLE_RULE + " Say so in output_spec.",
-          "Decompose your team mandate into narrow one-pass specialist tasks (one per specialist where possible).",
+          "Split your mandate into tasks that one specialist can finish in one pass. Use as few as the work needs: one for each part that can be done and checked on its own. Specialists without a task cost nothing.",
           "Use depends_on_local (indices into your tasks array) to order dependent work; the runtime injects accepted upstream artifacts automatically.",
           "action: dispatch_tasks | request_input (wait for upstream work or ask the orchestrator) | escalate (contract conflict/missing input) | complete (nothing to do). resolve_blocked is only for follow-up rounds.",
           ...leadContextNotes(context),

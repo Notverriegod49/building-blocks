@@ -303,6 +303,8 @@ export interface SpecialistTemplate {
   tool_allowlist?: string[];
   default_count?: number;
   min_count?: number;
+  /** Exact count per size, instead of scaling default_count. */
+  counts?: Partial<Record<Complexity, number>>;
 }
 
 export interface TeamTemplate {

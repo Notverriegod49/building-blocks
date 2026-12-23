@@ -51,6 +51,7 @@ const MOCK_ALIAS = "specialist_default";
  * trigger (3d static display -> presentation_export); those are correct, not leaks.
  */
 const DROPPED: Record<string, string> = {
+  code_change: "Refactor the parser module and fix its bugs",
   software_project: "Build a headless backend API server with data pipeline, observability and automated testing",
   research_report: "Produce a research report with sources, analysis, synthesis and verification",
   "3d_character": "Sculpt a static display bust statue of a stylized sky explorer for 3d print",
