@@ -19,19 +19,28 @@ export function terminalText(value: unknown) {
   return canonical(value).replace(/[^\x20-\x7e]/g, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
 }
 
-/** Readable text. Anything that could move the cursor or reorder the line is escaped. */
+/** One string for review. Anything that could move the cursor or reorder the line is escaped. */
+function reviewString(value: string, indent: string): string {
+  const safe = value.normalize("NFC").split(/\r?\n/)
+    .map(line => line.replace(/[^\x20-\x7e\p{Script=Latin}]/gu, c => "\\u{" + c.codePointAt(0)!.toString(16) + "}"));
+  const width = Math.max(20, 76 - indent.length);
+  if (safe.length === 1 && safe[0].length <= width) return `"${safe[0]}"`;
+  // Every line gets a mark, so text can't pass for a field. "|" starts a real
+  // line and "+" continues a long one that the terminal would wrap unmarked.
+  return safe.flatMap(line => (line.match(new RegExp(`.{1,${width}}`, "gu")) ?? [""]).map((part, i) => `\n${indent}${i ? "+" : "|"} ${part}`)).join("");
+}
+
+/** The whole value as indented lines, with text, lists and empty values told apart. */
 export function reviewText(value: unknown, indent = ""): string {
-  const safe = (s: string) => s.replace(/[^\x20-\x7e\p{Script=Latin}]/gu, c => "\\u{" + c.codePointAt(0)!.toString(16) + "}");
-  if (typeof value === "string") {
-    // The bar marks every line of a value, so text can't pass for a field.
-    // Long lines are split, because the terminal would wrap them without one.
-    const lines = value.split(/\r?\n/).flatMap(line => safe(line).match(/.{1,72}/g) ?? [""]);
-    return lines.length > 1 ? lines.map(line => `\n${indent}| ${line}`).join("") : lines[0];
-  }
+  if (typeof value === "string") return reviewString(value, indent);
   if (!value || typeof value !== "object") return String(value);
-  return Object.entries(value).map(([k, v]) => {
+  const list = Array.isArray(value);
+  const entries = Object.entries(value);
+  if (!entries.length) return list ? "[]" : "{}";
+  return entries.map(([k, v]) => {
+    const name = list ? `[${k}]` : /^[\w.-]{1,40}$/.test(k) ? k : reviewString(k, indent + "  ");
     const text = reviewText(v, indent + "  ");
-    return `\n${indent}${reviewText(k, indent + "  ")}:${text.startsWith("\n") ? "" : " "}${text}`;
+    return `\n${indent}${name}:${text.startsWith("\n") ? "" : " "}${text}`;
   }).join("");
 }
 

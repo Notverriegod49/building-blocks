@@ -237,11 +237,15 @@ describe("signed approvals with checks", () => {
 
   it("shows work line by line without letting it imitate the screen", () => {
     const text = reviewText({ code: "a\nYOU ARE DECIDING\r\n\x1b[2Jb", name: "Zoë \u202e" });
-    assert.equal(text, "\ncode:\n  | a\n  | YOU ARE DECIDING\n  | \\u{1b}[2Jb\nname: Zoë \\u{202e}");
-    assert.match(reviewText({ ["k".repeat(80) + "END"]: 1 }), /END: 1$/);
-    const wrapped = reviewText({ code: " ".repeat(100) + "gate_id: other" }).split("\n").slice(2);
-    assert.equal(wrapped.length, 2);
-    assert.ok(wrapped.every((line) => line.startsWith("  | ") && line.length <= 76));
+    assert.equal(text, '\ncode:\n  | a\n  | YOU ARE DECIDING\n  | \\u{1b}[2Jb\nname: "Zoë \\u{202e}"');
+    const long = "x".repeat(100);
+    assert.notEqual(reviewText({ code: long }), reviewText({ code: long.slice(0, 74) + "\n" + long.slice(74) }));
+    const deep = reviewText({ a: { b: { c: { d: { e: " ".repeat(200) + "gate_id: other", ["k".repeat(80) + "END"]: 1 } } } } });
+    assert.ok(deep.split("\n").every((line) => line.length <= 80));
+    assert.match(deep, /END: 1$/);
+    assert.equal(reviewText({ a: [], b: {}, c: "", d: null, e: "1", f: 1, g: ["x"], h: { 0: "x" }, "[0]": true }),
+      '\na: []\nb: {}\nc: ""\nd: null\ne: "1"\nf: 1\ng:\n  [0]: "x"\nh:\n  0: "x"\n"[0]": true');
+    assert.equal(reviewText("Cafe\u0301"), '"Café"');
   });
 });
 
