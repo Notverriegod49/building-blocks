@@ -1,5 +1,6 @@
 import { redactData, redactSecrets } from "../security.js";
 import type { JSONSchema, RoleProfile, SwarmRecord, TaskRecord, ToolDef, ToolLimit } from "../types.js";
+import type { FileChange } from "./diff.js";
 import { page, sha256, type ExecutionRuntime, type Workspace } from "./workspace.js";
 
 const schema = (properties: Record<string, unknown>, required: string[] = []): JSONSchema =>
@@ -132,7 +133,9 @@ const optional = <T extends "string" | "number" | "boolean">(v: unknown, type: T
 /** Execute one allowed call. Throws on refusal; the caller turns that into a tool result. */
 export async function callTool(
   sw: SwarmRecord, tools: TaskTools, workspace: (() => Workspace | Promise<Workspace>) | undefined,
-  name: string, input: Record<string, unknown>, signal: AbortSignal, trackChanges = false
+  name: string, input: Record<string, unknown>, signal: AbortSignal, trackChanges = false,
+  /** Collects what each written file held before this task and what it holds now. */
+  written?: Map<string, FileChange>
 ): Promise<ToolOutcome> {
   if (name === "artifact_read" && tools.refs.size) {
     const ref = str(input.artifact_ref, "artifact_ref");
@@ -168,7 +171,10 @@ export async function callTool(
       const expected = optional(input.expected_sha256, "string", "expected_sha256");
       const result = await ws.exclusive(() => {
         if (signal.aborted) throw new Error("The swarm has stopped.");
-        return content === undefined ? ws.edit(file, edits, expected) : ws.write(file, content, expected);
+        const before = written && ws.textForDiff(file);
+        const done = content === undefined ? ws.edit(file, edits, expected) : ws.write(file, content, expected);
+        written?.set(done.path, { path: done.path, before: written.get(done.path)?.before ?? before ?? null, after: ws.textForDiff(file) });
+        return done;
       });
       return { result, summary: { ...result }, mutated: true };
     }

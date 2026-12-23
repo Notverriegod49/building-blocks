@@ -147,6 +147,9 @@ describe("autonomous work with executable gates", () => {
     assert.ok(!JSON.stringify(sw.tool_log).includes("a + b"), "file contents stay out of the log");
     const review = env.contexts.find((c) => c.text.includes("REQUEST: REVIEW")).context;
     assert.deepEqual(review.tool_activity.map((a: { tool: string }) => a.tool), ["fs_read", "fs_write", "run_command"]);
+    assert.match(review.untrusted_diff, /^--- add\.mjs\n\+\+\+ add\.mjs\n@@ -1 \+1 @@\n-.*a - b.*\n\+.*a \+ b/);
+    assert.ok(!JSON.stringify(review.tool_activity).includes("sha256"));
+    assert.ok(Object.values(sw.tasks).every((task) => !task.untrusted_diff), "accepted work doesn't keep its diff");
   });
 
   it("refuses delivery when the model claims a pass and the command fails, then shows it the evidence", async (t) => {
@@ -1171,7 +1174,7 @@ describe("isolated task workspaces", () => {
     assert.match(diff, /^\+clean/m);
     for (const s of [secret, token, "d".repeat(64), "g".repeat(64)]) assert.ok(!diff.includes(s), s);
     assert.match(diff, /diff cut, \d+ more characters/);
-    assert.ok(diff.length < 8100);
+    assert.ok(diff.length < 16_100);
     await accept(env, task);
     assert.equal(task.workspace_changes!.untrusted_diff, undefined);
     assert.equal(fs.readFileSync(env.file("key.txt"), "utf8"), secret);

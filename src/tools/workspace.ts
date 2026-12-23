@@ -152,6 +152,12 @@ export class Workspace {
     return { path: this.display(target), sha256: sha256(data), bytes: data.length, ...page(redactSecrets(text), offset, limit) };
   }
 
+  /** A text file's contents for a reviewer's diff, or null when there is no such file. The caller redacts it. */
+  textForDiff(input: string): string | null {
+    if (!fs.statSync(this.resolve(input), { throwIfNoEntry: false })) return null;
+    try { return this.load(input).text; } catch { return "(contents can't be shown)"; }
+  }
+
   reportVersion(input: string) {
     return fs.statSync(this.resolve(input), { bigint: true, throwIfNoEntry: false })?.mtimeNs;
   }

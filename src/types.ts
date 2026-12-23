@@ -651,6 +651,8 @@ export interface TaskRecord {
   pending_merge?: string;
   workspace_changes?: { paths: string[]; omitted: number; digest: string; merged_revision?: number;
     not_merged?: { count: number; paths: string[] }; untrusted_diff?: string };
+  /** What the author changed with fs_write in a shared workspace, for its reviewers. Removed once accepted. */
+  untrusted_diff?: string;
   unmerged?: boolean;
   questions?: string[];
   intent_id?: string;

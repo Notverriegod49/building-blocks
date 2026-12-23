@@ -7,6 +7,7 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import { redactSecrets } from "../security.js";
 import type { SwarmRecord, TaskRecord } from "../types.js";
+import { MAX_DIFF_CHARS } from "./diff.js";
 import { ExecutionRuntime, Workspace, inside, excludedFromCopy, relativeSegments, sha256,
   MAX_SNAPSHOT_BYTES, MAX_SNAPSHOT_FILES } from "./workspace.js";
 
@@ -16,7 +17,7 @@ const exists = async (file: string) => fs.lstat(file).catch(e => {
   if (e.code !== "ENOENT") throw e;
   return undefined;
 });
-const MAX_PATHS = 64, MAX_DIFF_CHARS = 8000, MAX_DIFFED_FILE = 256 * 1024;
+const MAX_PATHS = 64, MAX_DIFFED_FILE = 256 * 1024;
 const durable = { flag: "wx", flush: true } as const;
 
 // Yield between chunks even for a single large binary.
