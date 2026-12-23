@@ -1700,12 +1700,16 @@ async function reviewBatches(ctx: RunContext, lead: AgentInstance, awaiting: Tas
       const aliases = strict ? batch.map(t => reviewAliases(sw.config, coordinator.router, t))
         .reduce((common, next) => common.filter(alias => next.includes(alias))) : undefined;
       const review: ReviewCall = { task: batch[0], batch, aliases };
-      const tasks = batch.map(t => ({ ...reviewContext(sw, t, review), attempt: t.execution_attempts! }));
+      // Tasks often share items, so the prompt holds each one once, within one limit.
+      const named = batch.flatMap(t => t.spec.reference_material ?? []);
+      const tasks = batch.map(t => ({ ...reviewContext(sw, t, review), attempt: t.execution_attempts!,
+        ...(t.spec.reference_material?.length ? { reference_material: t.spec.reference_material } : {}) }));
       const prompt = decisionUserText("REVIEW_BATCH", [
         "Judge each task independently on its own evidence against every acceptance criterion.",
         REVIEW_RULE,
         "Return one review per task with its task_id and attempt. Accept, revise with concrete feedback, or reject.",
-      ], { tasks });
+        ...(named.length ? ["A task's reference_material lists the items its author was given, by index."] : []),
+      ], { ...(named.length ? { reference_material: references(sw, named) } : {}), tasks });
       // Match the pipeline estimate, including schema and output headroom.
       try {
         coordinator.router.resolve(sw.config, { ...lead, assigned_model: strict ? lead.assigned_model : undefined }, undefined, {

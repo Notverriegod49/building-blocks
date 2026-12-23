@@ -1324,6 +1324,7 @@ export class CallPipeline {
           { name: SUBMIT_TOOL, description: "Submit the final JSON output matching the schema.", input_schema: schema },
         ];
         req.tool_choice = { name: SUBMIT_TOOL };
+        req.response_format = { type: "json" }; // The tool carries the schema.
       } else if (caps.structured_output === "json_mode" || caps.structured_output === "native_schema") {
         strategy = "json_mode";
       } else {
@@ -1333,7 +1334,7 @@ export class CallPipeline {
         // The provider won't enforce the schema, so the model has to read it.
         if (schema) {
           req.system += "\n\nYour reply must match this JSON Schema:\n" + JSON.stringify(schema);
-          req.response_format = { type: "json" }; // It is in the text now, so don't count it twice.
+          req.response_format = { type: "json" }; // The text carries the schema.
         }
         req.system += "\n\nRespond with ONLY valid JSON. No markdown code fences, no preamble, no trailing commentary.";
       }

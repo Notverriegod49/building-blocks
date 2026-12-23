@@ -337,7 +337,8 @@ export function assembleSpecialistPrompt(opts: {
     // A host's own output_schema replaces the envelope.
     ...(opts.task.output_schema ? [] : ['That describes "deliverable", which is always a JSON object. Put a list or plain text in a named field.']),
     // With tools, the final result goes through a submit tool instead of a plain reply.
-    opts.tools?.length ? "Your final result must match:" : "Return ONLY valid JSON matching:",
+    opts.task.output_schema ? "Your final result must be JSON that matches the schema for this task. Where it leaves you a choice, use this shape:"
+      : opts.tools?.length ? "Your final result must match:" : "Return ONLY valid JSON matching:",
     '{"status":"complete|blocked|partial","deliverable":{},"assumptions":[],"needs":[],"self_check":{"passed":true,"notes":""}}'
   );
 

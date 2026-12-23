@@ -320,3 +320,13 @@ it("routes change passes privately across families, retries malformed output and
   assert.equal(aliases.length, 4);
   assert.equal(resumed.change_review?.trust, "model_asserted");
 });
+
+it("shows shared reference material once in a batch, within one limit", async () => {
+  const f = fixture({ assignments: tasks.map((t, i) => ({ ...t, reference_material: i ? [0, 1] : [1] })) });
+  const result = await f.run(4, { reference_material: ["a".repeat(20_000), "b".repeat(20_000), "unused"] });
+  assert.equal(result.status, "delivered", result.failure_reason ?? "");
+  const batch = f.reviews.find(r => r.objectives.length === 3)!;
+  const context = JSON.parse(batch.text.split("# CONTEXT (JSON)\n")[1]);
+  assert.deepEqual(context.reference_material.map((item: { index: number; text: string }) => [item.index, item.text.length]), [[0, 12_000], [1, 12_000]]);
+  assert.deepEqual(context.tasks.map((t: { reference_material: number[] }) => t.reference_material), [[1], [0, 1], [0, 1]]);
+});
