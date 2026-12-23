@@ -1057,14 +1057,19 @@ describe("isolated task workspaces", () => {
 
   it("shows reviewers a redacted, bounded diff and drops it after the merge", async t => {
     const secret = "sk-ant-api03-" + "a".repeat(40);
+    const token = ["eyJ" + "a".repeat(20), "eyJ" + "b".repeat(20), "c".repeat(30)].join(".");
+    const pem = ["-----BEGIN PRIVATE KEY-----", ..."defg".split("").map(c => c.repeat(64)), "-----END PRIVATE KEY-----"].join("\n");
     const env = setup(t, (_, turn) => turn === 1 ? { tool_calls: [write("add.mjs", FIXED, BROKEN),
-      write("key.txt", secret), write("long.txt", "line\n".repeat(4000))] } : submit());
+      write("key.txt", secret), write("long.txt", "line\n".repeat(4000)),
+      write("a-old.txt", "clean", token + "\n" + pem)] } : submit());
+    fs.writeFileSync(env.file("a-old.txt"), token + "\n" + pem);
     const { dispatch } = await env.manual(execution);
     const task = await dispatch();
     const diff = task.workspace_changes!.untrusted_diff!;
     for (const line of [...BROKEN.trim().split("\n").map(l => "-" + l), ...FIXED.trim().split("\n").map(l => "+" + l)])
       assert.ok(diff.includes(line) || diff.includes(" " + line.slice(1)), line);
-    assert.ok(!diff.includes(secret));
+    assert.match(diff, /^\+clean/m);
+    for (const s of [secret, token, "d".repeat(64), "g".repeat(64)]) assert.ok(!diff.includes(s), s);
     assert.match(diff, /diff cut, \d+ more characters/);
     assert.ok(diff.length < 8100);
     await accept(env, task);
@@ -1077,13 +1082,15 @@ describe("isolated task workspaces", () => {
     fs.writeFileSync(env.file(".gitignore"), "coverage/\n*.log\n!keep.log\n");
     fs.writeFileSync(env.file("check.mjs"), `import fs from "node:fs";fs.mkdirSync("coverage");
       for (const f of ["coverage/x", "a.log", "keep.log", "result.json", "src.txt"]) fs.writeFileSync(f, String(Math.random()));`);
-    const gate = { ...testsPass, check: { type: "command" as const, command: "test", report: { path: "./result.json", format: "vitest" as const, min_passed: 1 } } };
+    const gate = { ...testsPass, check: { type: "command" as const, command: "test", report: { path: process.platform === "win32" ? "./RESULT.json" : "./result.json", format: "vitest" as const, min_passed: 1 } } };
     const { dispatch, sw } = await env.manual(execution);
     sw.blackboard.plan!.gates = [gate as any];
     const tasks = await Promise.all([1, 2].map(i => dispatch({}, i)));
     const changes = tasks[0].workspace_changes!;
     assert.deepEqual(changes.paths, ["keep.log", "src.txt"]);
     assert.deepEqual(changes.not_merged, { count: 3, paths: ["a.log", "coverage/x", "result.json"] });
+    // What was reviewed is what merges, even if main's rules change first.
+    fs.writeFileSync(env.file(".gitignore"), "src.txt\n");
     await accept(env, tasks[0]);
     for (const f of ["coverage", "a.log", "result.json"]) assert.equal(fs.existsSync(env.file(f)), false, f);
     assert.ok(fs.existsSync(env.file("src.txt")));

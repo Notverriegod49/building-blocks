@@ -101,11 +101,14 @@ async function scan(root: string, copy?: string): Promise<Index> {
   return files;
 }
 
+class GitMissing extends Error {}
+
 /**
  * Run git with fixed arguments and no user, system or repository settings.
  * cwd must hold no agent files, because Windows looks there for the program.
+ * Exit codes above maxCode are failures.
  */
-function git(cwd: string, args: string[], input = "") {
+function git(cwd: string, args: string[], maxCode = 0, input = "") {
   return new Promise<{ code: number; out: Buffer }>((resolve, reject) => {
     const child = execFile("git", args, {
       cwd, encoding: "buffer", windowsHide: true, timeout: 30000, maxBuffer: MAX_SNAPSHOT_BYTES,
@@ -113,8 +116,9 @@ function git(cwd: string, args: string[], input = "") {
         GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null", GIT_CEILING_DIRECTORIES: cwd },
     }, (err, out) => {
       if (!err) return resolve({ code: 0, out });
-      if (typeof err.code === "number" && err.code > 0 && err.code < 128) return resolve({ code: err.code, out });
-      reject(Error("Merging concurrent edits requires git on PATH."));
+      if (typeof err.code === "number" && err.code > 0 && err.code <= maxCode) return resolve({ code: err.code, out });
+      reject((err as NodeJS.ErrnoException).code === "ENOENT" ? new GitMissing("Merging concurrent edits requires git on PATH.") :
+        Error("Git failed in a task workspace (" + (err.code ?? err.signal ?? "unknown") + ")."));
     });
     child.stdin?.on("error", () => undefined);
     child.stdin?.end(input);
@@ -128,7 +132,7 @@ async function mergeText(dir: string, main: Buffer, base: Buffer, task: Buffer) 
   const cwd = await fs.mkdtemp(path.join(dir, "lines-"));
   try {
     await Promise.all([main, base, task].map((b, i) => fs.writeFile(path.join(cwd, String(i)), b)));
-    const { code, out } = await git(cwd, ["merge-file", "-p", "--diff3", "0", "1", "2"]);
+    const { code, out } = await git(cwd, ["merge-file", "-p", "--diff3", "0", "1", "2"], 127);
     if (!code) return out;
     const line = out.subarray(0, 1024 * 1024).toString().split("\n").findIndex(s => s === "<<<<<<< 0") + 1;
     return line ? "overlapping edits near line " + line : "overlapping edits beyond preview";
@@ -179,16 +183,29 @@ export class TaskCopy {
     return copy;
   }
 
-  /** Paths that main's own .gitignore files exclude, such as coverage and build output. Needs no repository. */
-  private async ignored(paths: string[]): Promise<Set<string>> {
-    if (!paths.length) return new Set();
-    const repo = path.join(this.dir, "ignore.git");
+  /**
+   * Paths excluded by the .gitignore files in the base snapshot, such as coverage and build output.
+   * The snapshot never changes, so acceptance merges exactly what was reviewed.
+   */
+  private async ignored(base: Index, paths: string[]): Promise<Set<string>> {
+    const rules = [...base].filter(([file]) => path.posix.basename(file) === ".gitignore");
+    if (!paths.length || !rules.length) return new Set();
+    const cwd = await fs.mkdtemp(path.join(this.dir, "ignore-"));
+    const repo = path.join(cwd, "git"), tree = path.join(cwd, "tree");
     try {
-      if (!await exists(repo)) await git(this.dir, ["init", "-q", "--bare", "--template=", repo]);
-      const { out } = await git(this.dir, ["--git-dir=" + repo, "--work-tree=" + this.main.root, "-c", "core.excludesFile=", "-C", this.main.root,
-        "check-ignore", "--no-index", "-z", "--stdin"], paths.join("\0") + "\0");
+      await fs.mkdir(tree);
+      for (const [file, hash] of rules) {
+        await fs.mkdir(path.dirname(path.join(tree, file)), { recursive: true });
+        await fs.writeFile(path.join(tree, file), await regular(path.join(this.dir, hash), hash));
+      }
+      await git(cwd, ["init", "-q", "--bare", "--template=", repo]);
+      const { out } = await git(cwd, ["--git-dir=" + repo, "--work-tree=" + tree, "-c", "core.excludesFile=", "-C", tree,
+        "check-ignore", "--no-index", "-z", "--stdin"], 1, paths.join("\0") + "\0");
       return new Set(out.toString().split("\0").filter(Boolean));
-    } catch { return new Set(); } // Without git, every changed file merges.
+    } catch (e) {
+      if (e instanceof GitMissing) return new Set(); // Without git, every changed file merges.
+      throw e;
+    } finally { await fs.rm(cwd, { recursive: true, force: true, maxRetries: 3 }); }
   }
 
   /** What reviewers read. Bounded, and never used for the merge itself. */
@@ -199,7 +216,9 @@ export class TaskCopy {
         const data = await regular(source, hash);
         const dest = path.join(cwd, side, file);
         await fs.mkdir(path.dirname(dest), { recursive: true });
-        await fs.writeFile(dest, data.length > MAX_DIFFED_FILE ? "(file too large to show)\n" + hash + "\n" : data);
+        // Redact before diffing, because line prefixes can hide a secret from the patterns.
+        await fs.writeFile(dest, data.length > MAX_DIFFED_FILE ? "(file too large to show)\n" + hash + "\n" :
+          data.includes(0) || !isUtf8(data) ? data : redactSecrets(data.toString()));
       };
       await Promise.all(["before", "after"].map(side => fs.mkdir(path.join(cwd, side))));
       for (const file of paths.slice(0, MAX_PATHS)) {
@@ -207,10 +226,10 @@ export class TaskCopy {
         if (old) await put("before", file, path.join(this.dir, old), old);
         if (now) await put("after", file, path.join(this.ws.root, file), now);
       }
-      const { out } = await git(cwd, ["diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "--no-prefix", "before", "after"]);
+      const { out } = await git(cwd, ["diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "--no-prefix", "before", "after"], 1);
       const text = redactSecrets(out.toString());
       return text.length > MAX_DIFF_CHARS ? text.slice(0, MAX_DIFF_CHARS) + "\n(diff cut, " + (text.length - MAX_DIFF_CHARS) + " more characters)" : text;
-    } catch { return undefined; }
+    } catch (e) { return e instanceof GitMissing ? "(no diff: git is not on PATH)" : "(no diff: git failed)"; }
     finally { await fs.rm(cwd, { recursive: true, force: true, maxRetries: 3 }); }
   }
 
@@ -219,8 +238,11 @@ export class TaskCopy {
     for (const hash of base.values()) if (!/^[a-f0-9]{64}$/.test(hash)) throw Error("Invalid base hash.");
     const current = await scan(this.ws.root);
     const changed = [...new Set([...base.keys(), ...current.keys()])].filter(p => base.get(p) !== current.get(p)).sort();
-    const skip = await this.ignored(changed);
-    for (const file of this.reports) skip.add(file);
+    const skip = await this.ignored(base, changed);
+    // "base" exists, so finding "BASE" means this disk ignores case.
+    const fold = await exists(path.join(this.dir, "BASE")) ? (s: string) => s.toLowerCase() : (s: string) => s;
+    const reports = new Set(this.reports.map(fold));
+    for (const file of changed) if (reports.has(fold(file))) skip.add(file);
     const paths = changed.filter(p => !skip.has(p));
     const ignored = changed.filter(p => skip.has(p));
     const digest = sha256(JSON.stringify(paths.map(p => [p, base.get(p), current.get(p)])));

@@ -72,7 +72,7 @@ A specialist with write or command access gets a copy on its first workspace cal
 
 Reviewers get up to 64 changed paths from the runtime, including command edits and deletions, and a diff of those files. The diff has secrets removed and stops at 8,000 characters, with a note of how much was cut. Files over 256 KB appear by hash. It needs Git on PATH.
 
-Build output stays in the copy. Files matched by main's `.gitignore` files and reports written by command checks aren't merged. Reviewers see them under `not_merged`. A file you track despite an ignore rule is also left out, so add a `!` exception for it. Without Git on PATH, ignore rules don't apply.
+Build output stays in the copy. Files matched by `.gitignore` and reports written by command checks aren't merged. Reviewers see them under `not_merged`. A file you track despite an ignore rule is also left out, so add a `!` exception for it. Ignore rules come from the task's starting snapshot, so later rule changes affect only new copies. Without Git on PATH, they don't apply.
 
 The server compares the submitted files with their base and current main under the main lock. It skips identical results. For concurrent UTF-8 edits it runs standalone `git merge-file` with fixed arguments and user configuration disabled. Git must be on PATH for these merges. This preserves line endings and needs no repository.
 
