@@ -26,7 +26,7 @@ Code comes first. The other built-in profiles stay, but new work is judged by wh
 | Phase | Outcome | Status |
 |---|---|---|
 | [0. Hygiene](#phase-0-hygiene) | Runs explain their failures and save their progress | ✅ Built. Live runs on one provider so far |
-| [1. Execution](#phase-1-execution) | Specialists can read, write, build and test | 🔨 Task copies and merging available. Containers remain open |
+| [1. Execution](#phase-1-execution) | Specialists can read, write, build and test | 🔨 Task copies, merging and containers available. Git tools, other MCP servers and an artifact store remain open |
 | [2. Verification and trust](#phase-2-verification-and-trust) | Gates rest on evidence, not a model's claim | 🔨 Current phase |
 | [Communication](#communication-at-scale) | Hundreds of agents share context cheaply | C1–C5 implemented, mock tested |
 | [Review](#review-to-pr-ready-code) | The whole change is consistent and ready for a PR | Combined review mock tested. A delivery can become a branch and PR description. |
@@ -42,7 +42,7 @@ Code comes first. The other built-in profiles stay, but new work is judged by wh
 Done: security hardening, the first efficiency changes, safer failure handling, independent review and incremental checkpoints.
 
 1. **Cheaper context and proactive communication** (C1 to C5), with the benchmark that measures both.
-2. **Container isolation** (1.2). Task copies and acceptance-time merging are available.
+2. **Container isolation** (1.2). Available, along with task copies and acceptance-time merging.
 3. **Measure review quality** (R6) with live models on planted defects.
 4. **PR-ready output** (R5) and [verified approvals](docs/approvals.md) (2.3). Both are available.
 5. **A code migration profile** (6.1) as the first flagship.
@@ -76,14 +76,15 @@ Done: security hardening, the first efficiency changes, safer failure handling, 
 |---|---|
 | 1.1 Tool runtime: scoped file access and operator-configured commands, granted per role | ✅ See the [execution guide](docs/execution.md) |
 | 1.1 Git tools for specialists, and calling other MCP servers | 🗓️ |
-| 1.2 [Separate task workspaces](docs/execution.md#separate-task-workspaces) | ✅ Opt in. Containers remain open |
+| 1.2 [Separate task workspaces](docs/execution.md#separate-task-workspaces) | ✅ Opt in |
+| 1.2 [Commands in containers](docs/execution.md#run-commands-in-a-container), with Docker or Podman | ✅ Opt in. Tested on Linux |
 | 1.3 Full upstream deliverables by `artifact_ref` | ✅ |
 | 1.3 On-disk artifact store with retention rules | 🗓️ |
 | 1.4 Merge before acceptance and return conflicts to the author | ✅ |
 
 **Done when** a swarm can change several modules of a small repository in parallel and produce a merged result that builds, with no copy-pasting. [Small live runs](docs/communication.md#live-runs) merged two agents' edits to one file, and changes to three files by two teams. Larger repositories are untested live.
 
-Configured commands currently run with your user's permissions and are not sandboxed.
+Without a container, configured commands run with your user's permissions and are not sandboxed.
 
 ## Phase 2: Verification and trust
 
@@ -249,6 +250,5 @@ The package version is already past 1.0, so this milestone is called **Platform 
 |---|---|
 | Who comes first: individual developers, or teams sharing a service? | Phase 4 |
 | How are approvers authenticated on a local machine? | [Signed decisions](docs/approvals.md) |
-| Which container runtime should isolate commands? | 1.2 |
 | Is GPL-3.0 intended for the library, or should it be more permissive? | 6.3 |
 | Is code migration the right first flagship? | 6.1 |

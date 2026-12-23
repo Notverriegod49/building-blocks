@@ -6,6 +6,8 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ### Added
 
+- [Commands in containers](docs/execution.md#run-commands-in-a-container) with `execution.container` in the server config, using Docker or Podman. Off by default. Commands get no network, no access outside the workspace, read-only `.git` and `node_modules`, and memory, CPU and process limits.
+
 - [Separate task workspaces](docs/execution.md#separate-task-workspaces) with `execution.isolation: "task"`. Commands run in parallel. Accepted changes merge before dependent tasks start. Conflicts return to the author. Reviewers see a bounded diff, and ignored build output stays out of the merge. Shared execution remains the default.
 
 - Clearer agent prompts, after live agents reported contradictions. Autonomous leads no longer see tools they can't call, reviewers no longer get planning instructions, and specialists without tools can send updates.

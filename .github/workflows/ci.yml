@@ -40,8 +40,13 @@ jobs:
       - name: Build
         run: npm run build
 
+      - name: Pull the image for container tests
+        run: docker pull node:22-alpine && podman pull docker.io/library/node:22-alpine
+
       - name: Run server tests
         run: npm test
+        env:
+          BUILDING_BLOCKS_TEST_CONTAINERS: docker,podman
 
       - name: Run viewer tests
         run: node viewer/test.js

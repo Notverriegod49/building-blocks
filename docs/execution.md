@@ -4,7 +4,7 @@ Specialists normally return text. With execution enabled, they can also read, ch
 
 Execution is off by default. The operator enables it in the server config file, and each swarm then opts in. It isn't available over the HTTP gateway.
 
-> **`fs_write` with `run_command` lets a model run code on your machine.** A specialist can change a file that your test command then executes, with your user's permissions and network access. The checks below limit mistakes. They are not a sandbox. Use a disposable checkout, and run the server in a container or VM when you don't trust the model, the prompt or the files.
+> **`fs_write` with `run_command` lets a model run code on your machine.** A specialist can change a file that your test command then executes, with your user's permissions and network access. The checks below limit mistakes. They are not a sandbox. [Run commands in a container](#run-commands-in-a-container) to keep them away from the rest of your machine, and use a disposable checkout.
 
 ## 1. Enable it on the server
 
@@ -26,6 +26,49 @@ Add an `execution` section to the file you pass with `--config`:
 - Each command is a fixed argument list that runs without a shell. Models choose a command by name and can't add arguments. The default timeout is two minutes.
 - Commands don't receive API keys or other environment variables beyond basics like `PATH` and `HOME`.
 - On Windows, `npm` and other `.cmd` files can't start without a shell. Call Node directly, for example `["node", "C:/path/to/npm-cli.js", "test"]`.
+
+### Run commands in a container
+
+Add `container` to the server's `execution` section. Every command, including gate checks, then runs in a new Docker or Podman container:
+
+```json
+{
+  "execution": {
+    "root": "/home/me/swarm-work",
+    "container": { "image": "node:22-bookworm-slim" },
+    "commands": { "test": { "argv": ["npm", "test"] } }
+  }
+}
+```
+
+Pull or build the image first. The server never downloads one. If the engine or image is missing, the command fails. It never runs outside a container instead.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `image` | Required | A Linux image that has the programs your commands use |
+| `engine` | `"docker"` | `"docker"` or `"podman"` |
+| `network` | `false` | Set `true` to allow network access, which also lets agent-written code send data out |
+| `memory` | `"2g"` | Memory limit, such as `"512m"`. Swap is off |
+| `cpus` | `2` | CPU limit |
+| `pids` | `512` | Limit on processes and threads |
+| `user` | Your user on Linux and macOS, the image's user on Windows | `"uid:gid"` inside the container. With rootless Docker, use `"0:0"`, which maps to your own user |
+
+What a command can reach:
+
+- **The workspace**, mounted at `/workspace`. It can change files there, except in `.git` and `node_modules`, which are read-only because your own tools run code from them. Put caches and reports somewhere else in the workspace, or in `/tmp`.
+- **A private `/tmp`** of up to 1 GB, which counts toward the memory limit. The rest of the image is read-only.
+- **Nothing else on your machine.** Your home folder, environment variables and other workspaces aren't there. It has no extra Linux privileges. Proxy settings are cleared too, even with `network` on, because they can hold a password.
+
+Before you use it:
+
+- Dependencies must work on Linux. Packages with native code that you installed on Windows or macOS won't load. Install them in a container.
+- If a dotenv file is in the workspace, commands are refused, because they could read it. Files ending in `.example`, `.sample` or `.template` are allowed and readable. Move the file, or use [separate task workspaces](#separate-task-workspaces), which leave dotenv files out of the copies. Gate checks still run in main, so they need it moved. Dotenv files inside `.git` and `node_modules` aren't checked, because published packages sometimes contain them. Commands can read those folders, so keep secrets out of them.
+- If a command is cancelled while its container is still being created, a container that never ran can be left behind. Its name starts with `bb-`. You can remove it with `docker rm`.
+- The engine must be on `PATH`, in a folder outside `root`.
+- Use Linux commands and paths in `argv`, such as `npm` instead of `C:/…/npm-cli.js`.
+- Containers share the machine's kernel, so use a VM for code you consider hostile. Review what agents changed before you run it yourself outside a container, including `package.json` scripts and tool configuration.
+
+The automated checks run real containers with Docker and rootless Podman on Ubuntu. Docker Desktop on Windows and macOS is untested.
 
 ## 2. Opt in for a swarm
 
@@ -80,7 +123,7 @@ Set `"isolation": "task"` inside `execution` on `swarm_init` or `swarm_run_auton
 A specialist with write or command access gets a copy on its first workspace call. The server locks main while copying. Commands in separate copies can run together. Read-only grants use main. Provider retries and explicit retries of interrupted tasks start fresh. A normal reviewer revision keeps the copy.
 
 - Use regular files and directories. Each snapshot allows 20,000 files and 256 MiB. Links and special files can stop a task. Copies skip Git metadata, all `.env` variants, `.building-blocks-checkpoints` and dependency trees. Only file contents merge. Mode-only changes, empty directories and file-to-directory replacements are unsupported.
-- The top-level `node_modules` is linked for commands. File tools cannot follow it. Install dependencies beforehand. Commands can change shared dependencies, other tasks and main with your user permissions. **This is not a sandbox.** Private routing does not keep merged files secret from other workspace users.
+- The top-level `node_modules` is linked for commands. File tools cannot follow it. Install dependencies beforehand. Without a [container](#run-commands-in-a-container), commands can change shared dependencies, other tasks and main with your user permissions, so **separate copies are not a sandbox**. In a container, a command sees only its own copy and read-only dependencies. Private routing does not keep merged files secret from other workspace users.
 - The server uses `bb-task-<uuid>` directories in the OS temporary directory, outside the execution root. Keep them and the checkpoint on the same host until recovery finishes. Base files use content hashes and copy-on-write where supported. Budget disk space for each active copy, base and staged changes.
 
 Reviewers get up to 64 changed paths from the runtime, including command edits and deletions, and a diff of those files. The diff has secrets removed and stops at 8,000 characters, with a note of how much was cut. Files over 256 KB appear by hash. It needs Git on PATH.
@@ -282,7 +325,7 @@ Pass the same `execution` settings to `swarm_resume` again. The server doesn't t
 ## Limits
 
 - Shared mode has one command queue and one set of files. Retries in that mode see earlier edits.
-- There are no CPU, memory or network limits.
+- CPU, memory and network limits need a [container](#run-commands-in-a-container).
 - A command that leaves a process running fails, and its workspace stays locked until you stop that process and restart the server. On Windows, the server can't detect a leftover process that has also closed its output.
 - Automated tests use mock models and stubbed provider responses. Tool use has been tried live only with `gemini-4-neon`, in the [small swarm](communication.md#live-runs) and earlier checks.
 

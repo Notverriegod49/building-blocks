@@ -82,7 +82,8 @@ export function toolsForTask(sw: SwarmRecord, task: TaskRecord, granted: string[
     if (name !== "run_command" || !runtime) return WORKSPACE_TOOLS[name];
     const names = Object.keys(runtime.commands);
     const about = names.map((n) => runtime.commands[n].description ? `${n}: ${runtime.commands[n].description}` : n).join("; ");
-    return { ...WORKSPACE_TOOLS[name], description: `Run a command the operator configured. ${about}`,
+    return { ...WORKSPACE_TOOLS[name], description: `Run a command the operator configured. ${about}${runtime.container ?
+      ` Runs in a Linux container${runtime.container.network ? "" : " without network access"}. .git and node_modules are read-only there.` : ""}`,
       input_schema: schema({ name: { type: "string", enum: names } }, ["name"]) };
   });
   if (defs.length) defs.push(MESSAGE);
