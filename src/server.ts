@@ -997,16 +997,15 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     server.registerResource(
       "swarm_live",
       new ResourceTemplate("swarm://{id}/live/{since}", { list: undefined }),
-      { description: "Compact state for the chat panel. `id` is a swarm or background job. Returns only the version if it is still `since`.", mimeType: "application/json" },
+      { description: "Compact state for the chat panel. `id` is a swarm or background job. Leaves out the state if its version is still `since`.", mimeType: "application/json" },
       async (uri, vars) => {
-        let id = String(vars.id);
-        let data: unknown;
-        if (!coordinator.listSwarms().includes(id)) {
-          const job = jobs.status(id);
-          if (job.swarm_id) id = job.swarm_id;
-          else data = { version: 0, job: job.status, reason: job.failure_reason };
-        }
-        data ??= await viewer.panel(id, Number(vars.since));
+        const id = String(vars.id);
+        const job = coordinator.listSwarms().includes(id) ? undefined : jobs.status(id);
+        const swarm = job ? job.swarm_id : id;
+        const data = {
+          ...(job && { job: job.status, reason: job.failure_reason }),
+          ...(swarm && await viewer.panel(swarm, Number(vars.since))),
+        };
         return { contents: [{ uri: uri.href, mimeType: "application/json", text: JSON.stringify(data) }] };
       }
     );

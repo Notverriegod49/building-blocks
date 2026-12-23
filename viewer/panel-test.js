@@ -19,11 +19,13 @@ addEventListener("message", async ({ source, data }) => {
   if (source !== frame?.contentWindow) return;
   const reply = (result) => source.postMessage({ jsonrpc: "2.0", id: data.id, result }, "*");
   const tell = (method, params) => source.postMessage({ jsonrpc: "2.0", method, params }, "*");
-  if (data.method === "ui/initialize")
+  (window.log ??= []).push(data.method);
+  if (data.method === "ui/initialize") {
+    await new Promise((r) => setTimeout(r, 150));
     reply({ protocolVersion: "2026-01-26", hostInfo: { name: "test", version: "1" },
       hostCapabilities: { serverResources: {}, openLinks: {} },
       hostContext: { theme: window.theme, displayMode: "inline", availableDisplayModes: ["inline", "fullscreen"] } });
-  else if (data.method === "ui/notifications/initialized") {
+  } else if (data.method === "ui/notifications/initialized") {
     tell("ui/notifications/tool-input", { arguments: {} });
     tell("ui/notifications/tool-result", window.toolResult);
   } else if (data.method === "ui/notifications/size-changed") frame.style.height = data.params.height + "px";
@@ -33,7 +35,11 @@ addEventListener("message", async ({ source, data }) => {
   } else if (data.method === "ui/open-link") { window.link = data.params.url; reply({}); }
   else if (data.method === "resources/read") {
     window.reads = (window.reads || 0) + 1;
-    const result = await window.readResource(data.params.uri);
+    window.inFlight = (window.inFlight || 0) + 1;
+    window.most = Math.max(window.most || 0, window.inFlight);
+    const result = window.fake ?? await window.readResource(data.params.uri);
+    await new Promise((r) => setTimeout(r, window.delay || 0));
+    window.inFlight--;
     if (result.error) source.postMessage({ jsonrpc: "2.0", id: data.id, error: { code: -32000, message: result.error } }, "*");
     else reply(result);
   }
@@ -114,6 +120,34 @@ try {
   await shot("panel-light-phone");
   await show({ swarm_id: "sw_gone" });
   await panel.locator("#note", { hasText: "no longer in this session" }).waitFor();
+
+  // Switching tabs during a slow read starts no second one.
+  const start0 = { phase: "EXECUTE", request: "Fake", swarm_id: "sw_fake", teams: {}, tasks: {}, blackboard: {}, events: [], config: {} };
+  const fake = (value) => page.evaluate((v) => { window.fake = v && { contents: [{ text: JSON.stringify(v) }] }; }, value);
+  await fake({ version: 5, run: start0 });
+  await page.evaluate(() => Object.assign(window, { delay: 500, most: 0, reads: 0, log: [] }));
+  await show({ swarm_id: "sw_fake" });
+  await page.waitForFunction(() => window.reads === 1);
+  const inner = page.frames().at(-1);
+  await inner.evaluate(() => { for (let i = 0; i < 3; i++) document.dispatchEvent(new Event("visibilitychange")); });
+  await panel.locator(".phase", { hasText: "Working" }).waitFor();
+  await page.waitForFunction(() => window.reads >= 3);
+  assert.equal(await page.evaluate(() => window.most), 1);
+  const log = await page.evaluate(() => window.log);
+  assert.ok(log.indexOf("ui/notifications/size-changed") > log.indexOf("ui/notifications/initialized"));
+  // A cancelled run stops the panel even though its swarm never ended.
+  await fake({ version: 5, job: "cancelled" });
+  await panel.locator("#note", { hasText: "cancelled" }).waitFor();
+  await panel.locator(".phase", { hasText: "Stopped" }).waitFor();
+  // Nothing happens after teardown, even when an answer is still on its way.
+  await fake({ version: 6, run: start0 });
+  await page.evaluate(() => { window.reads = 0; });
+  await show({ swarm_id: "sw_fake" });
+  await page.waitForFunction(() => window.reads === 1);
+  await page.evaluate(() => document.querySelector("iframe").contentWindow.postMessage({ jsonrpc: "2.0", id: "bye", method: "ui/resource-teardown", params: {} }, "*"));
+  await wait(2500);
+  assert.equal(await page.evaluate(() => window.reads), 1);
+  assert.equal(await panel.locator(".phase").count(), 0);
   assert.deepEqual(errors, []);
   console.log("Chat panel passed");
 } finally {

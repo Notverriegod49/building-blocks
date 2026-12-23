@@ -38,7 +38,8 @@ export function panelRecord(sw: SwarmRecord): unknown {
       lead: agent(team.lead), specialists: team.specialists.map(agent),
     }])),
     tasks: Object.fromEntries(Object.values(sw.tasks).map(task => [task.task_id, {
-      task_id: task.task_id, agent_id: task.agent_id, team_id: task.team_id, status: task.status,
+      task_id: task.task_id, agent_id: task.agent_id, team_id: task.team_id, status: task.status, resolved_alias: task.resolved_alias,
+      produced_by: task.produced_by && { alias: task.produced_by.alias, provider: task.produced_by.provider, model_used: task.produced_by.model_used },
       created_at: task.created_at, updated_at: task.updated_at, spec: { objective: task.spec.objective },
     }])),
     blackboard: {

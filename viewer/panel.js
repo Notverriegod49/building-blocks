@@ -57,8 +57,11 @@ addEventListener("message", ({ source, data }) => {
     context = { ...context, ...data.params };
     applyContext();
   } else if (data.method === "ui/resource-teardown") {
-    clearTimeout(timer);
     stopped = true;
+    clearTimeout(timer);
+    observer.disconnect();
+    for (const call of pending.values()) clearTimeout(call.timer);
+    pending.clear();
     send({ id: data.id, result: {} });
   } else if (data.id !== undefined) {
     if (data.method === "ping") send({ id: data.id, result: {} });
@@ -88,20 +91,29 @@ let input,
   timer,
   stopped = false,
   wait = 1500,
-  failures = 0;
+  failures = 0,
+  job,
+  reason;
 const FAST = 1500,
   SLOW = 6000;
 const note = (text) => {
   $("#note").textContent = text;
   $("#note").hidden = !text;
 };
-/** Clients can shorten or re-encode long results, so look for the ID as text. */
+/** The job comes first: it can end without its swarm changing. */
 function findId() {
-  const text = JSON.stringify(result ?? "").replaceAll("\\", "");
-  for (const key of ["swarm_id", "job_id"]) {
-    const found = new RegExp(`"${key}"\\s*:\\s*"([\\w-]+)"`).exec(text);
-    if (found) return found[1];
+  for (const part of result?.content ?? []) {
+    try {
+      const value = JSON.parse(part.text);
+      const found = value.job_id ?? value.swarm_id;
+      if (typeof found === "string") return found;
+    } catch {
+      /* Not JSON, or shortened by the client. */
+    }
   }
+  const text = JSON.stringify(result ?? "").replaceAll("\\", "");
+  const found = /"(?:swarm|job)_id"\s*:\s*"([\w-]+)"/.exec(text);
+  if (found) return found[1];
   return typeof input?.swarm_id === "string" ? input.swarm_id : undefined;
 }
 function start() {
@@ -113,48 +125,62 @@ function start() {
   }
   poll();
 }
+let polling = false,
+  again = false;
+/** One read at a time, so an older answer can't replace a newer one. */
 async function poll() {
   clearTimeout(timer);
   if (stopped || document.hidden) return;
+  if (polling) {
+    again = true;
+    return;
+  }
+  polling = true;
+  try {
+    await read();
+  } finally {
+    polling = false;
+  }
+  if (stopped || finished()) return;
+  timer = setTimeout(poll, again ? 0 : wait);
+  again = false;
+}
+async function read() {
   try {
     const { contents } = await request("resources/read", {
       uri: `swarm://${encodeURIComponent(id)}/live/${version}`,
     });
+    if (stopped) return;
     const next = JSON.parse(contents[0].text);
+    const lost = failures >= 2;
     failures = 0;
+    job = next.job;
+    reason = next.reason;
     if (next.run) {
       version = next.version;
       run = next.run;
       url = next.viewer_url;
       wait = FAST;
-      render();
-    } else if (next.job) {
-      note(
-        next.reason ||
-          (next.job === "queued" ? "Waiting for a free slot…" : `Swarm ${next.job}…`),
-      );
-      if (["failed", "cancelled", "timed_out"].includes(next.job)) return;
-    } else {
-      wait = Math.min(SLOW, wait * 1.3);
-      if ($("#note").dataset.lost) render();
-    }
-    if (over()) return;
+    } else wait = Math.min(SLOW, wait * 1.3);
+    if (next.run || lost || ended()) render();
+    else if (!run) note(job === "queued" ? "Waiting for a free slot…" : "Starting the swarm…");
   } catch {
+    if (stopped) return;
     wait = SLOW;
-    if (++failures >= 2) {
+    if (++failures >= 2)
       note(
         run
           ? "Not connected. Showing the last state."
           : "This swarm is no longer in this session.",
       );
-      $("#note").dataset.lost = "1";
-    }
   }
-  if (!stopped) timer = setTimeout(poll, wait);
 }
 const over = () => ["DELIVER", "TERMINATED"].includes(run?.phase);
+/** The run ended early. The swarm itself can still say it is working. */
+const ended = () => ["failed", "cancelled", "timed_out"].includes(job);
+const finished = () => over() || ended();
 document.addEventListener("visibilitychange", () => {
-  if (id && !document.hidden && !over()) poll();
+  if (id && !document.hidden && !finished()) poll();
 });
 
 // ---- Drawing ----
@@ -197,23 +223,28 @@ function activity() {
 }
 const agent = (n, dots) => `<button class="agent ${n.state.tone}${dots ? " dot" : ""}${n.id === selected ? " chosen" : ""}" data-agent="${esc(n.id)}"
  title="${esc(n.title)} · ${esc(n.state.label)}" aria-label="${esc(n.title)}, ${esc(n.state.label)}" aria-pressed="${n.id === selected}"><i></i>${dots ? "" : `<span>${esc(n.title)}</span>`}</button>`;
+const outcome = () =>
+  reason ||
+  { cancelled: "This run was cancelled.", timed_out: "This run took too long and was stopped." }[job] ||
+  "This run failed.";
 function render() {
-  delete $("#note").dataset.lost;
+  if (!run) return note(outcome());
   data = graph(run);
   const focused = document.activeElement?.dataset?.agent;
   const [root, ...rest] = data.nodes;
+  const stoppedEarly = ended() && !over();
   const workers = rest.filter((n) => n.tier === 2);
   // Names stop fitting on large swarms. Dots still show every agent.
   const dots = workers.length > 60;
   $("#title").textContent = run.request;
   $("#counts").innerHTML =
-    `<b class="phase ${over() ? (run.phase === "DELIVER" ? "done" : "bad") : "active"}">${esc(PHASES[run.phase] || run.phase)}</b>` +
+    `<b class="phase ${stoppedEarly || run.phase === "TERMINATED" ? "bad" : over() ? "done" : "active"}">${esc(stoppedEarly ? "Stopped" : PHASES[run.phase] || run.phase)}</b>` +
     `<span>${data.nodes.length} agent${data.nodes.length === 1 ? "" : "s"}</span>` +
     TONES.map(([tone, label]) => {
       const n = workers.filter((w) => w.state.tone === tone).length;
       return n ? `<span class="${tone}"><i></i>${n} ${label}</span>` : "";
     }).join("");
-  note(run.awaiting_human ? "The swarm needs an answer from you. Check the chat." : workers.length || over() ? "" : "The orchestrator is planning. Teams appear here when they start.");
+  note(stoppedEarly ? outcome() : run.awaiting_human ? "The swarm needs an answer from you. Check the chat." : workers.length || over() ? "" : "The orchestrator is planning. Teams appear here when they start.");
   $("#teams").innerHTML = `<div class="root">${agent(root)}</div>` +
     rest
       .filter((n) => n.tier === 1)
@@ -268,18 +299,19 @@ $("#expand").onclick = async () => {
 };
 
 let height = 0;
-new ResizeObserver(() => {
+const observer = new ResizeObserver(() => {
   const next = Math.ceil(document.body.getBoundingClientRect().height);
   if (next === height || context.displayMode === "fullscreen") return;
   height = next;
   notify("ui/notifications/size-changed", { height });
-}).observe(document.body);
+});
 request("ui/initialize", {
   protocolVersion: "2026-01-26",
   appInfo: { name: "building-blocks-panel", version: "1" },
   appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] },
 })
   .then((init) => {
+    if (stopped) return;
     context = init.hostContext ?? {};
     capabilities = init.hostCapabilities ?? {};
     applyContext();
@@ -288,7 +320,6 @@ request("ui/initialize", {
       stopped = true;
     }
     notify("ui/notifications/initialized");
-    height = 0;
-    notify("ui/notifications/size-changed", { height: Math.ceil(document.body.getBoundingClientRect().height) });
+    observer.observe(document.body);
   })
   .catch((e) => note(e.message));

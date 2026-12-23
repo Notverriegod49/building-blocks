@@ -12,6 +12,7 @@ import { MockAdapter } from "../src/adapters/mock.js";
 import { createDefaultAdapterRegistry } from "../src/adapters/index.js";
 import { trackSecretEnvVar } from "../src/security.js";
 import { createBuildingBlocksServer } from "../src/server.js";
+import { panelRecord } from "../src/viewer/panel.js";
 import { LiveViewer, viewerMode, viewerRecord, type LiveViewerOptions } from "../src/viewer/live.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -249,8 +250,44 @@ describe("Live viewer", () => {
     try {
       const { job_id } = await s.call("swarm_run_autonomous", { request: "Build a parser", background: true, specialist_model: MODEL });
       let state = await s.live(job_id);
-      while (!state.run) { await new Promise(resolve => setTimeout(resolve, 10)); state = await s.live(job_id); }
-      assert.equal(state.run.request, "Build a parser");
+      for (let i = 0; !state.run && i < 300; i++) { await new Promise(resolve => setTimeout(resolve, 10)); state = await s.live(job_id); }
+      assert.equal(state.run?.request, "Build a parser", JSON.stringify(state));
+    } finally { await s.close(); }
+  });
+
+  it("keeps the job's outcome next to the state of a swarm it continued", async () => {
+    const s = await session({ mode: "link" }, PANELS);
+    try {
+      const { swarm_id } = await s.init();
+      // This client has no sampling, so the continuation fails.
+      const { job_id } = await s.call("swarm_run_autonomous", { swarm_id, background: true });
+      let job = { status: "queued" };
+      for (let i = 0; ["queued", "running"].includes(job.status) && i < 300; i++) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+        job = await s.call("swarm_job_status", { job_id });
+      }
+      assert.equal(job.status, "failed");
+      const state = await s.live(job_id);
+      assert.equal(state.job, "failed");
+      assert.ok(state.reason);
+      assert.equal(state.run.swarm_id, swarm_id);
+      const { run, ...rest } = await s.live(job_id, state.version);
+      assert.equal(run, undefined);
+      assert.equal(rest.job, "failed");
+    } finally { await s.close(); }
+  });
+
+  it("shows the model that did the work", async () => {
+    const s = await session();
+    try {
+      const { swarm_id } = await s.init();
+      const sw = s.coordinator.getSwarm(swarm_id);
+      const { graph } = await import("../viewer/graph.js" as string);
+      const member = { agent_id: "a", title: "A", status: "idle", resolved_alias: "specialist_default" };
+      Object.assign(sw.teams, { x: { team_id: "x", name: "X", lead: { ...member, agent_id: "l" }, specialists: [member] } });
+      Object.assign(sw.tasks, { t1: { task_id: "t1", agent_id: "a", team_id: "x", status: "accepted", reviews: [], spec: { objective: "Write it" },
+        produced_by: { alias: "other", provider: "p", model_used: "fallback-model" } } });
+      assert.equal(graph(panelRecord(sw)).nodes.find((node: { id: string }) => node.id === "a").model, "fallback-model");
     } finally { await s.close(); }
   });
 
@@ -264,6 +301,12 @@ describe("Live viewer", () => {
         if (shown) await s.live(swarm_id);
         await new Promise(resolve => setTimeout(resolve, 250));
         assert.equal(opened.length, shown ? 0 : 1);
+        if (!shown) continue;
+        // That panel says nothing about the next swarm.
+        await s.init("Build a second parser");
+        await s.live(swarm_id);
+        await new Promise(resolve => setTimeout(resolve, 250));
+        assert.equal(opened.length, 1);
       } finally { await s.close(); }
     }
   });

@@ -96,7 +96,7 @@ When a swarm starts, the stdio MCP server opens this viewer in your browser and 
 
 The page follows the newest swarm. Pick another one from the run menu. Later swarms use the page that is already open. When the MCP server stops, the page says **Disconnected** and keeps the last state it received.
 
-**Inside the chat.** Chat clients that support [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) show a live panel in the conversation when a tool starts a swarm. It lists the teams, each agent's state and the latest messages and reviews, and it links to the full viewer. The browser page then stays closed. If no panel appears within six seconds, the browser page opens. A client can show the panel only once the tool returns, so autonomous runs need `background: true` to be watched from the start.
+**Inside the chat.** Chat clients that support [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) show a live panel in the conversation when a tool starts a swarm. It lists the teams, each agent's state and the latest messages and reviews, and it links to the full viewer. The browser page then stays closed. If no panel asks for the swarm within six seconds, the browser page opens. A client can show the panel only once the tool returns, so autonomous runs need `background: true` to be watched from the start.
 
 Set `BUILDING_BLOCKS_VIEWER` in the MCP server's environment to change this:
 
@@ -106,7 +106,7 @@ Set `BUILDING_BLOCKS_VIEWER` in the MCP server's environment to change this:
 | `link` | Return the link without opening a browser. Chat panels still work. |
 | `off` | No page, link or chat panel. |
 
-The page is read-only and is served only on `127.0.0.1`, at an address with a random token. Anyone on this computer who has the link can read the swarm, so treat it like a password. While the browser starts, other accounts on the same computer may be able to see the link in the process list. On a shared computer, use `link` or `off`. Secrets are redacted, and prompts, reference texts and deliverables are never sent to the page or the panel. The panel gets its data through your chat client. The HTTP gateway doesn't serve it.
+The page is read-only and is served only on `127.0.0.1`, at an address with a random token. Anyone on this computer who has the link can read the swarm, so treat it like a password. While the browser starts, other accounts on the same computer may be able to see the link in the process list. On a shared computer, use `link` or `off`. Recognized secrets are redacted, and the fields that hold prompts, reference texts and deliverables are left out. The page and the panel do show what agents write: the request, objectives, messages and review feedback. If an agent quotes a file there, the quote is visible. The panel gets its data through your chat client, but nothing is added to the conversation that the model reads. The HTTP gateway doesn't serve it.
 
 ### Follow a checkpoint file
 

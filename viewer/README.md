@@ -6,7 +6,7 @@ Open [index.html](index.html) directly in Edge or Chrome. The self-contained vie
 
 The stdio MCP server serves this page with its own swarms and opens it when one starts. See [Watch a swarm live](../README.md#watch-a-swarm-live) for settings and security notes. In this mode there are no demos. The run menu lists the server's swarms, and updates arrive at most once a second. A hidden tab catches up when you return to it. **Open run** still opens a checkpoint file. Pick a swarm from the menu to go back.
 
-The page gets assignments, states, messages, calls, reviews and gates. Prompts, reference texts and deliverables stay in the server.
+The page gets assignments, states, messages, calls, reviews and gates. The fields that hold prompts, reference texts and deliverables stay in the server. Text that agents quote in messages or reviews is shown.
 
 ### In the chat
 
