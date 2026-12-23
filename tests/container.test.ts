@@ -95,7 +95,7 @@ describe("commands with a container configured", () => {
   it("keep trying while the engine is already removing the container", { skip: process.platform === "win32" && "needs a script as the engine" }, async t => {
     const root = folder(t), bin = path.join(folder(t), "app"), PATH = process.env.PATH;
     fs.writeFileSync(path.join(bin, "docker"), `#!/bin/sh
-if [ "$1" != rm ]; then exec sleep 30; fi
+if [ "$1" != rm ]; then echo id > "$3"; exec sleep 30; fi
 echo x >> "${bin}/tries"
 if [ $(wc -l < "${bin}/tries") -lt 3 ]; then echo "removal of container bb is already in progress" >&2; exit 1; fi
 echo "Error: No such container: bb" >&2; exit 1
@@ -111,7 +111,7 @@ echo "Error: No such container: bb" >&2; exit 1
 
   it("lock the workspace when a container can't be confirmed gone", { skip: process.platform === "win32" && "needs a script as the engine" }, async t => {
     const root = folder(t), bin = path.join(folder(t), "app"), PATH = process.env.PATH;
-    fs.writeFileSync(path.join(bin, "docker"), '#!/bin/sh\nif [ "$1" = rm ]; then echo "cannot reach the engine" >&2; exit 1; fi\nexec sleep 30\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, "docker"), '#!/bin/sh\nif [ "$1" = rm ]; then echo "cannot reach the engine" >&2; exit 1; fi\necho id > "$3"\nexec sleep 30\n', { mode: 0o755 });
     process.env.PATH = bin + path.delimiter + PATH;
     t.after(() => { process.env.PATH = PATH; });
     const ws = new ExecutionRuntime({ root, container: { image }, commands: { slow: { argv: ["x"], timeout_ms: 300 } } }).workspace("app");
@@ -141,7 +141,8 @@ for (const engine of (process.env.BUILDING_BLOCKS_TEST_CONTAINERS ?? "").split("
       const runtime = new ExecutionRuntime({ root, container: { image: full, engine, ...extra }, commands: { go: { argv: ["node", "run.cjs"], timeout_ms } } });
       return { root, app: path.join(root, "app"), runtime, ws: runtime.workspace("app") };
     };
-    const left = () => execFileSync(engine, ["ps", "--all", "--quiet", "--filter", "name=bb-"]).toString().trim();
+    const ids = () => fs.readdirSync(tmpdir()).filter(file => /^bb-.*\.id$/.test(file));
+    const left = () => execFileSync(engine, ["ps", "--all", "--filter", "name=bb-", "--format", "{{.Names}} {{.Status}}"]).toString().trim();
 
     it("runs in the workspace as the same user, cut off from the machine and the network", async t => {
       const outside = path.join(tmpdir(), "bb-outside-" + process.pid);
@@ -235,9 +236,11 @@ for (const engine of (process.env.BUILDING_BLOCKS_TEST_CONTAINERS ?? "").split("
         const stopped = await ws.run("go", early.signal);
         assert.match(stopped.error!, /cancelled/);
         assert.equal(stopped.still_running, undefined, `stopped after ${wait} ms`);
+        assert.equal(left(), "", `stopped after ${wait} ms`);
       }
-      await new Promise(resolve => setTimeout(resolve, 1_000));
+      await new Promise(resolve => setTimeout(resolve, 2_000));
       assert.equal(left(), "");
+      assert.deepEqual(ids(), []);
       assert.equal(ws.unsafe, false);
     });
 

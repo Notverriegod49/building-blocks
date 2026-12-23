@@ -1,7 +1,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { redactSecrets } from "../security.js";
-import { containerArgs, containerName, findEngine, removeContainer, type ContainerSettings, type Mount } from "./container.js";
+import { CONTAINER_STOP_MS, containerArgs, containerCreated, containerName, findEngine, removeContainer, type ContainerSettings, type Mount } from "./container.js";
 
 /** Declared by the operator in the server config. Models choose a name, never an argument. */
 export interface CommandSpec {
@@ -69,15 +71,21 @@ export function runCommand(spec: CommandSpec, cwd: string, signal?: AbortSignal,
   const name = container && containerName();
   const engine = container && findEngine(container.settings.engine, [cwd, ...container.agentFolders]);
   const env = commandEnv(Boolean(container));
+  const idFile = name && path.join(tmpdir(), name + ".id");
   let argv = spec.argv;
   if (container) {
     if (!engine) return Promise.resolve({ ok: false, exit_code: null, duration_ms: 0, output: "", output_bytes: 0,
       error: `Command could not start: "${container.settings.engine}" was not found on PATH. It did not run outside a container.` });
-    try { argv = [engine!, ...containerArgs(container.settings, name!, cwd, spec.argv, container.readonly)]; }
+    try {
+      const [run, ...rest] = containerArgs(container.settings, name!, cwd, spec.argv, container.readonly);
+      argv = [engine!, run, "--cidfile", idFile!, ...rest];
+    }
     catch (e) { return Promise.resolve({ ok: false, exit_code: null, duration_ms: 0, output: "", output_bytes: 0, error: (e as Error).message }); }
   }
-  // Ending the client doesn't end its container. End the client first, so it can't start one afterwards.
+  // Ending the client doesn't end its container. Let the engine finish creating it, or it would appear after
+  // the removal. Then end the client, so it can't start the container, and remove it.
   const kill = async (child: ChildProcess) => {
+    if (idFile) await containerCreated(idFile, () => !child.pid || child.exitCode !== null || child.signalCode !== null);
     const gone = await killTree(child);
     return container ? await removeContainer(engine!, name!, env) && gone : gone;
   };
@@ -100,6 +108,7 @@ export function runCommand(spec: CommandSpec, cwd: string, signal?: AbortSignal,
       settled = true;
       for (const t of [timer, drain, deadline]) clearTimeout(t);
       signal?.removeEventListener("abort", onAbort);
+      if (idFile) fs.rm(idFile, { force: true }, () => undefined);
       child.stdout?.destroy();
       child.stderr?.destroy();
       if (opts.still_running) child.unref();
@@ -116,7 +125,7 @@ export function runCommand(spec: CommandSpec, cwd: string, signal?: AbortSignal,
       if (stopped) return;
       stopped = reason;
       killed = kill(child);
-      deadline = setTimeout(() => finish(null, { still_running: true }), STOP_GRACE_MS);
+      deadline = setTimeout(() => finish(null, { still_running: true }), container ? CONTAINER_STOP_MS : STOP_GRACE_MS);
     };
     const onAbort = () => stop("Command cancelled.");
     if (signal?.aborted) {

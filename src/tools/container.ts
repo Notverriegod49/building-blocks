@@ -75,6 +75,17 @@ export function containerArgs(c: ContainerSettings, name: string, root: string, 
     "--workdir", "/workspace", "--entrypoint", argv[0], c.image, ...argv.slice(1)];
 }
 
+/** Wait until the engine has written the container's ID, or its client has ended. */
+export async function containerCreated(idFile: string, ended: () => boolean): Promise<void> {
+  for (const deadline = Date.now() + CREATE_MS; Date.now() < deadline && !ended();) {
+    if (fs.statSync(idFile, { throwIfNoEntry: false })?.size) return;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+}
+
+const CREATE_MS = 8_000;
+/** Longest stop: creating, removing and a margin. */
+export const CONTAINER_STOP_MS = 20_000;
 /** Shorter than the time a stopped command gets, so the result still counts. */
 const REMOVE_MS = 8_000;
 
@@ -102,9 +113,9 @@ export function findEngine(engine: string, agentFolders: string[], PATH = proces
 /**
  * Remove a container once its client has ended. False means the engine didn't
  * confirm it is gone. The client asks for a container and only then starts it,
- * so one that doesn't exist yet can never start. The second look usually
- * removes one that the engine was still creating. If creating takes longer, a
- * container that never ran stays behind. Errors are tried again, because the
+ * so one that doesn't exist yet can never start. Callers wait for it to be
+ * created first. If that takes too long, a container that never ran can stay
+ * behind. Errors are tried again, because the
  * engine reports one while it is already removing the container itself.
  */
 export async function removeContainer(engine: string, name: string, env: NodeJS.ProcessEnv): Promise<boolean> {
