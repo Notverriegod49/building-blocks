@@ -384,14 +384,29 @@ export class Workspace {
     return { settings: this.container, readonly, agentFolders: [this.container.executionRoot] };
   }
 
-  async run(name: string, signal?: AbortSignal): Promise<CommandResult> {
+  /** Paths for a command line. Each must be an existing file here that no program would take for an option. */
+  private fileArguments(files: string[]): string[] {
+    if (files.length > MAX_COMMAND_FILES) throw new Error(`Pass at most ${MAX_COMMAND_FILES} files.`);
+    return [...new Set(files.map((file) => {
+      const target = this.resolve(file);
+      if (!fs.statSync(target, { throwIfNoEntry: false })?.isFile()) throw new Error(`"${file}" is not a file.`);
+      const shown = path.relative(this.root, target).split(path.sep).join("/");
+      if (!/^[\p{L}\p{N}_.[(]/u.test(shown) || /[\p{Cc}*?]/u.test(shown)) throw new Error(`File name "${file}" can't be passed to a command.`);
+      return shown;
+    }))];
+  }
+
+  async run(name: string, signal?: AbortSignal, files: string[] = []): Promise<CommandResult> {
     if (!Object.hasOwn(this.commands, name)) {
       throw new Error(`Unknown command "${name}". Available: ${Object.keys(this.commands).join(", ") || "none"}.`);
     }
+    const spec = this.commands[name];
+    if (files.length && !spec.accepts_files) throw new Error(`Command "${name}" doesn't accept files. Run it without them.`);
+    const argv = [...spec.argv, ...this.fileArguments(files)];
     const container = this.prepareContainer();
     const marker = path.join(this.root, "..", "running");
     if (this.isolated) await fs.promises.writeFile(marker, "", { flag: "wx", flush: true });
-    const result = await runCommand(this.commands[name], this.root, signal, container);
+    const result = await runCommand({ ...spec, argv }, this.root, signal, container);
     if (result.still_running) this.unsafe = true;
     else if (this.isolated) await fs.promises.unlink(marker);
     return result;
@@ -412,6 +427,8 @@ export function page(text: string, offset = 0, limit = MAX_READ_CHARS) {
   const end = Math.min(text.length, offset + Math.min(limit, MAX_READ_CHARS));
   return { offset, text: text.slice(offset, end), total_chars: text.length, next_offset: end < text.length ? end : null };
 }
+
+const MAX_COMMAND_FILES = 50;
 
 export class ExecutionRuntime {
   readonly root: string;
@@ -436,7 +453,10 @@ export class ExecutionRuntime {
       if (ms !== undefined && (!Number.isSafeInteger(ms) || ms < 1 || ms > 3_600_000)) {
         throw new Error(`execution.commands.${name}.timeout_ms must be between 1 and 3600000.`);
       }
-      this.commands[name] = { argv: [...spec.argv], description: spec.description, timeout_ms: ms };
+      if (spec.accepts_files !== undefined && typeof spec.accepts_files !== "boolean") {
+        throw new Error(`execution.commands.${name}.accepts_files must be true or false.`);
+      }
+      this.commands[name] = { argv: [...spec.argv], description: spec.description, timeout_ms: ms, accepts_files: spec.accepts_files };
     }
   }
 

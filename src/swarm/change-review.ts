@@ -118,18 +118,30 @@ export function verify(pass: Scope, files: Source[], rows: Finding[]) {
   }));
 }
 
-/** One entry per top-level declaration, for spotting names used or repeated in other groups. Types include their fields. */
+/** Members at the first indentation level: methods and fields of a class, or keys of an object. */
+function members(lines: string[]) {
+  const indent = /^\s+/.exec(lines.find(l => l.trim()) ?? "")?.[0];
+  if (!indent) return [];
+  return lines.filter(l => l.startsWith(indent) && /^(?:["'][^"']+["']\s*:|(?:(?:public|protected|static|async|readonly|override|get|set)\s+)*\*?[A-Za-z_$][\w$]*\??\s*(?:<[^>]*>)?[(:=,])/.test(l.slice(indent.length)))
+    .map(l => l.trimEnd().slice(0, 120));
+}
+
+/** One entry per top-level declaration, for spotting names used or repeated in other groups. Types include their fields, classes and objects their members. */
 export function declarations(file: Pick<Source, "file" | "text">) {
   const lines = file.text.split(/\r?\n/);
   const closing = lines.flatMap((line, i) => line.startsWith("}") ? [i] : []);
   let next = 0;
   return lines.flatMap((line, i) => {
     while (closing[next] <= i) next++;
-    const name = line.length < 1000 && /^(?:export |default |async |public |pub |abstract |static )*(?:function\*?|const|let|class|interface|type|enum|def|fn|func|struct|trait) +([A-Za-z_$][\w$]{2,})/.exec(line)?.[1];
-    if (!name) return [];
+    const name = line.length < 1000 && /^(?:export |default |async |public |pub |abstract |static )*(?:function\*?|const|let|class|interface|type|enum|def|fn|func|struct|trait) +([A-Za-z_$][\w$]+)/.exec(line)?.[1];
+    // Short names match too much, unless a file exports one, such as db.
+    if (!name || (name.length < 3 && !line.startsWith("export "))) return [];
     const block = /^(?:export |default |pub )*(?:interface|type|struct|enum) .*\{\s*$/.test(line) && next < closing.length;
     let code = block ? line : line.slice(0, 160);
     if (block) for (let j = i + 1; j <= closing[next] && code.length < 600; j++) code += "\n" + lines[j];
+    else if (next < closing.length && /^(?:export |default |abstract )*(?:class .*|(?:const|let) [\w$]+[^=]*= *)\{\s*$/.test(line)) {
+      for (const member of members(lines.slice(i + 1, closing[next]))) if (code.length < 600) code += "\n" + member;
+    }
     code = code.slice(0, 600);
     return [{ name, file: file.file, line: i + 1, code }];
   });

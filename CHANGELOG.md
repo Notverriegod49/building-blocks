@@ -15,6 +15,8 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 - Leads see what the other teams own, and the code map puts a team's own files and their imports first.
 - Authors' assumptions and notes reach their reviewer and the orchestrator, which now sees what each accepted task did when it judges the gates.
 - `fs_write` accepts `edits`, so a specialist sends only what changes instead of the whole file.
+- `accepts_files` on a configured command lets specialists [run it on chosen files](docs/execution.md), such as the tests for their own part.
+- The orchestrator [sees recorded evidence](docs/execution.md#what-the-orchestrator-sees) before it delivers: the files each task wrote and the last output of each command. Planners also see the members of classes and exported objects.
 - `swarm_init` returns `advice` when a single agent would probably do.
 
 - A [swarm panel inside the chat](README.md#watch-a-swarm-live) for clients that support MCP Apps. The browser page opens only if no panel appears.
