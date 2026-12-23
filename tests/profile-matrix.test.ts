@@ -52,6 +52,7 @@ const MOCK_ALIAS = "specialist_default";
 
 /** Natural briefs that should classify to each profile (optional-team triggers included). */
 const REPRESENTATIVE: Record<string, string> = {
+  code_change: "Refactor the parser module and fix its bugs",
   "3d_character":
     "Sculpt an advanced game-ready 3d character knight in armor with pbr texture, rig and animation",
   software_project:
@@ -84,6 +85,7 @@ const OPTIONAL_DROPPED: Record<string, string> = {
 
 /** A feasible tier per profile for the full execute->review->merge path. */
 const E2E_TIER: Record<string, Complexity> = {
+  code_change: "M",
   "3d_character": "L",
   software_project: "M",
   research_report: "M",

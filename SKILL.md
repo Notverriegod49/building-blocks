@@ -31,7 +31,9 @@ Activate this skill when:
 - The user asks for **explicit contracts, review gates, audit trails, or budget caps** across parallel subagents.
 - The user explicitly asks to use `building-blocks` or a swarm MCP.
 
-Do **not** spin up a full swarm for trivial single-file edits, quick questions, or 1–2 step tasks.
+Swarms pay off when the work splits into parts that don't wait for each other: migrations, sweeps, audits, many similar fixes, or features in separate areas.
+
+Do **not** spin up a swarm for single-file edits, quick questions, 1–2 step tasks, or one hard problem that has to be thought through in order. One agent does those for fewer tokens. If `swarm_init` returns `advice`, consider it.
 
 ---
 
@@ -74,7 +76,7 @@ Or with multi-provider routing (`static` or `assisted` mode):
 **If `swarm_init` returns validation errors**: fix all listed items together (the server reports all 7 checklist checks at once) and retry. For offline planning without configured env vars, pass `skip_validation_pings: true`.
 
 ### 2. Handle Classification & Unknown Domains
-- If `classification.requires_meta_prompt` is `false`: start from `suggested_plan`.
+- If `classification.requires_meta_prompt` is `false`: start from `suggested_plan`. If it fits, call `swarm_plan` with only `swarm_id`. To resize it, add `teams` with every team to use. Don't write the whole plan out again.
 - If `classification.requires_meta_prompt` is `true`: follow the returned `meta_prompt` to design a real-world departmental `RoleProfile` (no generic "Team 1 / Team 2"), register it via `swarm_register_profile`, and then build your `SwarmPlan`.
 
 ### 3. Tailor & Lock the Plan (`swarm_plan`)
@@ -236,7 +238,7 @@ The default transport is stdio. The [optional HTTP gateway](docs/gateway.md) req
 - `swarm://{id}/final`, `swarm://{id}/log`
 
 ### Built-In Profiles (7)
-`3d_character`, `software_project`, `research_report`, `creative_writing`, `data_analysis`, `marketing_campaign`, `game_design` (plus `custom` via meta-prompt).
+`code_change`, `3d_character`, `software_project`, `research_report`, `creative_writing`, `data_analysis`, `marketing_campaign`, `game_design` (plus `custom` via meta-prompt).
 
 ### Prompts (3)
 - `swarm_start` — Guided intake before `swarm_init`

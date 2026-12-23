@@ -60,6 +60,7 @@ const XL_BRIEF = "Create a comprehensive full-scale 3D character of a stylized s
 
 /** Briefs without optional-team triggers (judge sweep methodology). */
 const DROPPED: Record<string, string> = {
+  code_change: "Refactor the parser module and fix its bugs",
   software_project: "Build a headless backend API server with data pipeline, observability and automated testing",
   research_report: "Produce a research report with sources, analysis, synthesis and verification",
   "3d_character": "Sculpt a static display bust statue of a stylized sky explorer for 3d print",
@@ -178,12 +179,15 @@ describe("Strict staffing: 28 feasible plans meet the FULL published floors (no 
 
         // One team below the published minimum: scaling trims to the target
         // and strict submit must cite the FULL floor, not a clamped one.
-        const scaledTeams = scalePlanStaffing(plan, { target_teams: floor.min_teams - 1 }, init.limits);
-        assert.equal(scaledTeams.plan.teams.length, floor.min_teams - 1, "scaling must reach the below-floor target");
-        assert.throws(
-          () => coordinator.submitPlan(scaledTeams.plan, { strict_staffing: true }),
-          new RegExp(`below recommended minimum \\(${floor.min_teams}\\) for ${tier} complexity`)
-        );
+        // A floor of one team has nothing below it.
+        if (floor.min_teams > 1) {
+          const scaledTeams = scalePlanStaffing(plan, { target_teams: floor.min_teams - 1 }, init.limits);
+          assert.equal(scaledTeams.plan.teams.length, floor.min_teams - 1, "scaling must reach the below-floor target");
+          assert.throws(
+            () => coordinator.submitPlan(scaledTeams.plan, { strict_staffing: true }),
+            new RegExp(`below recommended minimum \\(${floor.min_teams}\\) for ${tier} complexity`)
+          );
+        }
 
         // One specialist below the published minimum. Trimming keeps >=1 per
         // group, so when the plan cannot go below the floor the strict path

@@ -1,6 +1,7 @@
+import { connectOrder, adjustPlan, gateScope, orderProblems, type TeamChoice } from "../profiles/adjust.js";
 import { announce, instructions, lateChanges, publish, receive, updateTool, validateUpdates } from "./communication.js";
 import { canReview, reviewPolicy, recordAuthor, reviewEvidence, verifyAcceptedReview } from "./review.js";
-import type { ProducedBy } from "../types.js";
+import type { ProducedBy, ToolLimit } from "../types.js";
 import { approvers, bindApprovers, requestApproval, secured, verified, canonical } from "./approvals.js";
 import { startBranch, publishBranch, withoutBody, type Draft } from "./pull-request.js";
 import { deliveryState } from "./partial.js";
@@ -62,7 +63,7 @@ import { BudgetTracker, CallPipeline, checkEmbeddedSchemas, checkSchemaPatterns,
 import { DEFAULT_LIMITS, limitErrors, MODEL_CEILINGS, ModelRouter, normalizeSwarmConfig } from "../routing/router.js";
 import { TaskCopy, discard } from "../tools/task-workspace.js";
 import { ExecutionRuntime, publicError, type ExecutionConfig } from "../tools/workspace.js";
-import { artifactRef, callTool, grantedTools, toolsForTask, validateGrants, type TaskTools } from "../tools/specialist-tools.js";
+import { artifactRef, callTool, grantedTools, profileToolLimits, toolLimit, toolsForTask, validateGrants, type TaskTools } from "../tools/specialist-tools.js";
 import { checkProblem, describeEvidence, freshEvidence, runChecks } from "./gate-checks.js";
 import { isDeepStrictEqual } from "node:util";
 import { getAutonomyState } from "./autonomy-runtime.js";
@@ -423,6 +424,8 @@ export class SwarmCoordinator {
     orchestrator_prompt: string;
     meta_prompt?: string;
     suggested_plan?: SwarmPlan;
+    /** Said only when a swarm is probably not worth its tokens. */
+    advice?: string;
     data_disclosure: Record<string, string[]>;
     warnings: string[];
     limits: SwarmLimits;
@@ -480,7 +483,7 @@ export class SwarmCoordinator {
     }
 
     const swarmId = shortId("sw");
-    const classification = this.profiles.classify(input.request, input.profile_hint, input.complexity ?? "auto");
+    const classification = this.profiles.classify(input.request, input.profile_hint, input.complexity ?? "auto", Boolean(input.execution));
     const profile = classification.requires_meta_prompt ? undefined : this.profiles.get(classification.profile_id);
 
     const execution = input.execution ? this.prepareExecution(input.execution, profile?.acceptance_gates ?? []) : undefined;
@@ -564,6 +567,7 @@ export class SwarmCoordinator {
       plan_requirements: structuredClone({
         floor: profile?.min_staffing?.[classification.complexity],
         gates: requiredGates,
+        tool_limits: profileToolLimits(profile),
       }),
       reference_material: input.reference_material ?? [],
       constraints: input.constraints,
@@ -600,23 +604,8 @@ export class SwarmCoordinator {
     this.logDecision(record, "orchestrator", "classification", `Classified as ${classification.profile_id} (${classification.complexity})`, classification.rationale);
     this.emit(record, "swarm_initialized", { classification, data_disclosure: disclosure });
 
-    let suggestedPlan: SwarmPlan | undefined;
-    let metaPrompt: string | undefined;
-    if (profile) {
-      suggestedPlan = this.profiles.buildSuggestedPlan(
-        swarmId,
-        profile,
-        input.request,
-        classification.complexity,
-        limits.max_teams,
-        limits.max_specialists_per_team,
-        input.constraints?.must_include_teams,
-        input.constraints?.must_exclude_teams
-      );
-      suggestedPlan.gates.push(...structuredClone(execution?.required_gates ?? []));
-    } else {
-      metaPrompt = buildUnknownDomainMetaPrompt(input.request);
-    }
+    const suggestedPlan = this.suggestedPlan(record);
+    const metaPrompt = profile ? undefined : buildUnknownDomainMetaPrompt(input.request);
 
     this.checkpoint(record);
 
@@ -627,10 +616,32 @@ export class SwarmCoordinator {
       orchestrator_prompt: orchPrompt,
       meta_prompt: metaPrompt,
       suggested_plan: suggestedPlan,
+      ...(classification.profile_id === "code_change" && classification.complexity === "S" ? {
+        advice: "This looks like one small change. A single agent usually makes it for fewer tokens than a swarm. A swarm still helps if you want a separate reviewer or a cheaper model to do the work.",
+      } : {}),
       data_disclosure: disclosure,
       warnings,
       limits,
     };
+  }
+
+  /** The plan the profile suggests for this swarm. The same swarm always gets the same one. */
+  suggestedPlan(sw: SwarmRecord): SwarmPlan | undefined {
+    const { profile_id, complexity, requires_meta_prompt } = sw.classification;
+    const profile = requires_meta_prompt ? undefined : this.profiles.get(profile_id);
+    if (!profile) return undefined;
+    const plan = this.profiles.buildSuggestedPlan(sw.swarm_id, profile, sw.request, complexity,
+      sw.limits.max_teams, sw.limits.max_specialists_per_team, sw.constraints?.must_include_teams, sw.constraints?.must_exclude_teams);
+    // The gates fixed at initialization count, even if the profile has changed since.
+    plan.gates = structuredClone(sw.plan_requirements?.gates ?? [...plan.gates, ...(sw.execution?.required_gates ?? [])]);
+    return plan;
+  }
+
+  /** The suggested plan, limited to the listed teams when there are any. */
+  planFromSuggestion(swarmId: string, teams?: TeamChoice[]): SwarmPlan {
+    const plan = this.suggestedPlan(this.getSwarm(swarmId));
+    if (!plan) throw new Error("This swarm has no suggested plan. Send a complete plan.");
+    return teams ? adjustPlan(plan, teams) : plan;
   }
 
   reviewWorkspace(sw: SwarmRecord) {
@@ -686,13 +697,25 @@ export class SwarmCoordinator {
       const errors = missingRequiredGates(sw.blackboard.plan, trusted, this.isAutonomousSwarm(sw), secured(sw));
       if (errors.length) throw new Error(`The checkpoint's plan doesn't match the authorized settings: ${errors.join(" ")}`);
     }
-    const planProfile = sw.blackboard.plan?.profile_id ? this.profiles.get(sw.blackboard.plan.profile_id) : profile;
+    const limits = this.toolLimits(sw);
+    // Older checkpoints don't hold the limits of a custom profile that is missing now. Keep the tools they had.
+    const unknown = !requires_meta_prompt && !profile && !sw.plan_requirements.tool_limits;
     for (const team of Object.values(sw.teams)) {
-      const template = findTeamTemplate(planProfile, team.team_id);
+      const source = sw.blackboard.plan?.teams.find((t) => t.team_id === team.team_id)?.like ?? team.team_id;
       for (const agent of team.specialists) {
-        agent.tool_allowlist = grantedTools(sw, agent.role_id, template?.specialists.find((s) => s.role_id === agent.role_id)?.tool_allowlist);
+        agent.tool_allowlist = grantedTools(sw, agent.role_id, unknown ? agent.tool_allowlist : toolLimit(limits, source, agent.role_id));
       }
     }
+  }
+
+  /**
+   * Every set of tool limits that applies: the ones recorded for the swarm's profile and for the one its plan
+   * names, and those of the same profiles now. Naming another profile, or losing one, can't lift a limit.
+   */
+  private toolLimits(sw: SwarmRecord): (ToolLimit[] | undefined)[] {
+    const { profile_id, requires_meta_prompt } = sw.classification;
+    const profiles = new Set([requires_meta_prompt ? undefined : profile_id, sw.blackboard.plan?.profile_id]);
+    return [sw.plan_requirements?.tool_limits, sw.plan_requirements?.plan_tool_limits, ...[...profiles].map((id) => profileToolLimits(id === undefined ? undefined : this.profiles.get(id)))];
   }
 
   private prepareExecution(input: ExecutionInput, profileGates: AcceptanceGate[], except?: string): SwarmExecution {
@@ -839,7 +862,7 @@ export class SwarmCoordinator {
       }
     }
 
-    errors.push(...rosterErrors(plan));
+    errors.push(...rosterErrors(plan), ...orderProblems(plan));
     if (!Array.isArray(plan.integration_order) || plan.integration_order.length !== teamIds.size ||
         new Set(plan.integration_order).size !== teamIds.size ||
         plan.integration_order.some((id) => !teamIds.has(id))) {
@@ -891,6 +914,16 @@ export class SwarmCoordinator {
     if ((autonomous || opts?.strict_staffing) && !sw.plan_requirements && !requires_meta_prompt && !profile) {
       forbidden.push(`Cannot verify requirements for missing profile "${profile_id}".`);
     }
+    if (!requires_meta_prompt && plan.teams.some((t) => t.like)) {
+      const suggested = new Set(this.suggestedPlan(sw)?.teams.map((t) => t.team_id));
+      const known = (id: string) => suggested.has(id) || Boolean(findTeamTemplate(profile, id));
+      for (const { team_id, like } of plan.teams) {
+        if (!like || like === team_id) continue;
+        if (!known(like)) errors.push(`Team "${team_id}" copies unknown team "${like}".`);
+        // It would swap that team's people and tool limits for another's.
+        else if (known(team_id)) errors.push(`"${team_id}" is a suggested team, so it can't copy "${like}". Use a new team_id for a copy.`);
+      }
+    }
     if (autonomous) {
       if (plan.profile_id !== undefined && plan.profile_id !== profile_id) errors.push("PLAN cannot change profile_id.");
       if (plan.complexity !== complexity) errors.push(`PLAN cannot change mission complexity. Use "${complexity}".`);
@@ -937,11 +970,16 @@ export class SwarmCoordinator {
     if ((autonomous && sw.blackboard.plan) || this.planFrozenReason(sw)) {
       throw new Error("The plan is frozen after spawning or starting work. Initialize a new swarm to change it.");
     }
+    plan = connectOrder(plan);
     const { warnings, totalSpecialists, assistedCheck } = this.validatePlan(sw, plan, opts, autonomous);
     indexGateResults(plan.gates, sw.failed_gate_results);
 
     // Store plan, contracts, style guide on blackboard
     sw.blackboard.plan = structuredClone(plan);
+    if (plan.profile_id && plan.profile_id !== sw.classification.profile_id) {
+      const plan_tool_limits = profileToolLimits(this.profiles.get(plan.profile_id));
+      sw.plan_requirements = { ...(sw.plan_requirements ?? { gates: [] }), plan_tool_limits };
+    } else delete sw.plan_requirements?.plan_tool_limits;
     sw.blackboard.style_guide = structuredClone(plan.style_guide ?? {});
     sw.blackboard.contracts = {};
     for (const c of plan.contracts ?? []) {
@@ -1019,13 +1057,15 @@ export class SwarmCoordinator {
       lead_prompt: string;
     }> = [];
 
+    const limits = this.toolLimits(sw);
     for (const pt of targetTeams) {
       const state = sw.teams[pt.team_id];
-      const tmpl = findTeamTemplate(profile, pt.team_id);
+      const tmpl = findTeamTemplate(profile, pt.like ?? pt.team_id);
 
       const specialists: AgentInstance[] = [];
       for (const group of pt.specialists) {
         const sTmpl = tmpl?.specialists.find((s) => s.role_id === group.role_id);
+        const allowed = toolLimit(limits, pt.like ?? pt.team_id, group.role_id);
         for (let i = 1; i <= group.count; i++) {
           const agentId = `${pt.team_id}_${group.role_id}_${i}`;
           const assignedModel = sw.config.model_selection === "assisted" ? group.model : undefined;
@@ -1047,7 +1087,7 @@ export class SwarmCoordinator {
             model_hint: sTmpl?.model_hint,
             assigned_model: assignedModel,
             resolved_alias: resolvedAlias,
-            tool_allowlist: sw.execution ? grantedTools(sw, group.role_id, sTmpl?.tool_allowlist) : sTmpl?.tool_allowlist ?? [],
+            tool_allowlist: sw.execution ? grantedTools(sw, group.role_id, allowed) : sTmpl?.tool_allowlist ?? allowed ?? [],
             system_prompt: "",
             status: "idle",
           });
@@ -3576,7 +3616,7 @@ function assignedSpecialist(team: SwarmRecord["teams"][string] | undefined, task
 function missingRequiredGates(plan: SwarmPlan, required: AcceptanceGate[], autonomous: boolean, signed = false): string[] {
   return required.filter((gate) => {
     const proposed = plan.gates.find((g) => g.gate_id === gate.gate_id);
-    if (proposed?.teams && (!gate.teams || gate.teams.some(id => !proposed.teams!.includes(id)))) return true;
+    if (proposed?.teams && (!gate.teams || gateScope(gate.teams, plan.teams).some(id => !proposed.teams!.includes(id)))) return true;
     if (!autonomous && !(signed && gate.requires_human) && !gate.check && !gate.rubric && !gate.teams) return false;
     return !proposed || proposed.owner !== gate.owner || proposed.phase !== gate.phase ||
       (gate.requires_human && !proposed.requires_human) ||
@@ -3615,8 +3655,5 @@ function rosterErrors(plan: SwarmPlan): string[] {
 
 function findTeamTemplate(profile: RoleProfile | undefined, teamId: string) {
   if (!profile) return undefined;
-  return (
-    profile.team_templates.find((t) => t.team_id === teamId) ??
-    profile.cross_cutting_teams.find((t) => t.team_id === teamId)
-  );
+  return [...profile.team_templates, ...profile.cross_cutting_teams].find((t) => t.team_id === teamId);
 }

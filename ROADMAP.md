@@ -183,6 +183,7 @@ Measured on a mock run with 8 teams, 46 tasks and 102 model calls. **The 10x gai
 | Batch up to four reviews per call | 46 review calls, 102 total | 16 review calls, 72 total | 25.2% less estimated total input | Mock benchmark, [live quality unmeasured](docs/execution.md#batched-review) | ✅ Opt-in |
 | Remove whitespace from JSON sent to models | 140,383 input tokens | about 135,000 | 1.04x | Measured | ✅ |
 | Page the log resource | 111,404 tokens | 1,000 to 3,000 a page | Depends on use | Estimated | ✅ |
+| [Staff the work, not the org chart](README.md#how-big-should-a-swarm-be) | 60 calls for a typo, 60 for a 60-file migration | 4 calls, 19 calls | 15x, 3.2x | Mock benchmark | ✅ |
 | Provider prompt caching | 47,970 repeated tokens | Depends on the provider | Unknown | Needs a live test | ⏭️ |
 
 These overlap, so they can't be multiplied together. The first saving applies only when the caller doesn't go on to read the full delivery.

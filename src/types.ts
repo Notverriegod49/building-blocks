@@ -303,6 +303,8 @@ export interface SpecialistTemplate {
   tool_allowlist?: string[];
   default_count?: number;
   min_count?: number;
+  /** Exact count per size, instead of scaling default_count. */
+  counts?: Partial<Record<Complexity, number>>;
 }
 
 export interface TeamTemplate {
@@ -487,6 +489,10 @@ export interface PlannedTeam {
   optional?: boolean;
   owns?: string[];
   does_not_own?: string[];
+  /** Profile team this one copies. It keeps that team's people, tool limits and gates. */
+  like?: string;
+  /** Teams whose accepted work this one needs before it starts. */
+  after?: string[];
 }
 
 export interface DeliverableSpec {
@@ -563,6 +569,9 @@ export interface AgentInstance {
   review_prompt?: string;
   status: "idle" | "working" | "blocked" | "done" | "failed";
 }
+
+/** Workspace tools that a profile allows one role of one team. */
+export interface ToolLimit { team_id: string; role_id: string; tools: string[] }
 
 export interface TaskSpec {
   objective: string;
@@ -872,6 +881,10 @@ export interface SwarmRecord {
   plan_requirements?: {
     floor?: { min_teams: number; min_specialists: number };
     gates: AcceptanceGate[];
+    /** The profile's tool limits, when it has any. An empty list is a role without one. */
+    tool_limits?: ToolLimit[];
+    /** The same for the profile that the plan names, recorded when the plan is accepted. */
+    plan_tool_limits?: ToolLimit[];
   };
   reference_material: string[];
   constraints?: {

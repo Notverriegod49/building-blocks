@@ -31,6 +31,7 @@ import type {
 } from "../types.js";
 import { SwarmAdapterError } from "../types.js";
 import type { BudgetTracker } from "../routing/pipeline.js";
+import { adjustPlan, gateScope } from "../profiles/adjust.js";
 import { scalePlanStaffing, type StaffingTargets } from "../profiles/staffing.js";
 import { brief, buildModelCatalogText, DELIVERABLE_RULE, withoutHostTools } from "../prompts/assembler.js";
 import { references, unknownReference } from "./reference.js";
@@ -775,10 +776,12 @@ function restoreRequiredGates(plan: SwarmPlan, required: AcceptanceGate[]): void
   for (const gate of structuredClone(required)) {
     const at = plan.gates.findIndex((g) => g?.gate_id === gate.gate_id);
     if (at < 0) {
+      if (gate.teams && Array.isArray(plan.teams)) gate.teams = gateScope(gate.teams, plan.teams);
       plan.gates.push(gate);
       continue;
     }
     const { teams: _teams, ...proposed } = plan.gates[at];
+    if (gate.teams) gate.teams = gateScope(gate.teams, plan.teams);
     const extra = (Array.isArray(proposed.criteria) ? proposed.criteria : []).filter((c) => !gate.criteria.includes(c));
     plan.gates[at] = { ...proposed, ...gate, criteria: [...gate.criteria, ...extra],
       phase: gate.phase, requires_human: gate.requires_human || proposed.requires_human };
@@ -819,22 +822,7 @@ async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffin
   if (!orchestrator) throw new Error("Swarm has no orchestrator instance.");
 
   let plan = suggestedPlan;
-  if (!plan && !sw.classification.requires_meta_prompt) {
-    const profile = coordinator.profiles.get(sw.classification.profile_id);
-    if (profile) {
-      plan = coordinator.profiles.buildSuggestedPlan(
-        sw.swarm_id,
-        profile,
-        sw.request,
-        sw.classification.complexity,
-        sw.limits.max_teams,
-        sw.limits.max_specialists_per_team,
-        sw.constraints?.must_include_teams,
-        sw.constraints?.must_exclude_teams
-      );
-      plan.gates.push(...structuredClone(sw.execution?.required_gates ?? []));
-    }
-  }
+  plan ??= coordinator.suggestedPlan(sw);
   if (plan && staffing && (staffing.target_teams || staffing.target_specialists)) {
     const scaled = scalePlanStaffing(plan, staffing, sw.limits);
     plan = scaled.plan;
@@ -842,6 +830,18 @@ async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffin
   }
 
   const mail = collectMailWindow(sw, orchestrator.agent_id, state.mailbox_cursors);
+  // One team for a small job leaves nothing to decide. Its lead still sees the files before splitting the work.
+  if (plan?.profile_id === "code_change" && plan.teams.length === 1 && plan.complexity === "S" && !mail.messages.length && sw.config.model_selection !== "assisted" &&
+      (staffing?.target_teams ?? 1) === 1) {
+    try {
+      internals.validatePlan(sw, plan, ctx.opts, true);
+      installAutonomousPlan(ctx, plan, "approve_suggested", "Small job for one team, so no planning call was needed.");
+      return;
+    } catch (e) {
+      if (!(e instanceof InvalidDecision)) throw e;
+    }
+  }
+  let chosen: SwarmPlan | undefined;
   const pool = coordinator.router.getApprovedPool(sw.config);
   const project = await mapFor(ctx);
   const decision = await reasoningCall<OrchestratorPlanDecision>(
@@ -850,8 +850,11 @@ async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffin
     decisionUserText(
       "PLAN",
       [
-        "Plan this swarm. approve_suggested accepts the suggested plan as-is; submit_plan supplies a complete SwarmPlan; abort stops the run.",
-        "Staff enough teams and specialists for the complexity. Keep interface contracts and acceptance gates (including requires_human gates).",
+        "Plan this swarm with the fewest teams that can work side by side. Every team costs planning and review calls. An extra specialist costs nothing until its lead gives it a task.",
+        ...(plan ? [
+          "Actions: approve_suggested takes the suggested plan as it is. adjust_suggested keeps its contracts and gates and changes the teams. submit_plan replaces it with a complete SwarmPlan, which is rarely needed. abort stops the run.",
+          "For adjust_suggested, set teams to every team to use. team_id is a suggested team, or a new one with like set to the suggested team it copies. Optional: mandate, owns (paths or topics), specialists (total), after (team_ids whose accepted work it needs). Split by parts of the work that can change separately, and leave out teams this mission doesn't need.",
+        ] : ["Actions: submit_plan supplies a complete SwarmPlan. abort stops the run."]),
         ...(sw.reference_material?.length ? ["reference_material holds texts the user supplied with the mission. Team leads get them too, and choose which ones each specialist gets."] : []),
         ...(project ? [MAP_NOTE + ". Give teams mandates that match how it is divided."] : []),
       ],
@@ -863,6 +866,8 @@ async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffin
         classification: sw.classification,
         limits: { ...sw.limits, token_budget_total: coordinator.getBudget(sw.swarm_id).token_budget_total },
         suggested_plan: plan ?? null,
+        minimum_staffing: ctx.opts.strict_staffing ? sw.plan_requirements?.floor : undefined,
+        staffing_targets: staffing,
         required_gates: plan ? undefined : sw.plan_requirements?.gates,
         requires_meta_prompt: sw.classification.requires_meta_prompt,
         minimum_gate_trust: sw.config.minimum_gate_trust,
@@ -873,25 +878,32 @@ async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffin
     ),
     ORCHESTRATOR_PLAN_SCHEMA, d => {
       if (d.action === "abort") return;
-      const candidate = d.action === "approve_suggested" ? plan : d.plan as unknown as SwarmPlan;
-      if (!candidate) throw new InvalidDecision("No suggested plan. Use submit_plan.", "plan");
+      const candidate = d.action === "submit_plan" ? d.plan as unknown as SwarmPlan
+        : d.action === "adjust_suggested" && plan ? adjustPlan(plan, d.teams ?? []) : plan;
+      if (!candidate) throw new InvalidDecision("Use submit_plan with a complete plan.", "plan");
       restoreRequiredGates(candidate, sw.plan_requirements?.gates ?? []);
       internals.validatePlan(sw, candidate, ctx.opts, true);
+      chosen = candidate;
     }
   );
   markMailConsumed(sw, orchestrator.agent_id, state.mailbox_cursors, mail);
   saveAutonomyState(sw, state, internals);
   applyDecisionMessages(ctx, orchestrator.agent_id, decision.messages);
-  internals.emit(sw, "autonomy_plan_decision", { action: decision.action, rationale: redactSecrets(decision.rationale).slice(0, 400) });
 
   if (decision.action === "abort") {
+    internals.emit(sw, "autonomy_plan_decision", { action: decision.action, rationale: redactSecrets(decision.rationale).slice(0, 400) });
     state.status = "terminated";
     terminateWithEvidence(ctx, `Orchestrator aborted planning: ${decision.rationale}`, "The orchestrator aborted planning.");
     return;
   }
 
-  const finalPlan = decision.action === "approve_suggested" ? plan! : decision.plan as unknown as SwarmPlan;
-  const submitted = internals.installPlan(finalPlan, ctx.opts, true);
+  installAutonomousPlan(ctx, chosen!, decision.action, decision.rationale);
+}
+
+function installAutonomousPlan(ctx: RunContext, plan: SwarmPlan, action: string, rationale: string): void {
+  const { sw, internals, coordinator, state } = ctx;
+  internals.emit(sw, "autonomy_plan_decision", { action, rationale: redactSecrets(rationale).slice(0, 400) });
+  const submitted = internals.installPlan(plan, ctx.opts, true);
   state.notes.push(...submitted.warnings);
   coordinator.spawnTeam(sw.swarm_id);
   internals.logDecision(
@@ -899,7 +911,7 @@ async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffin
     "orchestrator",
     "planning",
     `Autonomous planning approved ${submitted.team_count} teams / ${submitted.total_specialists} specialists`,
-    decision.rationale
+    rationale
   );
   saveAutonomyState(sw, state, internals);
 }
@@ -1165,26 +1177,29 @@ function acceptedUpstream(sw: SwarmRecord, teamId: string): string {
   return JSON.stringify(Object.values(collectUpstreamArtifacts(sw, teamId)).flatMap((list) => list.map((a) => a.task_id)));
 }
 
+async function waitForTeams({ sw, waiting, leads, internals }: RunContext, teamId: string, upstream: string[]): Promise<void> {
+  if (!upstream.length) return;
+  internals.emit(sw, "autonomy_lead_waiting", { team_id: teamId, upstream });
+  waiting.set(teamId, upstream);
+  try {
+    await joinBranches(upstream.map((id) => leads.get(id)!));
+  } finally {
+    waiting.delete(teamId);
+  }
+}
+
 /**
  * A lead asked for input. If contracted upstream teams are still working, wait
  * for them. Returns true when the lead has accepted work it had not seen.
  * If an upstream team fails, so does the wait, and a resumed run repeats it.
  */
 async function waitForUpstream(ctx: RunContext, teamId: string, seen: string): Promise<boolean> {
-  const { sw, waiting, leads, internals } = ctx;
+  const { sw, waiting, leads } = ctx;
   // Two leads that wait for each other would never finish.
   const waitsForUs = (id: string): boolean => (waiting.get(id) ?? []).some((next) => next === teamId || waitsForUs(next));
   const upstream = [...new Set(Object.values(sw.blackboard.contracts).filter((c) => c.to_team === teamId).map((c) => c.from_team))]
     .filter((id) => id !== teamId && leads.has(id) && !waitsForUs(id));
-  if (upstream.length) {
-    internals.emit(sw, "autonomy_lead_waiting", { team_id: teamId, upstream });
-    waiting.set(teamId, upstream);
-    try {
-      await joinBranches(upstream.map((id) => leads.get(id)!));
-    } finally {
-      waiting.delete(teamId);
-    }
-  }
+  await waitForTeams(ctx, teamId, upstream);
   return !sw.final && acceptedUpstream(sw, teamId) !== seen;
 }
 
@@ -1219,6 +1234,12 @@ function runLeadLoop(ctx: RunContext, teamId: string, forceFollowUp = false): Pr
   return run;
 }
 
+/** Teams that never started because the work they come after wasn't accepted. They try again next to any rework. */
+function deferredTeams({ sw, state }: RunContext, except: string[]): string[] {
+  return (sw.blackboard.plan?.teams ?? []).filter((t) => t.after?.length && !except.includes(t.team_id) &&
+    state.lead_rounds[t.team_id] === undefined && !state.lead_plans[t.team_id]?.length).map((t) => t.team_id);
+}
+
 async function leadLoop(ctx: RunContext, teamId: string, forceFollowUp: boolean): Promise<void> {
   // Let sibling loops register, so this lead can see which teams are working.
   await Promise.resolve();
@@ -1229,6 +1250,21 @@ async function leadLoop(ctx: RunContext, teamId: string, forceFollowUp: boolean)
   if (team.status === "completed" && !forceFollowUp && !missingRequiredWork(sw, state, teamId).length) return;
   if (forceFollowUp && (state.lead_rounds[teamId] ?? 1) > ctx.opts.max_lead_rounds) {
     throw new Error(`No follow-up rounds remain for rework in "${teamId}".`);
+  }
+
+  // Its plan says to start only when these teams' work is accepted.
+  const first = sw.blackboard.plan?.teams.find((t) => t.team_id === teamId)?.after ?? [];
+  if (first.length) {
+    // Also before rework, so a team never builds on work that is being replaced.
+    await waitForTeams(ctx, teamId, first.filter((id) => ctx.leads.has(id)));
+    if (sw.final) return;
+    state.escalations = state.escalations.filter((e) => e.team_id !== teamId || !e.reason.startsWith("not_started:"));
+    const unfinished = first.filter((id) => sw.teams[id]?.status !== "completed");
+    if (unfinished.length && (!state.lead_plans[teamId]?.length || unassignedRework(state, teamId))) {
+      escalateRequest(ctx, teamId, "not_started", `Waiting for accepted work from ${unfinished.join(", ")}`);
+      saveAutonomyState(sw, state, internals);
+      return;
+    }
   }
 
   while (!state.lead_plans[teamId]?.length) {
@@ -1250,7 +1286,7 @@ async function leadLoop(ctx: RunContext, teamId: string, forceFollowUp: boolean)
         "DECOMPOSE",
         [
           DELIVERABLE_RULE + " Say so in output_spec.",
-          "Decompose your team mandate into narrow one-pass specialist tasks (one per specialist where possible).",
+          "Split your mandate into tasks that one specialist can finish in one pass. Use as few as the work needs: one for each part that can be done and checked on its own. Specialists without a task cost nothing.",
           "Use depends_on_local (indices into your tasks array) to order dependent work; the runtime injects accepted upstream artifacts automatically.",
           "action: dispatch_tasks | request_input (wait for upstream work or ask the orchestrator) | escalate (contract conflict/missing input) | complete (nothing to do). resolve_blocked is only for follow-up rounds.",
           ...leadContextNotes(context),
@@ -2034,7 +2070,7 @@ async function fixFindings(ctx: RunContext, findings: Finding[]) {
     teamOwners.forEach((t, i) => { state.change_review!.replacements[t.task_id] = request.task_ids[i]; });
   }
   saveAutonomyState(sw, state, internals);
-  await joinBranches(teams.map(id => runLeadLoop(ctx, id)));
+  await joinBranches([...teams, ...deferredTeams(ctx, teams)].map(id => runLeadLoop(ctx, id)));
   await internals.waitForPump(sw.swarm_id);
   return !pauseForRework(ctx);
 }
@@ -2141,11 +2177,11 @@ async function integrationLoop(ctx: RunContext): Promise<void> {
       }
       saveAutonomyState(sw, state, internals);
       await joinBranches(
-        targets.map((r) =>
-          runLeadLoop(ctx, r.team_id, true).catch((e) => {
+        [...targets.map((r) => r.team_id), ...deferredTeams(ctx, targets.map((r) => r.team_id))].map((id, i) =>
+          runLeadLoop(ctx, id, i < targets.length).catch((e) => {
             if (e instanceof ReviewUnavailable || e instanceof AutonomyLimitError) throw e;
             if (e instanceof SwarmAdapterError && e.code === "budget_exceeded") throw e;
-            internals.addIssue(sw, "error", r.team_id, `Rework lead loop failed`, redactSecrets((e as Error).message));
+            internals.addIssue(sw, "error", id, `Rework lead loop failed`, redactSecrets((e as Error).message));
             throw e;
           })
         )

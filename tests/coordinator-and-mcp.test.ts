@@ -42,7 +42,7 @@ describe("SwarmCoordinator & MCP Server End-to-End", () => {
     // 3. Verify static resources (profiles + worked example)
     const profilesRead = await client.readResource({ uri: "swarm://profiles" });
     const profiles = JSON.parse((profilesRead.contents[0] as { text: string }).text) as Array<{ profile_id: string }>;
-    assert.equal(profiles.length, 7);
+    assert.equal(profiles.length, 8);
     const builtin = coordinator.profiles.get(profiles[0].profile_id)!;
     const denied = await client.callTool({ name: "swarm_register_profile", arguments: {
       profile: { ...builtin, acceptance_gates: [] },

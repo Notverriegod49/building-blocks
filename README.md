@@ -66,7 +66,7 @@ Two execution modes share the same routing, budget, and gate machinery:
 - **Enforced Delivery Gates**: Only executed, reviewed, accepted deliverables merge. `swarm_merge` refuses empty swarms, incomplete required teams, and failed gates; `requires_human` gates need an explicit passing sign-off. Autonomous runs pause (`awaiting_human`) instead of delivering past a pending human gate.
 - **Optional Workspaces & Executable Gates**: Specialists can edit and test files in a directory you choose, and the server can run your tests itself before it accepts a delivery. Off by default. Read the risks in the [execution guide](docs/execution.md) first.
 - **[Interactive swarm viewer](#swarm-viewer)** — See current assignments across teams, inspect model routing, and trace messages and reviews between agents.
-- **7 Built-In Role Profiles + Unknown-Domain Meta-Prompt**: Ready-to-use org charts with complexity-scaled staffing (`S` / `M` / `L` / `XL`) for `3d_character`, `software_project`, `research_report`, `creative_writing`, `data_analysis`, `marketing_campaign`, and `game_design`. Unknown domains receive a meta-prompt to synthesize and register a custom real-world departmental profile.
+- **8 Built-In Role Profiles + Unknown-Domain Meta-Prompt**: Ready-to-use staffing that scales with the work (`S` / `M` / `L` / `XL`) for `code_change`, `3d_character`, `software_project`, `research_report`, `creative_writing`, `data_analysis`, `marketing_campaign`, and `game_design`. Unknown domains receive a meta-prompt to synthesize and register a custom real-world departmental profile.
 - **Adaptive Team Formation**: Automatically scales specialist counts, toggles optional teams (e.g., `rigging`, `presentation_export`, `frontend`, `modeling`, `narrative`) using word-boundary brief signals, and adapts structure to the brief (such as splitting clothing into `armor_plates` and `undergarments_cloth` for armored characters).
 - **Named Model Registry & Multi-Provider Routing**: Define models once by alias and bind them by tier, team, role, or single-task override. Includes built-in adapters for `inherit` (MCP sampling), `anthropic`, `openai`, `google`, and `openai_compatible` (Ollama, vLLM, LM Studio, and gateways).
 - **Assisted Mode with Guardrails**: Let the orchestrator choose `lead_model` and specialist `model` aliases inside `SwarmPlan` while the server enforces approved `model_pool` membership and projected `cost_ceiling`.
@@ -182,7 +182,7 @@ Once connected to your MCP client (see [MCP Setup](#mcp-setup)), run the guided 
 
 Then step through the lifecycle (host-driven mode):
 
-1. Review the returned `suggested_plan` (and `data_disclosure`), tailor if desired, and call `swarm_plan`. List every team exactly once in `integration_order`. Merge checks every planned team even when an older checkpoint omits one from the order. Use one specialist group per role per team with a positive integer count. Generated IDs (`team_role_index`) must be unique across teams, including when team or role names contain underscores. A manual plan can be revised until the first team spawns or autonomous execution starts. Start a new swarm to change a frozen plan.
+1. Review the returned `suggested_plan` (and `data_disclosure`), then call `swarm_plan` with the `swarm_id` to use it. Add `teams` to [resize it](#how-big-should-a-swarm-be), or send a complete `plan`. In a complete plan, list every team exactly once in `integration_order`. Merge checks every planned team even when an older checkpoint omits one from the order. Use one specialist group per role per team with a positive integer count. Generated IDs (`team_role_index`) must be unique across teams, including when team or role names contain underscores. A manual plan can be revised until the first team spawns or autonomous execution starts. Start a new swarm to change a frozen plan.
 2. Call `swarm_spawn_team` (omit `team_id` to spawn all planned teams).
 3. Call `swarm_dispatch` to run specialist tasks against their narrow prompts and contracts. With `execute: true` (the default) the server executes the task and returns it in a settled state (`awaiting_review`, `blocked`, `failed`, or `frozen_budget`).
 4. Call `swarm_review` (`accept`, `revise`, or `reject`) on each deliverable. Accepting automatically executes newly unblocked dependent tasks.
@@ -449,7 +449,7 @@ Consented retries reuse the **same task ID, spec, review history, and artifact l
 | Tool | Primary Caller | Purpose |
 |---|---|---|
 | `swarm_init` | User / Client | Start a swarm. Accepts shorthand `specialist_model` or full `models` + `model_bindings`. Classifies request, runs 7-point validation, returns data disclosure, orchestrator prompt, and `suggested_plan` (or `meta_prompt`). `reference_material` takes up to 100 texts the work depends on. In autonomous runs, planners and leads see up to 24,000 characters in total, with longer items cut and marked, and leads choose the items for each task. |
-| `swarm_plan` | Orchestrator | Validate and lock a `SwarmPlan` (teams, specialist counts, contracts, integration order, gates, style guide). Supports `strict_staffing: true`. |
+| `swarm_plan` | Orchestrator | Use the suggested plan (`swarm_id`), resize it (`teams`), or validate and lock a complete `SwarmPlan` (teams, specialist counts, contracts, integration order, gates, style guide). Supports `strict_staffing: true`. |
 | `swarm_validate_plan` | Orchestrator | Check a candidate plan without installing it. Returns `valid`, every error with its field path, warnings and the active limits. |
 | `swarm_spawn_team` | Orchestrator | Instantiate one `team_id` or all planned teams, previewing resolved model aliases and assembling Team Lead prompts. |
 | `swarm_dispatch` | Team Lead | Assign a task to a specialist (`depends_on`, `model` override, `private`, `optional`, `requires_vision`, `reference_material`, `output_schema`, `execute: true\|false`). With `execute: true` (default) the scheduler runs the task and returns it settled (`awaiting_review`/`blocked`/`failed`/`frozen_budget`); `execute: false` only enqueues and assembles the prompt. |
@@ -598,7 +598,7 @@ building-blocks/
 │   ├── admission.test.ts             # Budget reservation/settlement & concurrency under parallel load
 │   ├── contention.test.ts            # Budget admission waiting: pending settlements, bounded/abortable waits, FIFO fairness, fail-fast cases
 │   ├── reassessment.test.ts          # Regression probes for the independent reassessment findings
-│   ├── profile-matrix.test.ts        # 7 profiles x 4 tiers: classification, staffing floors, routing, prompts
+│   ├── profile-matrix.test.ts        # 8 profiles x 4 tiers: classification, staffing floors, routing, prompts
 │   ├── profile-fixes.test.ts         # Brief-signal/optional-team fixes and strict-staffing regression probes
 │   ├── provider-boundaries.test.ts   # Wire max_tokens clamps, overspend events, swarm-scoped caps, error normalization
 │   ├── budget-boundaries-mcp.test.ts # Conservative budget opt-in over MCP: swarm_init & swarm_run_autonomous, invalid-config rejection before any call, checkpoint/resume mode restore, live exposure via swarm_status
@@ -639,12 +639,32 @@ building-blocks/
 | Profile ID | Orchestrator Title | Teams | Min Staffing (`S` / `M` / `L` / `XL`) |
 |---|---|---:|---|
 | `3d_character` | Art Director / Overall Supervisor | 11 | 5/10 · 8/20 · 9/24 · 10/28 |
-| `software_project` | Principal Engineer / Tech Lead | 8 | 4/8 · 6/15 · 7/20 · 7/24 |
+| `code_change` | Tech Lead | 1 | 1/1 · 1/1 · 1/2 · 1/4 |
+| `software_project` | Principal Engineer / Tech Lead | 8 | 2/4 · 4/10 · 7/20 · 7/24 |
 | `research_report` | Editor-in-Chief / Research Director | 8 | 4/8 · 6/14 · 6/17 · 8/22 |
 | `creative_writing` | Showrunner / Executive Editor | 5 | 4/9 · 5/14 · 5/17 · 5/20 |
 | `data_analysis` | Head of Analytics | 6 | 4/8 · 5/13 · 5/14 · 5/18 |
 | `marketing_campaign` | CMO / Creative Director | 5 | 4/8 · 5/14 · 5/15 · 5/18 |
 | `game_design` | Game Director | 7 | 4/9 · 6/15 · 6/18 · 7/22 |
+
+### How big should a swarm be?
+
+Swarms pay off when the work splits into parts that don't wait for each other, such as migrating many files or auditing a repository. A single agent usually makes one small change for fewer tokens. Each extra team adds planning and review calls, so the server suggests the fewest teams that fit:
+
+- **Changing existing code** uses `code_change`: engineers who each take one part from edit to test. The size follows how much code the request touches. The planner splits a wide change into areas.
+- **Building something new** uses `software_project`. Small and medium projects leave out departments the request doesn't mention, such as infrastructure, docs and observability. `L` and `XL` include them.
+
+Set `complexity`, `profile_hint`, `staffing` or `constraints.must_include_teams` to choose for yourself. `npm run bench:sizes` shows what the suggested staffing costs for typical requests, using a mock model that gives every specialist one task. Tokens are estimated as characters divided by four:
+
+| Request | Calls before | Calls now | Estimated input tokens before | Now |
+|---|---:|---:|---:|---:|
+| Fix a typo | 60 | 4 | 73,706 | 4,072 |
+| Add input validation | 51 | 4 | 62,200 | 4,064 |
+| Migrate 60 components | 60 | 19 | 73,517 | 18,399 |
+| Build a REST API | 51 | 34 | 62,194 | 40,233 |
+| Build a full-stack app | 60 | 43 | 73,486 | 51,449 |
+
+When you drive the swarm yourself, `swarm_plan` takes the suggested plan with only `swarm_id`. Add `teams` to resize it, for example `[{ "team_id": "ui", "specialists": 4 }, { "team_id": "core", "after": ["ui"] }]`. A new ID copies the suggested team named in `like`, with its people, tool limits and gates. In an autonomous run, a team with `after` starts only when those teams' work is accepted, also during rework. If you dispatch tasks yourself, keep that order yourself.
 
 ### Limits and retention
 
@@ -697,7 +717,7 @@ Every model call — specialist execution in both modes, plus orchestrator/lead 
 
 `src/swarm/autonomy.ts` + `src/swarm/autonomy-runtime.ts` implement the server-side execution loops:
 
-- **Orchestrator loop**: one planning decision (`approve_suggested` / `submit_plan` / `abort`), then up to `max_integration_rounds` integration decisions (`deliver` / `rework` / `escalate_human` / `terminate`). Rework sends targeted instructions to named team leads and re-runs their loops, bounded by `max_rework_rounds`. Each target must dispatch fresh mandatory work. The runtime forwards the instruction in `inputs.required_rework` and requires acceptance of every mandatory task in that batch. A lead that responds with `complete`, `request_input` or `escalate` without new work leaves the run awaiting human input. Continuation retries outstanding requests within the remaining lead rounds, even after mailbox receipt. Older unfinished checkpoints that recorded rework rounds without request mappings cannot be verified and require a new swarm.
+- **Orchestrator loop**: one planning decision (`approve_suggested` / `adjust_suggested` / `submit_plan` / `abort`), skipped for an `S` code change with one team, unless there is mail or the planner assigns models, then up to `max_integration_rounds` integration decisions (`deliver` / `rework` / `escalate_human` / `terminate`). Rework sends targeted instructions to named team leads and re-runs their loops, bounded by `max_rework_rounds`. Each target must dispatch fresh mandatory work. The runtime forwards the instruction in `inputs.required_rework` and requires acceptance of every mandatory task in that batch. A lead that responds with `complete`, `request_input` or `escalate` without new work leaves the run awaiting human input. Continuation retries outstanding requests within the remaining lead rounds, even after mailbox receipt. Older unfinished checkpoints that recorded rework rounds without request mappings cannot be verified and require a new swarm.
 - **Lead loops** (parallel across teams): decompose the mandate into narrow tasks (at most twice the specialist count per batch and four times that count across all rounds for the team), order them with local dependency indices, dispatch through the shared scheduler, review each deliverable against its acceptance criteria with bounded revision rounds, then consume mailbox messages / unblock tasks in up to `max_lead_rounds` follow-up rounds. A lead can `escalate` or `request_input` instead of dispatching. If it asks for input while a contracted upstream team is still working, the runtime waits for that team and asks the lead again with the accepted result. Each batch, including rework, must fit the remaining capacity and match the team roster. Use zero-based `depends_on_local` indices within the new batch and `depends_on` for existing task IDs. Invalid references, cycles and excess tasks fail the batch before dispatch. Delivery requires every mandatory lead plan entry to map to a distinct accepted task, including after continuation.
 - **Shared call guard**: one semaphore sized by `limits.max_concurrent_specialists` (default 16) covers *all* tiers; provider/model locks inside `CallPipeline` still apply underneath. `max_model_calls` (default 400) is checked at admission of each guarded operation (a tier reasoning call, a specialist dispatch or review action, or a queued-task drain): admission is refused once **either** the admitted logical executions **or** the recorded provider attempts (`call_logs` entries) reach the cap. The cap is therefore exact for logical executions and a floor for provider activity — the last admitted operation can still add retry/fallback attempts and tool/repair round-trips, bounded by the retry policy and `max_tool_iterations`. Hitting the cap terminates the run (`call_cap_reached`); budget exhaustion terminates it as `budget_exhausted`.
 - **[Specialist updates](docs/communication.md)**. Tasks announce their intent at start. Specialists can report decisions, interface changes, warnings and blockers in `updates` or during tool turns with `peer_update`. Direct questions work within a team and across shared contracts. Updates are untrusted and scoped by relevance and privacy. Set `limits.communication` to `false` to disable this path. The MCP tool list and external sender rules stay the same.

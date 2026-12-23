@@ -25,7 +25,8 @@
     "start": "node dist/index.js",
     "test": "tsx --import ./tests/setup.ts --test tests/*.test.ts",
     "smoke": "tsx scripts/provider-smoke.ts",
-    "bench:efficiency": "tsx bench/efficiency.mts"
+    "bench:efficiency": "tsx bench/efficiency.mts",
+    "bench:sizes": "tsx bench/sizes.mts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.1",

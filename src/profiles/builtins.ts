@@ -547,7 +547,7 @@ export const BUILTIN_PROFILES: RoleProfile[] = [
         produces: ["architecture_spec", "api_schema", "data_model"],
         consumes: ["brief"],
         optional: false,
-        scale_rule: "2-3 specialists on S/M; 3 on L/XL.",
+        scale_rule: "Left out on S unless the request asks for design; 3 on M/L/XL.",
       },
       {
         team_id: "backend",
@@ -595,7 +595,7 @@ export const BUILTIN_PROFILES: RoleProfile[] = [
         produces: ["migrations", "infra_config"],
         consumes: ["data_model", "architecture_spec"],
         optional: false,
-        scale_rule: "1-2 on S; 3 on M/L/XL.",
+        scale_rule: "On S/M only when the request mentions a database, deployment or CI; 3 on L/XL.",
       },
       {
         team_id: "docs_dx",
@@ -610,7 +610,7 @@ export const BUILTIN_PROFILES: RoleProfile[] = [
         produces: ["documentation"],
         consumes: ["api_schema", "architecture_spec", "backend_code"],
         optional: false,
-        scale_rule: "1-2 on S/M; 2-3 on L/XL.",
+        scale_rule: "On S/M only when the request asks for docs; 2-3 on L/XL.",
       },
       {
         team_id: "observability",
@@ -625,7 +625,7 @@ export const BUILTIN_PROFILES: RoleProfile[] = [
         produces: ["observability_config", "runbooks"],
         consumes: ["architecture_spec", "backend_code", "infra_config"],
         optional: false,
-        scale_rule: "2 specialists on M/L/XL; 1-2 on S. Always present, including headless API/CLI projects.",
+        scale_rule: "On S/M only when the request mentions logging, metrics or reliability; 2 on L/XL.",
         owns: ["telemetry", "SLOs/alerting", "incident runbooks"],
         does_not_own: ["feature implementation", "CI/CD pipelines"],
       },
@@ -660,7 +660,7 @@ export const BUILTIN_PROFILES: RoleProfile[] = [
         produces: ["review_signoff"],
         consumes: ["backend_code", "frontend_code", "infra_config", "test_report"],
         optional: false,
-        scale_rule: "Always 2 specialists on M/L/XL; keep security_reviewer on strong/reasoning model.",
+        scale_rule: "2 specialists on M/L/XL, and on S when the request mentions security. Keep security_reviewer on a strong/reasoning model.",
       },
     ],
     integration_order: ["architecture", "data_infra", "backend", "frontend", "observability", "testing_qa", "docs_dx", "review"],
@@ -670,8 +670,8 @@ export const BUILTIN_PROFILES: RoleProfile[] = [
       { gate_id: "gate_release_signoff", owner: "orchestrator", phase: "FINAL_GATE", criteria: ["Zero unresolved critical security or correctness findings", "Documentation matches implemented API"] },
     ],
     min_staffing: {
-      S: { min_teams: 4, min_specialists: 8 },
-      M: { min_teams: 6, min_specialists: 15 },
+      S: { min_teams: 2, min_specialists: 4 },
+      M: { min_teams: 4, min_specialists: 10 },
       L: { min_teams: 7, min_specialists: 20 },
       XL: { min_teams: 7, min_specialists: 24 },
     },
@@ -1317,6 +1317,62 @@ export const BUILTIN_PROFILES: RoleProfile[] = [
       M: { min_teams: 6, min_specialists: 15 },
       L: { min_teams: 6, min_specialists: 18 },
       XL: { min_teams: 7, min_specialists: 22 },
+    },
+    builtin: true,
+  },
+
+  {
+    profile_id: "code_change",
+    domain: "Changes to Existing Code",
+    description:
+      "Fixes, features, refactors, migrations, sweeps and audits in a codebase that already exists. Engineers each own one part of the work from edit to test, instead of splitting it by job title.",
+    keywords: [
+      "refactor", "bug", "bugfix", "fix", "typo", "migrate", "rename", "codemod", "codebase", "repo",
+      "repository", "module", "function", "class", "method", "parser", "flag", "endpoint", "component", "lint",
+      "linter", "typecheck", "type errors", "unit test", "unit tests", "test coverage", "failing tests", "flaky",
+      "regression", "performance", "memory leak", "dead code", "deprecated", "dependency", "dependencies",
+      "pull request", "source code", "login", "button", "crash", "crashes", "error message", "stack trace", "config", "script", "settings page", "dark mode", "queries", "security problems", "vulnerabilities"
+    ],
+    orchestrator_title: "Tech Lead",
+    orchestrator_persona:
+      "You split work by which files change, keep the swarm as small as the job allows, and accept a change only when evidence shows it works.",
+    team_templates: [
+      {
+        team_id: "changes",
+        name: "Changes",
+        lead_title: "Change Lead",
+        lead_persona: "You read the code before you split the work. Each task you write can be finished and checked without waiting for another.",
+        mandate: "Make the requested change, with tests, and keep everything else working.",
+        specialists: [
+          {
+            role_id: "engineer",
+            title: "Engineer",
+            persona: "You own one part of the change from start to finish. Follow the patterns already in the code, update callers and tests that your change affects, and report anything surprising you find.",
+            skills: ["reading code", "editing", "testing", "debugging"],
+            typical_tasks: ["Change one group of files and prove it works"],
+            outputs: ["code_change"],
+            model_hint: "code",
+            default_count: 3,
+            counts: { S: 1, M: 3, L: 8, XL: 8 },
+          },
+        ],
+        produces: ["code_change"],
+        consumes: ["brief"],
+        optional: false,
+        scale_rule: "1 engineer on S; 3 on M; 8 on L/XL. Split into one team per area when the code has areas that can change separately.",
+        does_not_own: ["code the change does not need"],
+      },
+    ],
+    cross_cutting_teams: [],
+    integration_order: ["changes"],
+    acceptance_gates: [
+      { gate_id: "gate_change_verified", owner: "orchestrator", phase: "FINAL_GATE", criteria: ["The change does everything that was asked", "Tests or other evidence show that it works", "Nothing unrelated changed"] },
+    ],
+    min_staffing: {
+      S: { min_teams: 1, min_specialists: 1 },
+      M: { min_teams: 1, min_specialists: 1 },
+      L: { min_teams: 1, min_specialists: 2 },
+      XL: { min_teams: 1, min_specialists: 4 },
     },
     builtin: true,
   },

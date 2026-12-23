@@ -23,6 +23,34 @@ const S_SIGNALS = [
   "one-page", "small", "sketch", "draft",
 ];
 
+/** Work on code that already exists. Building something new needs design first, so it isn't here. */
+const CHANGES = /\b(fix(es|ing)?|debug|refactor(ing)?|migrat(e|ing|ion)|convert|port|rename|replace|remove|delete|upgrade|bump|optimi[sz](e|ing|ation)|speed(ing)? up|improve(ments?)?|clean ?up|simplify|modernize|extend|update|change|add|adjust|review|audit|find|investigate|increase|reduce)\b/;
+const CREATES = /^\W*(please |can you |could you |help me |i want (you )?to |let'?s |we need to )*(build|create|develop|design|make|scaffold|implement|write|start|launch)\b/;
+/** A new system, even when the request also uses words from existing code. A new test or endpoint is still a change. */
+const NEW_SYSTEM = /\bfrom scratch\b|^\W*(please |can you |could you |help me |i want (you )?to |let'?s |we need to )*(build|create|develop|design|scaffold)\b(?!.*\b(tests?|endpoint|component|function|method|flag|script|hook|button|field)\b)/;
+/** Code words that other subjects use too. On their own they don't outweigh another subject. */
+const SHARED_WORDS = new Set(["fix", "typo", "class", "method", "function", "module", "performance", "component", "flag", "regression", "rename"]);
+const PLACE = "(bug|file|function|method|line|flag|test|field|button|endpoint|route|message|label|import|constant|option|parameter|column|comment|check|hook|script|error|warning|call ?site|place)";
+const PLACES = "(bugs|files|functions|methods|classes|modules|components|lines|flags|tests|fields|buttons|endpoints|routes|messages|labels|imports|constants|options|parameters|columns|comments|checks|hooks|scripts|pages|screens|packages|services|queries|errors|warnings|usages|call ?sites|calls|places|typos)";
+/** One named place to change. */
+const ONE_PLACE = /\b(typo|one[- ]line(r)?|off[- ]by[- ]one|bump)\b/;
+const NARROW_CHANGE = new RegExp(`\\b(a|an|one|single|this|the) ([\\w-]+ ){0,2}${PLACE}\\b`);
+/** Many places alike, or the whole codebase. */
+const WIDE_CHANGE = new RegExp(`\\b(all|\\d{2,}) (of )?([\\w-]+ ){0,3}${PLACES}\\b|\\b(every|each) ([\\w-]+ ){0,2}(class|module|component|page|screen|package|service|${PLACE.slice(1)}\\b|\\b(across|throughout|everywhere|codebase[- ]wide|repo(sitory)?[- ]wide)\\b|\\b(entire|whole) ([\\w-]+ )?(repo(sitory)?|codebase|project|app|application|package|module)\\b`);
+
+/**
+ * Teams of the software profile that small projects leave out. A project below
+ * the listed size gets one only when the request mentions its subject.
+ */
+const SOFTWARE_FROM: Record<string, { size: Complexity; asked: RegExp }> = {
+  architecture: { size: "M", asked: /\b(architect\w*|design|schema|contracts?)\b/ },
+  review: { size: "M", asked: /\b(security|secure|review|audit|auth\w*|payments?)\b/ },
+  data_infra: { size: "L", asked: /\b(database|sql|postgres\w*|mysql|sqlite|mongo\w*|migrations?|docker|kubernetes|k8s|terraform|deploy\w*|ci|cd|pipelines?|infra\w*)\b/ },
+  docs_dx: { size: "L", asked: /\b(docs?|documentation|documented|readme|guides?|tutorials?)\b/ },
+  observability: { size: "L", asked: /\b(observability|logging|logs|metrics|tracing|telemetry|monitor\w*|alerts?|alerting|slos?|reliab\w*|runbooks?)\b/ },
+};
+const SIZES: Complexity[] = ["S", "M", "L", "XL"];
+
 export class ProfileRegistry {
   private profiles = new Map<string, RoleProfile>();
 
@@ -80,17 +108,20 @@ export class ProfileRegistry {
   classify(
     request: string,
     profileHint?: string,
-    complexityHint: Complexity | "auto" = "auto"
+    complexityHint: Complexity | "auto" = "auto",
+    /** The swarm works in a project folder, so the work is code unless the request says otherwise. */
+    workspace = false
   ): ClassificationResult {
     const lower = request.toLowerCase();
-    const complexity = complexityHint === "auto" ? estimateComplexity(lower) : complexityHint;
+    const sized = (profileId: string) => complexityHint !== "auto" ? complexityHint
+      : profileId === "code_change" ? estimateChange(lower) : estimateComplexity(lower);
 
     if (profileHint) {
       if (profileHint === "custom") {
         return {
           profile_id: "custom",
           domain: "Custom Domain",
-          complexity,
+          complexity: sized("custom"),
           deliverable_type: inferDeliverableType(lower),
           confidence: 0.5,
           matched_keywords: [],
@@ -103,7 +134,7 @@ export class ProfileRegistry {
         return {
           profile_id: explicit.profile_id,
           domain: explicit.domain,
-          complexity,
+          complexity: sized(explicit.profile_id),
           deliverable_type: inferDeliverableType(lower),
           confidence: 1.0,
           matched_keywords: explicit.keywords.filter((k) => lower.includes(k.toLowerCase())),
@@ -113,7 +144,10 @@ export class ProfileRegistry {
       }
     }
 
-    let best: { profile: RoleProfile; score: number; matched: string[] } | null = null;
+    type Match = { profile: RoleProfile; score: number; matched: string[] };
+    let best = null as Match | null;
+    /** The best match outside coding. */
+    let other = null as Match | null;
     for (const profile of this.profiles.values()) {
       const matched: string[] = [];
       let score = 0;
@@ -128,13 +162,28 @@ export class ProfileRegistry {
       if (!best || score > best.score) {
         best = { profile, score, matched };
       }
+      if (score >= 2 && !["code_change", "software_project"].includes(profile.profile_id) && (!other || score > other.score)) {
+        other = { profile, score, matched };
+      }
+    }
+
+    // Code words score for new systems. A request to change existing code needs people on the code, not departments.
+    const changes = this.profiles.get("code_change");
+    if (changes && best?.profile === changes && best.score >= 2) {
+      const software = this.profiles.get("software_project");
+      if (software && NEW_SYSTEM.test(lower)) best = { profile: software, score: best.score, matched: best.matched };
+      else if (other && !workspace && best.matched.every((k) => SHARED_WORDS.has(k))) best = other;
+    } else if (changes && best && (best.score < 2 ? workspace : best.profile.profile_id === "software_project" && CHANGES.test(lower) && !CREATES.test(lower))) {
+      const matched = changes.keywords.filter((k) => new RegExp(`(^|[^a-z0-9])${escapeRegExp(k)}([^a-z0-9]|$)`, "i").test(lower));
+      best = { profile: changes, score: Math.max(2, best.score), matched: [...new Set([...matched, ...best.matched])] };
+      if (!best.matched.length) best.matched = ["workspace"];
     }
 
     if (!best || best.score < 2) {
       return {
         profile_id: "custom",
         domain: "Unclassified / Custom Domain",
-        complexity,
+        complexity: sized("custom"),
         deliverable_type: inferDeliverableType(lower),
         confidence: 0,
         matched_keywords: [],
@@ -148,7 +197,7 @@ export class ProfileRegistry {
     return {
       profile_id: best.profile.profile_id,
       domain: best.profile.domain,
-      complexity,
+      complexity: sized(best.profile.profile_id),
       deliverable_type: inferDeliverableType(lower),
       confidence: Number(confidence.toFixed(2)),
       matched_keywords: best.matched,
@@ -180,6 +229,8 @@ export class ProfileRegistry {
 
     for (const tmpl of allTemplates) {
       if (excludeSet.has(tmpl.team_id)) continue;
+      const from = profile.builtin && profile.profile_id === "software_project" ? SOFTWARE_FROM[tmpl.team_id] : undefined;
+      if (from && !includeSet.has(tmpl.team_id) && SIZES.indexOf(complexity) < SIZES.indexOf(from.size) && !from.asked.test(lower)) continue;
       if (!tmpl.optional || includeSet.has(tmpl.team_id)) {
         selected.push(tmpl);
         continue;
@@ -291,6 +342,7 @@ export class ProfileRegistry {
       adaptationNotes.push(`Trimmed team count to max_teams=${maxTeams} while preserving cross-cutting QA/review teams.`);
     }
 
+    teams = withSuppliedInputs(teams);
     const contracts = synthesizeContracts(teams);
     const activeIds = new Set(teams.map((t) => t.team_id));
     const ordered = profile.integration_order.filter((id) => activeIds.has(id));
@@ -321,6 +373,16 @@ export class ProfileRegistry {
       adaptation_notes: adaptationNotes,
     };
   }
+}
+
+/** Size of a change to existing code: how much of the code it touches, not how grand it sounds. */
+function estimateChange(lower: string): Complexity {
+  const plural = WIDE_CHANGE.test(lower);
+  if (ONE_PLACE.test(lower) && !plural) return "S";
+  if (plural || XL_SIGNALS.some((s) => new RegExp(`\\b${s}\\b`).test(lower))) return "L";
+  if (estimateComplexity(lower) === "L") return "M";
+  if (NARROW_CHANGE.test(lower) || S_SIGNALS.some((s) => new RegExp(`\\b${s}\\b`).test(lower))) return "S";
+  return "M";
 }
 
 function estimateComplexity(lower: string): Complexity {
@@ -387,8 +449,10 @@ function templateToPlannedTeam(
   const multiplier = complexity === "XL" ? 1.5 : complexity === "L" ? 1.25 : 1;
   const specialists = tmpl.specialists.map((s) => {
     const base = s.default_count ?? 1;
-    let count = base;
-    if (complexity === "S" && base > 1) {
+    let count = s.counts?.[complexity] ?? base;
+    if (s.counts?.[complexity]) {
+      // An exact count needs no scaling.
+    } else if (complexity === "S" && base > 1) {
       count = Math.max(s.min_count ?? 1, base - 1);
     } else if (complexity === "L" || complexity === "XL") {
       count = Math.max(base, Math.round(base * multiplier));
@@ -423,7 +487,21 @@ function templateToPlannedTeam(
   };
 }
 
-function synthesizeContracts(teams: PlannedTeam[]): InterfaceContract[] {
+/**
+ * Teams only receive what another team makes. When the maker isn't in the plan,
+ * waiting for its work would block the team, so tell it to decide for itself.
+ */
+export function withSuppliedInputs(teams: PlannedTeam[]): PlannedTeam[] {
+  const made = new Set(teams.flatMap((t) => t.produces));
+  return teams.map((team) => {
+    const missing = team.consumes.filter((artifact) => artifact !== "brief" && !made.has(artifact));
+    if (!missing.length) return team;
+    return { ...team, consumes: team.consumes.filter((artifact) => !missing.includes(artifact)),
+      mandate: `${team.mandate} No team supplies ${missing.join(", ")}, so settle what you need of that yourselves.` };
+  });
+}
+
+export function synthesizeContracts(teams: PlannedTeam[]): InterfaceContract[] {
   const contracts: InterfaceContract[] = [];
   const producers = new Map<string, string[]>();
   for (const t of teams) {
@@ -433,6 +511,7 @@ function synthesizeContracts(teams: PlannedTeam[]): InterfaceContract[] {
     }
   }
 
+  const pairs = new Set<string>();
   const seen = new Set<string>();
   let phase = 1;
   for (const consumer of teams) {
@@ -440,8 +519,13 @@ function synthesizeContracts(teams: PlannedTeam[]): InterfaceContract[] {
       const fromTeams = producers.get(art) ?? [];
       for (const from of fromTeams) {
         if (from === consumer.team_id) continue;
-        const id = `${from}_to_${consumer.team_id}_${art}`.replace(/[^a-z0-9_]/gi, "_");
-        if (seen.has(id)) continue;
+        const pair = JSON.stringify([from, consumer.team_id, art]);
+        if (pairs.has(pair)) continue;
+        pairs.add(pair);
+        const name = `${from}_to_${consumer.team_id}_${art}`.replace(/[^a-z0-9_]/gi, "_");
+        // Different teams can end up with the same name, such as a-b and a_b.
+        let id = name;
+        for (let n = 2; seen.has(id); n++) id = `${name}_${n}`;
         seen.add(id);
         contracts.push({
           contract_id: id,
