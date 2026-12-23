@@ -74,6 +74,9 @@ A TeamDeliverable: { summary, artifacts[], contract_compliance, known_issues[], 
 
 /** The same prompt for a model that the server runs. It answers with decisions and has no swarm tools. */
 export function withoutHostTools(prompt: string): string {
+  // The request lists the specialists with their current state.
+  const roster = prompt.lastIndexOf("\n# YOUR SPECIALISTS\n"), end = prompt.lastIndexOf("\n# [L4] CONTRACTS\n");
+  if (roster >= 0 && end > roster) prompt = prompt.slice(0, roster) + prompt.slice(end);
   // The mission may quote these lines. The server's own come after it, so take the last match.
   return [[HOST_TOOLS, ""], [HOST_PLAN_OUTPUT, ""], [HOST_TEAM_OUTPUT, ""],
     ["\n3. Dispatch tasks via `swarm_dispatch` (", "\n3. Dispatch tasks ("],
@@ -157,7 +160,7 @@ export function assembleOrchestratorPrompt(opts: {
     "",
     "# [L3] YOUR RESPONSIBILITIES",
     '1. Define what "done" looks like (deliverables + acceptance criteria).',
-    "2. Decide which teams are needed and who leads each one. Ensure enough teams and specialists are staffed for the task complexity.",
+    "2. Decide which teams are needed and who leads each one. Staff what the work needs, and no more.",
     "3. Write interface contracts so teams can work in parallel without collisions.",
     "4. Monitor progress via the blackboard. Intervene when teams are blocked or drift.",
     "5. Integrate team deliverables and run the final quality gate.",

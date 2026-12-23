@@ -108,7 +108,9 @@ File contents that a specialist reads are sent to its model provider. Specialist
 In an autonomous run, the orchestrator and team leads get a short map of the workspace when they plan, as long as some role may list, read or search files. Leads name the files each task changes, and keep two tasks from changing the same file unless one depends on the other.
 
 - The orchestrator gets up to 4,000 characters of file names by folder.
-- A lead whose team may list, read or search files gets up to 3,000 characters of file names. If the team may read or search them, the lead gets up to 5,000 characters of declarations with line numbers. Files that share words with the team's mandate come first. Files that match weakly are listed without declarations.
+- A lead whose team may list, read or search files gets up to 3,000 characters of file names. If the team may read or search them, the lead gets up to 5,000 characters of declarations with line numbers. The files a team owns come first, then the files those import, then files that share words with its mandate. Folders that only other teams own are listed with a file count, and code owned by other teams is left out unless this team's files import it. Files that match weakly are listed without declarations.
+- Ownership comes from the paths in a plan's `owns`. Imports are read from relative JavaScript and TypeScript paths and from Python modules.
+- Leads who may see code also get the module type, the test, build and lint scripts and the package names from the root `package.json`, in up to 500 characters.
 - Each planning round builds a new map. Leads that plan within a second of each other share one scan. While a file tool or command is using the workspace, the map leaves out contents it hasn't read yet.
 - It covers up to 5,000 files. Each lead can have up to 400 read, 256 KB each, and a shared scan reads up to 1,000. It skips dependency and build folders, Git metadata, dotenv files and symbolic links, doesn't read files with hard links, and removes detected secrets. Folders that don't fit are listed with a file count, in up to 600 more characters.
 
@@ -286,15 +288,26 @@ The secret check only knows common formats. Read the diff before you push.
 
 ## Batched review
 
-Set `"limits": { "review_batch_size": 4 }` at initialization. The integer range is 1 through 4 and the default is 1. The limit persists with the swarm. Manual review is unchanged.
+Autonomous leads review up to four tasks per call. Set `"limits": { "review_batch_size": 1 }` at initialization to review each task alone, or any number up to 4. The limit persists with the swarm. Manual review is unchanged.
 
 A lead takes a snapshot of work already awaiting review without waiting to fill a batch. Only complete, public first attempts with no prior review share a prompt. Private work (including default-private swarms) stays isolated. Partial results, repeated executions and revisions get individual attention because their history may affect the verdict. Each batch includes the full deliverables, objectives, output specifications, acceptance criteria, envelope status, review history and, when execution is enabled, the last 30 tool records of the current attempt, as in single reviews. The prompt marks the context as untrusted. Sharing a prompt can still let one deliverable influence another verdict.
 
-The router estimates the request including the system prompt and schema, allowing 2,048 tokens for output. The runtime shrinks the group until a route fits. With `different_family`, all candidates including fallbacks must qualify for every task. Every task also excludes its own authors.
+The router estimates the request including the system prompt and schema, allowing 2,048 tokens for output. The runtime shrinks the group until a route fits and the tasks take at most 40,000 characters together. A larger task gets its own review. With `different_family`, all candidates including fallbacks must qualify for every task. Every task also excludes its own authors.
 
 Responses may arrive in any order. The runtime checks the entire set of task IDs and execution attempts before recording any verdict. Missing, duplicate, unknown and stale entries trigger decision retries. Each batch gets up to three admitted attempts. Exhausted invalid batches and interrupted attempts fall back to individual reviews with their usual three-attempt limit. Budget, cancellation, authority and call limits still apply. A batch admission covers local verdict recording. Specialist redispatches require separate admission. Single reviews retain their existing guard accounting.
 
 The coordinator applies decisions individually, releasing queued dependants on acceptance before starting revisions. Each recorded review has its own event and checkpoint. The answer itself is never queued for replay. After a crash, accepted work stays accepted and remaining work is reviewed again.
+
+### Live check
+
+In December 2026, Gemini 4 Neon (medium) reviewed 16 small TypeScript tasks from one team, once singly and once in fours. Eight had a planted defect, such as a wrong time unit, a changed input array, a cached failure or a path check that a sibling folder passes.
+
+| | Calls | Input tokens (characters / 4) | Defects caught | False alarms |
+|---|---|---|---|---|
+| Singles | 16 | 12,449 | 8 of 8 | 0 of 8 |
+| Up to four | 4 | 5,581 | 8 of 8 | 0 of 8 |
+
+This is one model, one trial and short files. Use single reviews when every change is subtle or risky.
 
 ### Optional quality check
 

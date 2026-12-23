@@ -1,4 +1,6 @@
+import { posix } from "node:path";
 import { setImmediate } from "node:timers/promises";
+import { brief } from "../prompts/assembler.js";
 import { redactSource } from "../security.js";
 import type { SwarmRecord } from "../types.js";
 import type { Workspace } from "../tools/workspace.js";
@@ -18,23 +20,48 @@ const SCAN_BYTES = 32 * 1024 * 1024;
 const RELEVANT = 0.25;
 const REUSE_MS = 1_000;
 
-interface MapFile { file: string; path: Set<string>; words: Set<string>; code?: ReturnType<typeof declarations> }
-interface Scan { at: number; files: MapFile[]; capped: boolean; reads: number; bytes: number }
+interface MapFile { file: string; path: Set<string>; words: Set<string>; code?: ReturnType<typeof declarations>; imports?: string[] }
+interface Scan { at: number; files: MapFile[]; capped: boolean; reads: number; bytes: number; package?: string }
+/** Paths that teams own. Topics in the same lists match no file and change nothing. */
+export interface MapFocus { mine: string[]; others: string[] }
 export interface ProjectMap {
   /** Folder to file names. A trailing "+N more" counts the ones left out. */
   files: Record<string, string[]>;
-  /** Folders whose files didn't fit, with their file counts. */
+  /** Folders whose files didn't fit or belong to another team, with their file counts. */
   other_folders?: string[];
   /** The project has more files than one scan covers. */
   incomplete?: true;
   /** File to declarations, each with its line number. Most relevant files first. */
   code?: Record<string, string[]>;
+  /** What the root package.json says about the module type, scripts and dependencies. */
+  package?: string;
 }
 
 /** Lowercase words, with camelCase and snake_case names split and plurals joined. */
 export function terms(text: string): Set<string> {
   return new Set((text.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().match(/[a-z][a-z0-9]{2,}/g) ?? [])
     .map(word => word.length > 3 ? word.replace(/s$/, "") : word));
+}
+
+const stem = (file: string) => file.replace(/\.[a-z]+$/i, "");
+
+/** What a file imports from the project, as paths without extensions. Some may not exist. */
+function importedPaths(file: string, text: string): string[] {
+  const dir = posix.dirname(file);
+  if (/\.py$/i.test(file)) {
+    return [...text.matchAll(/^[ \t]*(?:from|import)[ \t]+(\.*)([\w.]+)/gm)].slice(0, 100).map(([, dots, name]) =>
+      posix.join(dots ? posix.join(dir, "../".repeat(dots.length - 1)) : ".", name.replaceAll(".", "/")));
+  }
+  return [...text.matchAll(/(?:\bfrom|\bimport|\brequire)[ \t]*\(?[ \t]*["'](\.{1,2}\/[^"'\n]{1,300})["']/g)].slice(0, 100)
+    .map(([, target]) => stem(posix.join(dir, target)));
+}
+
+/** Whether a list of owned paths covers a file. */
+function owned(paths: string[], file: string) {
+  return paths.some(path => {
+    const at = path.trim().replace(/^\.\//, "").replace(/\/(?:\*{1,2})?$/, "");
+    return at !== "" && (file === at || file.startsWith(at + "/"));
+  });
 }
 
 // Leads often plan at the same moment, so they share one scan.
@@ -66,11 +93,25 @@ async function readCode(ws: Workspace, found: Scan, files: MapFile[]) {
     try {
       const source = ws.readForMap(row.file, MAX_BYTES);
       found.bytes -= source.bytes;
+      row.imports = importedPaths(row.file, source.text);
       const text = redactSource(source.text);
       row.code = declarations({ file: row.file, text });
       row.words = terms(row.code.map(d => d.name).join(" "));
     } catch { /* Binary, too large or just removed. Its name is still listed. */ }
   }
+}
+
+/** Tells a lead which framework and test runner to plan for. */
+function packageFacts(ws: Workspace, found: Scan): string | undefined {
+  if (found.package === undefined && !ws.busy) {
+    try {
+      const { type = "commonjs", scripts = {}, dependencies = {}, devDependencies = {} } = JSON.parse(ws.readForMap("package.json", MAX_BYTES).text);
+      const names = Object.keys({ ...dependencies, ...devDependencies });
+      found.package = brief([`type ${type}`, ...["test", "build", "lint"].flatMap(s => scripts[s] ? [`${s}: ${scripts[s]}`] : []),
+        "packages: " + (names.join(", ") || "none")].join("; "), 500);
+    } catch { found.package = ""; }
+  }
+  return found.package || undefined;
 }
 
 /** The topic's words that some file uses. Rarer words weigh more. */
@@ -85,23 +126,35 @@ function weigh(files: MapFile[], topic: string, names: boolean) {
  * Files ordered by how many of the topic's rarer words they mention. Files without any come last.
  * A planner who may not see code gets an order that depends on paths alone.
  */
-function rank(files: MapFile[], topic: string, names: boolean) {
+function rank(files: MapFile[], topic: string, names: boolean, focus?: MapFocus) {
   const wanted = weigh(files, topic, names);
   const ranked = files.map(row => ({ row, score: [...wanted].reduce((sum, [word, weight]) =>
-    sum + (row.path.has(word) ? 2 * weight : 0) + (names && row.words.has(word) ? weight : 0), 0) * (TEST.test(row.file) ? 0.2 : 1) }))
-    .sort((a, b) => b.score - a.score);
-  return { wanted, ranked };
+    sum + (row.path.has(word) ? 2 * weight : 0) + (names && row.words.has(word) ? weight : 0), 0) * (TEST.test(row.file) ? 0.2 : 1) }));
+  if (focus) {
+    // A team's own files come first, then what they import. Files of another team rarely matter to its plan.
+    const best = Math.max(1, ...ranked.map(r => r.score));
+    const mine = new Set(ranked.filter(r => owned(focus.mine, r.row.file)));
+    // Imports come from file contents, and other leads may have read those.
+    const imports = new Set(names ? [...mine].flatMap(r => r.row.imports ?? []) : []);
+    for (const r of ranked) {
+      const path = stem(r.row.file);
+      if (mine.has(r)) r.score += best;
+      else if (imports.has(path) || (path.endsWith("/index") && imports.has(path.slice(0, -6)))) r.score = Math.max(r.score, best);
+      else if (owned(focus.others, r.row.file)) r.score *= 0.2;
+    }
+  }
+  return { wanted, ranked: ranked.sort((a, b) => b.score - a.score) };
 }
 
 const folder = (file: string) => file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : ".";
 
-export async function projectMap(ws: Workspace, topic: string, fileRoom: number, codeRoom = 0): Promise<ProjectMap> {
+export async function projectMap(ws: Workspace, topic: string, fileRoom: number, codeRoom = 0, focus?: MapFocus): Promise<ProjectMap> {
   const found = scan(ws);
-  let { wanted, ranked } = rank(found.files, topic, false);
+  let { wanted, ranked } = rank(found.files, topic, false, focus);
   if (codeRoom) {
     // Paths decide which files are worth reading in a large project. Their names then refine the order.
     await readCode(ws, found, ranked.map(r => r.row));
-    ({ wanted, ranked } = rank(found.files, topic, true));
+    ({ wanted, ranked } = rank(found.files, topic, true, focus));
   }
   const folders = new Map<string, string[]>();
   for (const { row } of ranked) {
@@ -114,6 +167,10 @@ export async function projectMap(ws: Workspace, topic: string, fileRoom: number,
   const others: string[] = [];
   // Ranked order puts relevant folders first, so a large project only names the others.
   for (const [at, names] of folders) {
+    if (focus && names.every(name => {
+      const file = at === "." ? name : `${at}/${name}`;
+      return owned(focus.others, file) && !owned(focus.mine, file);
+    })) { others.push(`${at} (${names.length})`); continue; }
     const shown: string[] = [];
     let used = JSON.stringify(at).length + 20;
     // One huge folder must not hide the rest.
@@ -164,6 +221,7 @@ export async function projectMap(ws: Workspace, topic: string, fileRoom: number,
     room -= used;
   }
   if (code.length) map.code = Object.fromEntries(code);
+  if (codeRoom && found.files.some(f => f.file === "package.json")) map.package = packageFacts(ws, found);
   return map;
 }
 

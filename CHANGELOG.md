@@ -11,6 +11,9 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 - `defaults` in the server config for models, budgets and limits, so a swarm can [start with only a request](README.md#start-swarms-with-only-a-request).
 - `data_disclosure` includes fallbacks, the models that profile hints pick and possible reviewers. It follows later model registrations, bindings and task overrides, with a `disclosure_changed` event.
 - `BUILDING_BLOCKS_TOOLS=autonomous` lists only the 10 tools that autonomous runs need.
+- Teams that split the same kind of work [share decisions and warnings](docs/communication.md#routing-and-timing), and peers in different teams see when they touch the same file.
+- Leads see what the other teams own, and the code map puts a team's own files and their imports first.
+- Authors' assumptions and notes reach their reviewer and the orchestrator, which now sees what each accepted task did when it judges the gates.
 - `swarm_init` returns `advice` when a single agent would probably do.
 
 - A [swarm panel inside the chat](README.md#watch-a-swarm-live) for clients that support MCP Apps. The browser page opens only if no panel appears.
@@ -43,7 +46,7 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 - Command gates can require fresh JUnit XML or JSON test counts and enforce thresholds.
 
-- Optional autonomous `limits.review_batch_size` (1 to 4, default 1), with per-task review evidence, context checks and single-review fallback. The efficiency benchmark compares both modes.
+- Autonomous `limits.review_batch_size` (1 to 4), with per-task review evidence, context checks and single-review fallback. The efficiency benchmark compares both modes.
 - Author checks across task versions, review provenance in status and optional `review_policy: "different_family"` for autonomous reviews. Manual reviewer identities are caller assertions.
 - Optional gate `teams` for partial delivery. Failed or unverified scoped gates exclude covered teams and downstream work.
 - Optional `minimum_gate_trust` for planning, delivery and resume. Resuming needs the same policy again.
@@ -51,6 +54,10 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 - Up to two guarded corrections per autonomous decision, with checkpointed attempts and retry events. Requests for tools, permissions, budgets or another team's specialists stop the run immediately.
 
 ### Efficiency
+
+- Shorter prompts in autonomous runs. Planners no longer get the full plan schema next to a suggested plan, and leads get their roster, mandate and scope once instead of twice.
+- Accepted work that a task depends on is in its prompt once instead of twice. Leads name the upstream results each task needs, so other specialists don't pay for them. Without names, everyone gets short previews.
+- A lead whose inputs all come from unfinished teams isn't asked to plan before they arrive. In a live comparison, 10 of 22 lead calls only answered that they needed input.
 
 - Checkpoints of large active runs now append only what changed, to the same file. Every save still reaches the disk before the run continues. Older server versions can't read a checkpoint copied mid-run. See [checkpoint storage](docs/checkpoints.md).
 - On Windows, a save no longer fails because another program, such as the viewer, briefly has the checkpoint open.
@@ -63,6 +70,7 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 - **Smaller swarms by default.** Small and medium software projects leave out departments the request doesn't mention, and their staffing floors are lower. A team no longer expects work from a team that isn't in the plan. Planners and leads are asked for the fewest teams and tasks that fit. Set `complexity`, `staffing` or `must_include_teams` for more.
 - Requests to change existing code now use `code_change` instead of `software_project`. Set `profile_hint` to keep the old choice. An `S` change by one team skips the planning call when nothing needs deciding.
 - Tool results are compact JSON without indentation. A `swarm_init` result with a software plan fell from about 3,980 to 2,750 estimated tokens.
+- Autonomous leads review up to four ready tasks per call. Set `limits.review_batch_size` to 1 for single reviews.
 - The model alias `host` is reserved for the connected app's own model.
 - Tool definitions are about 20% smaller. Calls are checked as before.
 - Autonomous runs with only `specialist_model` use it for the planner and leads when the client can't run model calls. They used to fail there.

@@ -77,9 +77,12 @@ function fixture(opts: {
   return { c, run, reviews };
 }
 
-it("defaults to singles, rejects oversized limits and never waits for a dependent", async () => {
+it("defaults to batches, allows singles, rejects oversized limits and never waits for a dependent", async () => {
+  const batched = fixture();
+  assert.equal((await batched.run(0)).status, "delivered");
+  assert.deepEqual(batched.reviews.map(r => r.objectives.length), [3]);
   const single = fixture();
-  assert.equal((await single.run(0)).status, "delivered");
+  assert.equal((await single.run(1)).status, "delivered");
   assert.deepEqual(single.reviews.map(r => r.objectives.length), [1, 1, 1]);
   await assert.rejects(fixture().run(5), /review_batch_size/);
   const { run, reviews } = fixture({ assignments: [tasks[0], tasks[1], { ...tasks[2], depends_on_local: [0] }] });
@@ -133,12 +136,15 @@ it("maps reversed mixed verdicts by identity and re-reviews a revision alone", a
   assert.equal(c.eventPage(r.swarm_id, 0, 10, "review_recorded").events.length, 4);
 });
 
-it("splits by context without shortening the payload", async () => {
-  const { run, reviews } = fixture({ payload: 42000 });
-  const r = await run();
-  assert.equal(r.status, "delivered", r.failure_reason ?? "");
-  assert.deepEqual(reviews.map(r => r.objectives.length), [2, 1]);
-  for (const review of reviews) assert.equal(review.text.split("x".repeat(42000) + "end").length - 1, review.objectives.length);
+it("splits by context and by size without shortening the payload", async () => {
+  const small = { local: { ...init.models.local, context_window: 8_000 } };
+  for (const [payload, models] of [[8_000, small], [15_000, init.models]] as const) {
+    const { run, reviews } = fixture({ payload });
+    const r = await run(4, { models });
+    assert.equal(r.status, "delivered", r.failure_reason ?? "");
+    assert.deepEqual(reviews.map(r => r.objectives.length), [2, 1], `${payload} characters`);
+    for (const review of reviews) assert.equal(review.text.split("x".repeat(payload) + "end").length - 1, review.objectives.length);
+  }
 });
 
 it("refuses an unfunded review before sending its large prompt", async () => {
@@ -321,12 +327,20 @@ it("routes change passes privately across families, retries malformed output and
   assert.equal(resumed.change_review?.trust, "model_asserted");
 });
 
-it("shows shared reference material once in a batch, within one limit", async () => {
+it("shows shared reference material once in a batch, and never less of it than a single review", async () => {
   const f = fixture({ assignments: tasks.map((t, i) => ({ ...t, reference_material: i ? [0, 1] : [1] })) });
-  const result = await f.run(4, { reference_material: ["a".repeat(20_000), "b".repeat(20_000), "unused"] });
+  const result = await f.run(4, { reference_material: ["a".repeat(10_000), "b".repeat(10_000), "unused"] });
   assert.equal(result.status, "delivered", result.failure_reason ?? "");
   const batch = f.reviews.find(r => r.objectives.length === 3)!;
   const context = JSON.parse(batch.text.split("# CONTEXT (JSON)\n")[1]);
-  assert.deepEqual(context.reference_material.map((item: { index: number; text: string }) => [item.index, item.text.length]), [[0, 12_000], [1, 12_000]]);
+  assert.deepEqual(context.reference_material.map((item: { index: number; text: string }) => [item.index, item.text.length]), [[0, 10_000], [1, 10_000]]);
   assert.deepEqual(context.tasks.map((t: { reference_material: number[] }) => t.reference_material), [[1], [0, 1], [0, 1]]);
+});
+
+it("reviews tasks apart when their reference items don't fit together", async () => {
+  const f = fixture({ assignments: tasks.slice(0, 2).map((t, i) => ({ ...t, reference_material: [i] })) });
+  const items = ["a".repeat(16_000) + "END A", "b".repeat(18_000) + "END B"];
+  assert.equal((await f.run(4, { reference_material: items })).status, "delivered");
+  assert.deepEqual(f.reviews.map(r => r.objectives.length), [1, 1]);
+  assert.ok(f.reviews.every((r, i) => r.text.includes(i ? "END B" : "END A") || r.text.includes(i ? "END A" : "END B")));
 });

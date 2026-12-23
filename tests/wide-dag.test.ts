@@ -15,7 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { createDefaultAdapterRegistry, MockAdapter } from "../src/adapters/index.js";
 import { SwarmCoordinator } from "../src/swarm/coordinator.js";
-import { boundedDeliverable, injectDependencyArtifacts } from "../src/swarm/autonomy-runtime.js";
+import { boundedDeliverable } from "../src/swarm/autonomy-runtime.js";
 import type { NormalizedRequest, PlannedTeam, SwarmPlan, SwarmRecord, TaskSpec } from "../src/types.js";
 
 const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), "bb-wide-dag-"));
@@ -270,29 +270,13 @@ describe("Upstream artifact truncation through real execution", () => {
     assert.ok(JSON.stringify(rootDeliverable).length > 2000, "root deliverable exceeds the artifact bound");
     await c.reviewTask({ swarm_id, task_id: root.task_id, verdict: "accept" });
 
-    // Now dispatch the dependent (queued, deps already met) and inject BEFORE it runs.
     const dependent = await dispatch(spec("dependent", { depends_on: [root.task_id] }), { execute: false });
     assert.equal(sw.tasks[dependent.task_id].status, "queued");
-    injectDependencyArtifacts(sw, sw.tasks[dependent.task_id]);
-
-    const injected = (sw.tasks[dependent.task_id].spec.inputs as Record<string, any>).upstream_artifacts[root.task_id];
-    const expectedPreview = JSON.stringify(rootDeliverable).slice(0, 2000);
-    assert.deepEqual(injected.deliverable, {
-      truncated: true, preview: expectedPreview, total_chars: JSON.stringify(rootDeliverable).length,
-      artifact_ref: sw.artifacts![root.task_id].content_ref,
-    });
-    assert.equal(injected.deliverable.preview.length, 2000);
-    assert.ok(!JSON.stringify(injected.deliverable).includes("TAIL_SENTINEL"), "injected artifact is bounded, not the full long tail");
-
-    // Execute the dependent: the bounded form must reach the real provider call.
     await c.runQueued(swarm_id);
     assert.equal(sw.tasks[dependent.task_id].status, "awaiting_review");
     const depCalls = mock.calls.filter((x) => x.ctx.task_id === dependent.task_id);
     assert.equal(depCalls.length, 1, "dependent executed exactly once");
-    const prompt = requestText(depCalls[0].req);
-    assert.ok(prompt.includes('"truncated":true'), "the truncated flag reaches the provider prompt");
-    // The exact 2000-char preview appears JSON-escaped inside the INPUTS block.
-    assert.ok(prompt.includes(JSON.stringify(expectedPreview).slice(1, -1)), "the bounded 2000-char preview reaches the provider prompt");
+    assert.equal(requestText(depCalls[0].req).split("TAIL_SENTINEL").length, 2, "The dependency arrives in full, and only once.");
 
     await c.reviewTask({ swarm_id, task_id: dependent.task_id, verdict: "accept" });
     assert.equal(sw.tasks[dependent.task_id].status, "accepted");

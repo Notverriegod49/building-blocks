@@ -83,7 +83,7 @@ const files = (dir: string) => readdirSync(dir).filter((f) => f.endsWith(".json"
 describe("compact host results", () => {
   it("keeps decision fields, resolves the final and pages matching events without gaps", async (t) => {
     const { call, client } = await env(t, { tasks: 3 });
-    const run = await call("swarm_run_autonomous", { ...base, result_mode: "summary" });
+    const run = await call("swarm_run_autonomous", { ...base, limits: { review_batch_size: 1 }, result_mode: "summary" });
     const { swarm_id } = run;
     assert.equal(run.status, "delivered");
     assert.equal(run.total_model_calls, 9);

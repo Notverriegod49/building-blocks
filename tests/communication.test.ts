@@ -55,6 +55,38 @@ it("routes overlap, contract and dependency data once across serialization", () 
   assert.equal(restored.updates![1].from, "a");
   assert(!publish(sw, a, { ...change, to: "d" }).ok);
 });
+it("shares news within a crew, in small amounts, and files across teams in one workspace", () => {
+  const { sw, a, b, c, d } = fixture();
+  for (const [t, file] of [[a, "a.ts"], [b, "b.ts"], [c, "c.ts"], [d, "d.ts"]] as const) t.spec.inputs = { files: [file] };
+  sw.blackboard.contracts = {};
+  sw.blackboard.plan = { teams: [{ team_id: "dev" }, { team_id: "c", like: "dev" }, { team_id: "d" }] } as never;
+  announce(sw, a);
+  assert(publish(sw, a, { kind: "warning", body: "The date parser drops time zones" }).ok);
+  assert(publish(sw, a, { kind: "blocker", body: "Stuck on my own file" }).ok);
+  assert.match(receive(sw, b), /time zones/);
+  const news = receive(sw, c);
+  assert.match(news, /time zones/, "A team copied from the same one does the same kind of work.");
+  assert.doesNotMatch(news, /Stuck|Edit a\.ts/);
+  assert.equal(receive(sw, d), "", "Other teams aren't interrupted.");
+  assert(publish(sw, c, { kind: "question", to: "a", body: "Which parser?" }).ok);
+
+  assert.equal(digest(sw, c, true).text, "", "News alone never reopens a review.");
+  for (let i = 0; i < 12; i++) publish(sw, i % 2 ? a : b, { kind: "decision", body: "Decision " + i });
+  const rows = () => receive(sw, c).split("\n").filter((line) => line.startsWith("{")).length;
+  assert.deepEqual([rows(), rows(), rows(), rows()], [3, 3, 1, 0]);
+  sw.limits.messages_per_agent = 100;
+  sw.updates!.push(...Array.from({ length: 70 }, (_, i) => ({ ...sw.updates!.at(-1)!, id: "late" + i, body: "Late " + i })));
+  const restored = structuredClone(sw);
+  validateUpdates(restored);
+  assert.equal(receive(restored, restored.tasks.c), "", "Later news doesn't lift the limit.");
+
+  (sw as { execution?: object }).execution = {};
+  const shared = fixture();
+  shared.sw.blackboard.contracts = {};
+  Object.assign(shared.sw, { execution: {} });
+  announce(shared.sw, shared.a);
+  assert.match(receive(shared.sw, shared.d), /shared\.ts/, "One workspace means one shared.ts.");
+});
 it("private intents, updates, questions, references and answers stay private", () => {
   const { sw, a, b, c } = fixture();
   a.spec.private = true;

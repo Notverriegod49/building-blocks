@@ -21,6 +21,20 @@ describe("project map", () => {
     assert.deepEqual([...terms("parseSkus, MAX_ITEMS of a bus")], ["parse", "sku", "max", "item", "bus"]);
   });
 
+  it("puts a team's own files first, then what they import, and leaves out other teams' code", async t => {
+    const ws = project(t, {
+      "src/orders/create.ts": 'import { query } from "../db.js";\nexport function create() {}\n',
+      "src/users/create.ts": 'import { query } from "../db.js";\nexport function create() {}\n',
+      "src/db.ts": "export function query() {}\n", "src/unrelated.ts": "export function other() {}\n",
+      "app/jobs/run.py": "from app.store import save\nfrom .clock import now\ndef run(): pass\n", "app/store.py": "def save(): pass\n", "app/jobs/clock.py": "def now(): pass\n",
+    });
+    const map = await projectMap(ws, "Migrate the create handlers of orders and users", 3000, 3000, { mine: ["./src/orders/**"], others: ["src/users/", "reviews"] });
+    assert.deepEqual(Object.keys(map.code!), ["src/orders/create.ts", "src/db.ts"]);
+    assert.deepEqual([map.files["src/users"], map.other_folders], [undefined, ["src/users (1)"]]);
+    const jobs = await projectMap(ws, "Run jobs", 3000, 3000, { mine: ["app/jobs/run.py"], others: [] });
+    assert.deepEqual(Object.keys(jobs.code!).slice(0, 3).sort(), ["app/jobs/clock.py", "app/jobs/run.py", "app/store.py"]);
+  });
+
   it("lists files by folder and shows the code closest to the topic", async t => {
     const ws = project(t, {
       "README.md": "hi", "src/payments.ts": "import x from 'y';\r\nexport function charge(cents: number) {}\nexport interface Card {\n  token: string;\n}\n",
@@ -118,6 +132,20 @@ describe("project map", () => {
     const ws = project(t, { "aa/plain.ts": "export const x1y = 1;", "zz/plain.ts": "export function billing() {}" });
     assert.deepEqual(Object.keys((await projectMap(ws, "billing", 3000, 3000)).files), ["zz", "aa"]);
     assert.deepEqual(Object.keys((await projectMap(ws, "billing", 3000)).files), ["aa", "zz"]);
+
+    // A lead who may read code shares its scan with one who may not.
+    const shared = project(t, { "a/run.ts": 'import "../c/run.js";\n', "b/run.ts": "", "c/run.ts": "", "package.json": '{"type":"module"}' });
+    const focus = { mine: ["a"], others: [] }, order = async (code: number) => await projectMap(shared, "other", 3000, code, focus);
+    const before = await order(0);
+    assert.deepEqual(Object.keys((await order(3000)).files).slice(0, 2), ["a", "c"]);
+    assert.deepEqual(await order(0), before);
+  });
+
+  it("sums up package.json for leads who may see code", async t => {
+    const ws = project(t, { "package.json": JSON.stringify({ type: "module", scripts: { test: "node --test", start: "node ." }, dependencies: { express: "5" }, devDependencies: { tsx: "4" } }) });
+    assert.equal((await projectMap(ws, "x", 3000, 3000)).package, "type module; test: node --test; packages: express, tsx");
+    assert.equal((await projectMap(ws, "x", 3000)).package, undefined);
+    assert.equal((await projectMap(project(t, { "package.json": "{" }), "x", 3000, 3000)).package, undefined);
   });
 
   it("reads no contents while the workspace is in use, and limits a shared scan", async t => {

@@ -47,17 +47,19 @@ export async function measure(count: number, observe?: (coordinator: SwarmCoordi
     assert(message.type === "text");
     const kind = ctx.tier === "specialist" ? "SPECIALIST" : message.text.match(/# DECISION REQUEST: (\w+)/)![1];
     const context = kind === "SPECIALIST" ? {} : JSON.parse(message.text.split("# CONTEXT (JSON)\n")[1]);
-    if (kind.startsWith("REVIEW")) assert(!req.system.includes("# YOUR SPECIALISTS"));
-    if (kind === "DECOMPOSE") assert(req.system.includes("# YOUR SPECIALISTS"));
+    assert(!req.system.includes("# YOUR SPECIALISTS"), "The request lists the specialists once, and reviews don't need them.");
     let json;
     if (kind === "CHANGE_REVIEW") json = { findings: [] };
     else if (kind === "PLAN") json = { action: "approve_suggested", rationale: "Covers all modules" };
     else if (kind === "DECOMPOSE") {
       const size = Math.floor(count / 8) + Number(teams++ < count % 8);
+      const needed = Object.values(context.upstream_artifacts as Record<string, { task_id: string }[]>).flat().map(a => a.task_id);
       const tasks = Array.from({ length: size }, (_, i) => {
         const agent = context.specialists[i % context.specialists.length];
         return { specialist_role: agent.role_id, agent_id: agent.agent_id,
           ...(change !== undefined && i > 0 ? { depends_on_local: [0] } : {}),
+          // Leads are asked to name the upstream results that each task needs.
+          ...(needed.length ? { depends_on: [needed[i % needed.length]] } : {}),
           objective: `Implement ${context.team_id} row validator ${i}`, output_spec: "TypeScript module",
           acceptance: ["Reject missing fields", "Trim valid strings"] };
       });
