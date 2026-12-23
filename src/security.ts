@@ -9,9 +9,10 @@ const SECRET_PATTERNS = [
 
 // An incomplete block loses only the key-like text after its header, so code
 // that merely mentions the header survives. Advance past each match once.
-function redactPem(text: string): string {
+function redactPem(text: string, keepLines = false): string {
   const begin = /-----BEGIN (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY-----/g;
   const end = /-----END (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY-----/g;
+  const lines = (from: number, to: number) => keepLines ? text.slice(from, to).replace(/[^\n]/g, "") : "";
   let start = 0, result = "", tail: RegExpExecArray | null | undefined;
   for (let match; (match = begin.exec(text));) {
     // Search forward once per closing marker, so the whole scan stays linear.
@@ -26,6 +27,7 @@ function redactPem(text: string): string {
       body.exec(text);
       start = begin.lastIndex = body.lastIndex;
     } else start = begin.lastIndex = end.lastIndex;
+    result += lines(match.index, start);
   }
   return result + text.slice(start);
 }
@@ -124,6 +126,9 @@ export function redactSecrets(input: string, extraSecrets: string[] = []): strin
   }
   return redactText(input, literals);
 }
+
+/** Redact a source file without moving its lines, so reported line numbers stay right. */
+export const redactSource = (text: string) => redactSecrets(redactPem(text, true));
 
 // Checkpoints rescan mostly unchanged text. Remember text that no pattern
 // matched, never text that held a secret. Literal values are always checked.
