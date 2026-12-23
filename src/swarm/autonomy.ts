@@ -1572,7 +1572,7 @@ async function dispatchWave(
         const dependsOn = Array.from(new Set([...(task.depends_on ?? []), ...localDepIds]));
         // The coordinator adds everything in depends_on to the prompt. Other teams' work
         // goes to every task only when the lead didn't say who needs what.
-        const contractInputs = chosen.has(index) ? {} : collectUpstreamArtifacts(sw, teamId, 4_000);
+        const contractInputs = chosen.has(index) || namesUpstream(sw, teamId, [task]) ? {} : collectUpstreamArtifacts(sw, teamId, 4_000);
         // A cross-file finding on public code may quote a private peer.
         const privateFix = state.change_review && Object.values(state.change_review.replacements).includes(taskIds[index]!) &&
           Object.values(sw.tasks).some(t => t.spec.private);
@@ -1790,13 +1790,15 @@ async function reviewBatches(ctx: RunContext, lead: AgentInstance, awaiting: Tas
       const named = batch.flatMap(t => t.spec.reference_material ?? []);
       const tasks = batch.map(t => ({ ...reviewContext(sw, t, review), attempt: t.execution_attempts!,
         ...(t.spec.reference_material?.length ? { reference_material: t.spec.reference_material } : {}) }));
-      if (JSON.stringify(tasks).length > MAX_BATCH_CHARS) continue;
+      const shared = references(sw, named) ?? [];
+      const cut = batch.some(t => references(sw, t.spec.reference_material ?? [])?.some(own => shared.find(item => item.index === own.index)!.text.length < own.text.length));
+      if (cut || JSON.stringify([shared, tasks]).length > MAX_BATCH_CHARS) continue;
       const prompt = decisionUserText("REVIEW_BATCH", [
         "Judge each task independently on its own evidence against every acceptance criterion.",
         REVIEW_RULE,
         "Return one review per task with its task_id and attempt. Accept, revise with concrete feedback, or reject.",
         ...(named.length ? ["A task's reference_material lists the items its author was given, by index."] : []),
-      ], { ...(named.length ? { reference_material: references(sw, named) } : {}), tasks });
+      ], { ...(named.length ? { reference_material: shared } : {}), tasks });
       // Match the pipeline estimate, including schema and output headroom.
       try {
         coordinator.router.resolve(sw.config, { ...lead, assigned_model: strict ? lead.assigned_model : undefined }, undefined, {
