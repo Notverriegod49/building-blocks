@@ -71,6 +71,7 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 - Requests to change existing code now use `code_change` instead of `software_project`. Set `profile_hint` to keep the old choice. An `S` change by one team skips the planning call when nothing needs deciding.
 - Tool results are compact JSON without indentation. A `swarm_init` result with a software plan fell from about 3,980 to 2,750 estimated tokens.
 - Autonomous leads review up to four ready tasks per call. Set `limits.review_batch_size` to 1 for single reviews.
+- Large swarms spend much less time saving. A mock run with 400 tasks took 15 seconds instead of 23.
 - The model alias `host` is reserved for the connected app's own model.
 - Tool definitions are about 20% smaller. Calls are checked as before.
 - Autonomous runs with only `specialist_model` use it for the planner and leads when the client can't run model calls. They used to fail there.

@@ -5,7 +5,7 @@ import path from "node:path";
 import { it } from "node:test";
 import { replayCheckpoint } from "../src/swarm/checkpoint-replay.js";
 import { measure } from "../bench/efficiency.mts";
-import { redactData } from "../src/security.js";
+import { checkpointSnapshot, redactData, trackSecretEnvVar } from "../src/security.js";
 import { readCheckpoint, saveCheckpoint } from "../src/swarm/checkpoint-journal.js";
 import { SwarmCoordinator } from "../src/swarm/coordinator.js";
 import { MockAdapter, createDefaultAdapterRegistry } from "../src/adapters/index.js";
@@ -261,4 +261,56 @@ it("leaves one file and never appends to a reader's old handle after compaction"
   } finally {
     fs.closeSync(old);
   }
+});
+
+it("a snapshot that reuses an earlier one equals a full one, and rescans when a secret appears", () => {
+  let seed = 7;
+  const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+  const keys = ["a", "b", "token", "api_key", "note", "sk-" + secret, "constructor"];
+  const values = [() => 1, () => null, () => undefined, () => "plain " + random(9), () => "sk-" + secret, () => [], () => ({}), () => true];
+  const renamed = (v: any): boolean => Boolean(v) && typeof v === "object" && Object.entries(v).some(([key, item]) => key.startsWith("sk-") || renamed(item));
+  const state: any = { list: [], map: {} };
+  let previous = checkpointSnapshot(state) as object;
+  for (let step = 0; step < 3_000; step++) {
+    let at: any = state;
+    for (let depth = random(5); depth > 0; depth--) {
+      const inside = Object.values(at).filter(v => v && typeof v === "object");
+      if (!inside.length) break;
+      at = inside[random(inside.length)];
+    }
+    if (Array.isArray(at)) random(4) && at.length < 6 ? at.push(values[random(8)]()) : at.splice(random(at.length + 1), 1);
+    else if (random(4)) at[keys[random(7)]] = values[random(8)]();
+    else if (at !== state) delete at[keys[random(7)]];
+    const before = JSON.stringify(previous), next = checkpointSnapshot(state, previous) as object;
+    assert.deepEqual(next, checkpointSnapshot(state), "step " + step);
+    assert.equal(JSON.stringify(previous), before, "An earlier snapshot never changes.");
+    // Objects with a redacted key are built again each time.
+    if (!renamed(state)) assert.equal(checkpointSnapshot(state, next), next, "Without changes it is the same object.");
+    previous = next;
+  }
+
+  const env = "BB_TEST_LATE_SECRET", text = { note: "value plum-orchard-91" };
+  const early = checkpointSnapshot(text) as object;
+  trackSecretEnvVar(env);
+  process.env[env] = "plum-orchard-91";
+  try { assert.doesNotMatch(JSON.stringify(checkpointSnapshot(text, early)), /plum/); }
+  finally { delete process.env[env]; }
+});
+
+it("a secret set between saves leaves no trace in the file", () => {
+  const { base, sw } = fixture();
+  const kv = sw.blackboard.kv as Record<string, unknown>, value = "quiet-harbor-73", env = "BB_TEST_NEW_SECRET";
+  kv[value] = { note: "Use " + value };
+  saveCheckpoint(base, sw);
+  assert.match(fs.readFileSync(base, "utf8"), /quiet-harbor/);
+  trackSecretEnvVar(env);
+  process.env[env] = value;
+  try {
+    saveCheckpoint(base, sw);
+    assert.doesNotMatch(fs.readFileSync(base, "utf8"), /quiet-harbor/);
+    kv.after = 1;
+    saveCheckpoint(base, sw);
+    assert.equal((load(base).blackboard.kv as Record<string, unknown>).after, 1);
+    assert.ok(fs.readFileSync(base, "utf8").trimEnd().includes("\n"), "Later saves are small again.");
+  } finally { delete process.env[env]; }
 });

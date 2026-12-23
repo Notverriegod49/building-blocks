@@ -2,7 +2,7 @@ import { isUtf8 } from "node:buffer";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { checkpointSnapshot } from "../security.js";
+import { checkpointSnapshot, sameSecrets } from "../security.js";
 import type { SwarmRecord } from "../types.js";
 import { MAX_RATIO, replayCheckpoint, type Change } from "./checkpoint-replay.js";
 
@@ -112,10 +112,10 @@ function syncDirectory(base: string): void {
 }
 
 export function saveCheckpoint(base: string, sw: SwarmRecord): void {
-  const snapshot = checkpointSnapshot(sw) as Tree;
   const autonomy = sw.blackboard.kv.autonomy as { status?: string } | undefined;
   const portable = sw.final || (autonomy?.status && autonomy.status !== "running");
   const cursor = active.get(sw);
+  const snapshot = checkpointSnapshot(sw, cursor?.snapshot) as Tree;
   if (cursor) {
     // If the file was edited, replaced or deleted, records can't follow it.
     // The lock is still ours and the state is complete, so write a new base.
@@ -123,7 +123,8 @@ export function saveCheckpoint(base: string, sw: SwarmRecord): void {
     // A failed write might have left a partial or even a complete frame.
     // Never append behind it, even if the caller catches the failure.
     active.delete(sw);
-    if (intact && !portable) {
+    // A secret set since then may be in the file already, and a record that removes it would repeat it. Write a new base.
+    if (intact && !portable && sameSecrets(cursor.snapshot)) {
       const changes: Change[] = [];
       diff(cursor.snapshot, snapshot, [], changes);
       const body = JSON.stringify([cursor.sequence + 1, changes]);
