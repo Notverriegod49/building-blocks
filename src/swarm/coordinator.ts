@@ -1715,6 +1715,8 @@ export class SwarmCoordinator {
           } : undefined,
           // A malformed update is dropped later. It must not fail the work.
           replySchema: record.spec.output_schema ?? SPECIALIST_ENVELOPE_SCHEMA,
+          // A question or a read is pointless without its answer.
+          sendsOnly: ({ name, input }) => name === "swarm_message" || (name === "peer_update" && !input?.read && input?.kind !== "question"),
           toolExecutor: (call) => this.executeTool(sw, record, agent, tools, call),
         },
       });

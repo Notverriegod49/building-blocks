@@ -146,6 +146,9 @@ describe("autonomous work with executable gates", () => {
     const sw = env.coordinator.getSwarm(run.swarm_id);
     assert.deepEqual(sw.tool_log!.map((e) => [e.tool, e.ok]), [["fs_read", true], ["fs_write", true], ["run_command", true]]);
     assert.ok(!JSON.stringify(sw.tool_log).includes("a + b"), "file contents stay out of the log");
+    const planned = env.contexts.find((c) => c.text.includes("REQUEST: DECOMPOSE"));
+    assert.deepEqual(planned.context.server_runs, ["test"]);
+    assert.match(planned.text, /Don't add a task only to run them/);
     const integrate = env.contexts.find((c) => c.text.includes("REQUEST: INTEGRATE")).context;
     assert.deepEqual(integrate.accepted_work[0].files, ["add.mjs"]);
     assert.deepEqual(integrate.command_runs, [{ command: "test", passed: true, exit_code: 0, untrusted_output: "ok" }]);
@@ -261,6 +264,28 @@ describe("autonomous work with executable gates", () => {
     assert.equal(run.status, "delivered", run.failure_reason ?? "");
     assert.equal(env.contexts.find((c) => c.text.includes("REQUEST: INTEGRATE")).context.command_runs, undefined);
     assert.deepEqual(env.contexts.find((c) => c.text.includes("REQUEST: REVIEW")).context.tool_activity, []);
+  });
+
+  it("accepts a report sent together with a message, but not with a failed one or a question", async (t) => {
+    const cases: Array<[ToolCall, number]> = [
+      [use("swarm_message", { body: "done early" }), 1],
+      [use("peer_update", { kind: "warning", body: "add was wrong" }), 1],
+      [use("peer_update", { kind: "nonsense", body: "x" }), 2],
+      [use("peer_update", { kind: "question", to: "dev_coder_2", body: "why?" }), 2],
+      [use("fs_list"), 2],
+    ];
+    for (const [call, expected] of cases) {
+      let turns = 0;
+      const env = setup(t, (_, turn, task) => {
+        turns = Math.max(turns, turn);
+        return turn === 1 ? { tool_calls: [call, ...submit().tool_calls] } : submit();
+      }, { tasks: [1, 2].map((n) => ({ specialist_role: "coder", objective: `Part ${n}`, output_spec: "JSON", acceptance: ["fixed"] })) });
+      fs.writeFileSync(env.file("add.mjs"), FIXED);
+      const run = await env.auto();
+      assert.equal(run.status, "delivered", run.failure_reason ?? "");
+      assert.equal(turns, expected, JSON.stringify(call));
+      if (call.input.kind === "warning") assert.equal(env.coordinator.getSwarm(run.swarm_id).updates!.filter((u) => u.kind === "warning").length, 2);
+    }
   });
 
   it("gives a retry the file that the failed attempt created", async (t) => {

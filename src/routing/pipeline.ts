@@ -803,6 +803,8 @@ export interface PipelineCallbacks {
   onFallback?: (info: { from: string; to: string; reason: string; agent_id: string; task_id?: string }) => void;
   onBudgetThreshold?: (level: 80 | 95, snapshot: BudgetSnapshot) => void;
   resetTools?: () => Promise<void>;
+  /** True for a call that only sends something, so its author needs no result before reporting. */
+  sendsOnly?: (call: ToolCall) => boolean;
   /** Brings the request up to date before a new attempt, because tools may have changed what it shows. */
   refreshRequest?: (req: NormalizedRequest) => Promise<void>;
   toolExecutor?: ToolExecutor;
@@ -1404,6 +1406,17 @@ export class CallPipeline {
       }
       if (ctx.abort.aborted) throw abortedError();
 
+      // Messages sent along with the report don't need another turn, unless one fails.
+      const sent = new Map<ToolCall, unknown>();
+      const others = response.tool_calls.filter((tc) => tc.name !== SUBMIT_TOOL);
+      if (strategy === "tool_submit" && others.length === response.tool_calls.length - 1 && others.every((tc) => callbacks.sendsOnly?.(tc))) {
+        for (const tc of others) sent.set(tc, await callbacks.toolExecutor(tc));
+        if ([...sent.values()].every((r) => !(r as { error?: unknown } | undefined)?.error)) {
+          response = { ...response, tool_calls: response.tool_calls.filter((tc) => tc.name === SUBMIT_TOOL) };
+          break;
+        }
+      }
+
       req.messages.push({
         role: "assistant",
         content: [
@@ -1423,7 +1436,7 @@ export class CallPipeline {
         // existed. Run those calls and ask for the report again.
         const result = strategy === "tool_submit" && tc.name === SUBMIT_TOOL
           ? { ok: false, error: "Not accepted. Submit on its own, after you have read the results of your other tool calls." }
-          : await callbacks.toolExecutor(tc);
+          : sent.has(tc) ? sent.get(tc) : await callbacks.toolExecutor(tc);
         req.messages.push({
           role: "tool",
           tool_call_id: tc.id,
