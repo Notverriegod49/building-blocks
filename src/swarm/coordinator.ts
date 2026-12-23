@@ -785,13 +785,13 @@ export class SwarmCoordinator {
   }
 
   /**
-   * Every set of tool limits that applies: the ones recorded at the start, those of the same profile now,
-   * and those of the profile a plan names. Naming another profile, or losing one, can't lift a limit.
+   * Every set of tool limits that applies: the ones recorded for the swarm's profile and for the one its plan
+   * names, and those of the same profiles now. Naming another profile, or losing one, can't lift a limit.
    */
   private toolLimits(sw: SwarmRecord): (ToolLimit[] | undefined)[] {
     const { profile_id, requires_meta_prompt } = sw.classification;
     const profiles = new Set([requires_meta_prompt ? undefined : profile_id, sw.blackboard.plan?.profile_id]);
-    return [sw.plan_requirements?.tool_limits, ...[...profiles].map((id) => profileToolLimits(id === undefined ? undefined : this.profiles.get(id)))];
+    return [sw.plan_requirements?.tool_limits, sw.plan_requirements?.plan_tool_limits, ...[...profiles].map((id) => profileToolLimits(id === undefined ? undefined : this.profiles.get(id)))];
   }
 
   private prepareExecution(input: ExecutionInput, profileGates: AcceptanceGate[], except?: string): SwarmExecution {
@@ -1052,6 +1052,10 @@ export class SwarmCoordinator {
 
     // Store plan, contracts, style guide on blackboard
     sw.blackboard.plan = structuredClone(plan);
+    if (plan.profile_id && plan.profile_id !== sw.classification.profile_id) {
+      const plan_tool_limits = profileToolLimits(this.profiles.get(plan.profile_id));
+      sw.plan_requirements = { ...(sw.plan_requirements ?? { gates: [] }), plan_tool_limits };
+    } else delete sw.plan_requirements?.plan_tool_limits;
     sw.blackboard.style_guide = structuredClone(plan.style_guide ?? {});
     sw.blackboard.contracts = {};
     for (const c of plan.contracts ?? []) {
