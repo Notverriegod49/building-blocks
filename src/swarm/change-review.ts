@@ -119,8 +119,8 @@ export function verify(pass: Scope, files: Source[], rows: Finding[]) {
 }
 
 /** One entry per top-level declaration, for spotting names used or repeated in other groups. Types include their fields. */
-function declarations(file: Source) {
-  const lines = file.text.split("\n");
+export function declarations(file: Pick<Source, "file" | "text">) {
+  const lines = file.text.split(/\r?\n/);
   return lines.flatMap((line, i) => {
     const name = line.length < 1000 && /^(?:export |default |async |public |pub |abstract |static )*(?:function\*?|const|let|class|interface|type|enum|def|fn|func|struct|trait) +([A-Za-z_$][\w$]{2,})/.exec(line)?.[1];
     if (!name) return [];

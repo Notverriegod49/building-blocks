@@ -127,12 +127,13 @@ export class Workspace {
     }
   }
 
-  private load(input: string): { target: string; data: Buffer; text: string } {
+  private load(input: string, max = MAX_FILE_BYTES): { target: string; data: Buffer; text: string } {
     const target = this.resolve(input);
     const stat = fs.statSync(target, { throwIfNoEntry: false });
     if (!stat) throw new Error(`File "${input}" does not exist.`);
     // Opening a directory reports a different error on each platform.
     if (!stat.isFile()) throw new Error(`"${input}" is not a file.`);
+    if (stat.size > max) throw new Error(`File "${input}" exceeds ${max} bytes.`);
     const data = this.readRegular(target, input);
     if (data.includes(0)) throw new Error(`File "${input}" is binary.`);
     return { target, data, text: data.toString("utf8") };
@@ -148,8 +149,8 @@ export class Workspace {
   }
 
   /** Contents for a gate check, without redaction or paging. */
-  readForCheck(input: string) {
-    const { data, text } = this.load(input);
+  readForCheck(input: string, max?: number) {
+    const { data, text } = this.load(input, max);
     return { text, sha256: sha256(data) };
   }
 
@@ -173,6 +174,23 @@ export class Workspace {
       entries.push(this.display(file) + (directory ? "/" : ""));
     }
     return { path: this.display(target), entries, truncated };
+  }
+
+  /** File paths, nearest to the top first, without the contents of skipped folders. */
+  files(limit: number, skip: ReadonlySet<string>) {
+    const files: string[] = [];
+    const folders = [this.root];
+    for (const dir of folders) {
+      let entries: Array<{ file: string; directory: boolean }>;
+      try { entries = [...this.walk(dir, false)]; } catch { continue; }
+      for (const { file, directory } of entries) {
+        if (directory) {
+          if (!skip.has(path.basename(file).toLowerCase())) folders.push(file);
+        } else if (files.length >= limit) return { files, truncated: true };
+        else files.push(this.display(file));
+      }
+    }
+    return { files, truncated: false };
   }
 
   search(query: string, input = ".") {

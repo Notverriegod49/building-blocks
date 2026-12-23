@@ -10,6 +10,7 @@ import { runAutonomousSwarm } from "../src/swarm/autonomy.js";
 import { testSigner } from "./approver.js";
 import { reviewText } from "../src/approval-cli.js";
 import { evaluateSuite } from "../src/swarm/suite.js";
+import { mayMap } from "../src/swarm/project-map.js";
 import { TaskCopy } from "../src/tools/task-workspace.js";
 import { runCommand } from "../src/tools/command.js";
 import { ExecutionRuntime, sha256, type ExecutionConfig } from "../src/tools/workspace.js";
@@ -192,6 +193,32 @@ describe("autonomous work with executable gates", () => {
 });
 
 describe("autonomous planning", () => {
+  it("shows planners the project, and leads the code near their mandate", async (t) => {
+    const env = setup(t, fix);
+    const run = await env.auto({ request: "Fix add" });
+    assert.equal(run.status, "delivered", run.failure_reason);
+    const plan = env.contexts.find((c) => c.text.includes("REQUEST: PLAN"))!;
+    assert.deepEqual(plan.context.project, { files: { ".": ["add.mjs", "check.mjs"] } });
+    const lead = env.contexts.find((c) => c.text.includes("REQUEST: DECOMPOSE"))!;
+    assert.deepEqual(lead.context.project.code, { "add.mjs": ["1: export const add = (a, b) => a - b;"] });
+    assert.match(lead.text, /must not change the same file/);
+  });
+
+  it("hides the project from planners without file roles, and once a task is private", async (t) => {
+    const env = setup(t, () => submit());
+    await env.auto({ init: { ...env.init, execution: { ...env.init.execution, allow: { coder: ["run_command"] } } } });
+    assert.ok(env.contexts.every((c) => c.context.project === undefined && !c.text.includes("project maps")));
+
+    const { sw, dispatch } = await env.manual();
+    assert.equal(mayMap(sw), true);
+    await dispatch({ private: true }).catch(() => undefined);
+    assert.equal(mayMap(sw), !Object.values(sw.tasks).some((task) => task.spec.private));
+    (Object.values(sw.tasks)[0] ?? assert.fail("no task")).spec.private = true;
+    assert.equal(mayMap(sw), false);
+    sw.config.privacy = { default_private: true };
+    assert.equal(mayMap(sw), true);
+  });
+
   for (const [name, change] of Object.entries<(gates: AcceptanceGate[]) => AcceptanceGate[]>({
     drops: () => [],
     "removes the check from": (g) => g.map(({ check: _, ...rest }) => rest),

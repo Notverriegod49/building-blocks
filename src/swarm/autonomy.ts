@@ -1,3 +1,4 @@
+import { mayMap, projectMap } from "./project-map.js";
 import { FINDINGS, REFUTE, passes, report, reviewChange, type Pass, type Finding } from "./change-review.js";
 import { digest, openQuestions, publish, unanswered, visible } from "./communication.js";
 import { estimateRequestTokens } from "../adapters/base.js";
@@ -783,6 +784,22 @@ function restoreRequiredGates(plan: SwarmPlan, required: AcceptanceGate[]): void
   }
 }
 
+const MAP_NOTE = "project maps the workspace that specialists work in: files by folder";
+
+/** What the workspace holds. Lists files for the orchestrator, and also the code that matters to a team. */
+function mapFor(ctx: RunContext, topic: string, team?: SwarmRecord["teams"][string]) {
+  const { sw, coordinator } = ctx;
+  if (!mayMap(sw) || (team && !team.specialists.some(s => s.tool_allowlist?.some(t => t.startsWith("fs_"))))) return undefined;
+  const ws = coordinator.reviewWorkspace(sw);
+  return ws && (team ? projectMap(ws, topic, 3_000, 5_000) : projectMap(ws, topic, 4_000));
+}
+
+/** Leads who know the files can name them and keep tasks apart. */
+const leadMapNotes = (project: unknown) => project ? [
+  MAP_NOTE + ", and declarations with line numbers from the files closest to your mandate. It is partial, and other teams may be changing it.",
+  "Name the files each task should read and change. Two tasks must not change the same file unless one depends on the other.",
+] : [];
+
 async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffing?: StaffingTargets): Promise<void> {
   const { sw, internals, coordinator, state } = ctx;
   const orchestrator = sw.orchestrator;
@@ -813,6 +830,7 @@ async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffin
 
   const mail = collectMailWindow(sw, orchestrator.agent_id, state.mailbox_cursors);
   const pool = coordinator.router.getApprovedPool(sw.config);
+  const project = mapFor(ctx, sw.request);
   const decision = await reasoningCall<OrchestratorPlanDecision>(
     ctx,
     orchestrator,
@@ -821,9 +839,11 @@ async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffin
       [
         "Plan this swarm. approve_suggested accepts the suggested plan as-is; submit_plan supplies a complete SwarmPlan; abort stops the run.",
         "Staff enough teams and specialists for the complexity. Keep interface contracts and acceptance gates (including requires_human gates).",
+        ...(project ? [MAP_NOTE + ". Give teams mandates that match how it is divided."] : []),
       ],
       {
         mission: sw.request,
+        project,
         swarm_id: sw.swarm_id,
         classification: sw.classification,
         limits: { ...sw.limits, token_budget_total: coordinator.getBudget(sw.swarm_id).token_budget_total },
@@ -873,16 +893,18 @@ async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffin
 // Team leads: decompose -> dispatch -> review -> mailbox follow-ups
 // ---------------------------------------------------------------------------
 
-function leadContext(ctx: RunContext, teamId: string, mail: MailWindow): Record<string, unknown> {
+function leadContext(ctx: RunContext, teamId: string, mail: MailWindow) {
   const { sw, state } = ctx;
   const team = sw.teams[teamId];
   const contracts = Object.values(sw.blackboard.contracts).filter(
     (c) => c.from_team === teamId || c.to_team === teamId
   );
+  const required_rework = unassignedRework(state, teamId)?.instruction;
   return {
     team_id: teamId,
     mandate: team.mandate,
-    required_rework: unassignedRework(state, teamId)?.instruction,
+    required_rework,
+    project: mapFor(ctx, [team.name, team.mandate, sw.request, required_rework].join("\n"), team),
     produces: team.produces,
     consumes: team.consumes,
     specialists: team.specialists.map((s) => ({ agent_id: s.agent_id, role_id: s.role_id, title: s.title, status: s.status, ...(sw.execution ? { tools: s.tool_allowlist } : {}) })),
@@ -1190,20 +1212,23 @@ async function leadLoop(ctx: RunContext, teamId: string, forceFollowUp: boolean)
     state.lead_rounds[teamId] ??= 1;
     const seen = acceptedUpstream(sw, teamId);
     const mail = collectMailWindow(sw, lead.agent_id, state.mailbox_cursors);
+    const context = leadContext(ctx, teamId, mail);
     const decision = await reasoningCall<LeadTasksDecision>(
       ctx,
       lead,
       decisionUserText(
         "DECOMPOSE",
         [
-          "When required_rework is present, dispatch new mandatory tasks to fulfill it.",
+          // Lines about absent fields only distract the lead.
+          ...(context.required_rework ? ["When required_rework is present, dispatch new mandatory tasks to fulfill it."] : []),
           "Decompose your team mandate into narrow one-pass specialist tasks (one per specialist where possible).",
-          "A truncated upstream artifact carries an artifact_ref. The runtime lets a tool-capable specialist read the full text when the ref is in its inputs.",
+          ...(Object.keys(context.upstream_artifacts).length ? ["A truncated upstream artifact carries an artifact_ref. The runtime lets a tool-capable specialist read the full text when the ref is in its inputs."] : []),
           "Use depends_on_local (indices into your tasks array) to order dependent work; the runtime injects accepted upstream artifacts automatically.",
-          "upstream_still_working marks a contract whose producer has not finished. Dispatch what does not need it, or choose request_input to wait for the accepted result.",
-          "action: dispatch_tasks | request_input (wait for upstream work or ask the orchestrator) | escalate (contract conflict/missing input) | complete (nothing to do).",
+          ...(context.contracts.some(c => "upstream_still_working" in c) ? ["upstream_still_working marks a contract whose producer has not finished. Dispatch what does not need it, or choose request_input to wait for the accepted result."] : []),
+          "action: dispatch_tasks | request_input (wait for upstream work or ask the orchestrator) | escalate (contract conflict/missing input) | complete (nothing to do). resolve_blocked is only for follow-up rounds.",
+          ...leadMapNotes(context.project),
         ],
-        leadContext(ctx, teamId, mail)
+        context
       ),
       LEAD_TASKS_SCHEMA, d => {
         if (d.action === "resolve_blocked") throw new ForbiddenDecision("Recovery requires a recorded blocked task in a follow-up round");
@@ -1256,6 +1281,7 @@ async function leadLoop(ctx: RunContext, teamId: string, forceFollowUp: boolean)
     forceFollowUp = false;
     round += 1;
     const seen = acceptedUpstream(sw, teamId);
+    const context = leadContext(ctx, teamId, mail);
 
     const decision = await reasoningCall<LeadTasksDecision>(
       ctx,
@@ -1267,9 +1293,10 @@ async function leadLoop(ctx: RunContext, teamId: string, forceFollowUp: boolean)
           "Follow-up round: consume mailbox messages, unblock blocked tasks, or dispatch remaining work.",
           "To answer a recoverable specialist need using existing inputs, choose resolve_blocked and set resolution: {task_id, guidance}. Never invent missing facts or duplicate blocked work.",
           "Otherwise respond with dispatch_tasks (new tasks only), escalate, request_input, or complete.",
+          ...leadMapNotes(context.project),
         ],
         {
-          ...leadContext(ctx, teamId, mail), round,
+          ...context, round,
           blocked_tasks: blocked.map((t) => ({ task_id: t.task_id, recoverable: canResolve(ctx, t), objective: redactSecrets(t.spec.objective).slice(0, 160), needs: t.envelope?.needs ?? [] })),
         }
       ),

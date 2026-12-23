@@ -60,6 +60,18 @@ File tools refuse paths that leave the workspace, including through links. They 
 
 File contents that a specialist reads are sent to its model provider. Specialists with workspace tools need a model that supports tool calling.
 
+### What planners see
+
+In an autonomous run, the orchestrator and team leads get a short map of the workspace when they plan, as long as some role may use a file tool. Leads name the files each task changes, and keep two tasks from changing the same file unless one depends on the other.
+
+- The orchestrator gets up to 4,000 characters of file names by folder.
+- A lead whose team has a file tool gets up to 3,000 characters of file names, plus up to 5,000 characters of declarations with line numbers. Files that share words with the team's mandate come first. The map is refreshed for each round.
+- It covers up to 5,000 files and reads up to 400 of them, 256 KB each. It skips dependency and build folders, Git metadata, dotenv files and links, and removes detected secrets. Folders that don't fit are listed with a file count, in up to 600 more characters.
+
+In a small live check, `gemini-4-neon` with medium thinking planned three changes to this repository from requests that named no files. With the map, every plan named the main source file to change. Without it, every coding task told the specialist to find the files first.
+
+File names and declarations go to the planning models. If any task is private, planners stop getting the map, unless `privacy.default_private` keeps every model private.
+
 ### Separate task workspaces
 
 Set `"isolation": "task"` inside `execution` on `swarm_init` or `swarm_run_autonomous`. Repeat it on resume. The default is `"shared"`. Task mode requires a writable checkpoint directory. Both entry points choose a checkpoint if you omit the name. Keep checkpoints outside the project.
