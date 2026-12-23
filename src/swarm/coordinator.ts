@@ -2,6 +2,7 @@ import { announce, instructions, lateChanges, publish, receive, updateTool, vali
 import { canReview, reviewPolicy, recordAuthor, reviewEvidence, verifyAcceptedReview } from "./review.js";
 import type { ProducedBy } from "../types.js";
 import { approvers, bindApprovers, requestApproval, secured, verified, canonical } from "./approvals.js";
+import { startBranch, publishBranch, type Draft } from "./pull-request.js";
 import { deliveryState } from "./partial.js";
 import { ForbiddenDecision, InvalidDecision } from "../decision-errors.js";
 import { planIssues, planSchema } from "./plan-schema.js";
@@ -479,6 +480,8 @@ export class SwarmCoordinator {
     const profile = classification.requires_meta_prompt ? undefined : this.profiles.get(classification.profile_id);
 
     const execution = input.execution ? this.prepareExecution(input.execution, profile?.acceptance_gates ?? []) : undefined;
+    const gitOutput = execution?.pull_request
+      ? startBranch(this.execution!, execution.workspace, execution.pull_request.branch ?? "swarm/" + swarmId) : undefined;
     if (execution) {
       warnings.push(
         `Specialists can use files in workspace "${execution.workspace}". Contents they read are sent to the providers listed in data_disclosure.`
@@ -573,6 +576,7 @@ export class SwarmCoordinator {
       artifacts: {},
       schema_version: CHECKPOINT_SCHEMA_VERSION,
       message_policy: input.message_policy,
+      ...(gitOutput && { git_output: gitOutput }),
       ...(execution ? { execution, workspace_revision: 0, tool_log: [], gate_evidence: {} } : {}),
     };
 
@@ -649,6 +653,9 @@ export class SwarmCoordinator {
     const profile = requires_meta_prompt ? undefined : this.profiles.get(profile_id);
     if ((input.isolation ?? "shared") !== (sw.execution.isolation ?? "shared"))
       throw Error("Resume requires the original execution.isolation setting.");
+    if (Boolean(input.pull_request) !== Boolean(sw.git_output) ||
+        (input.pull_request && (input.pull_request.branch ?? "swarm/" + sw.swarm_id) !== sw.git_output?.branch))
+      throw Error("Resume requires the original execution.pull_request setting.");
     sw.execution = this.prepareExecution(input, profile?.acceptance_gates ?? [], sw.swarm_id);
     const trusted = [...(profile?.acceptance_gates ?? []), ...(sw.execution.required_gates ?? [])];
     const ids = new Set(trusted.map((g) => g.gate_id));
@@ -685,7 +692,7 @@ export class SwarmCoordinator {
     const allow = validateGrants(input.allow, this.execution);
     const required = input.required_gates ?? [];
     indexGateResults([...profileGates, ...required]);
-    const execution: SwarmExecution = { workspace: input.workspace, ...(input.isolation ? { isolation: input.isolation } : {}), allow, required_gates: structuredClone(required) };
+    const execution: SwarmExecution = { ...(input.pull_request && { pull_request: { ...input.pull_request } }), workspace: input.workspace, ...(input.isolation ? { isolation: input.isolation } : {}), allow, required_gates: structuredClone(required) };
     for (const gate of required) {
       if (!gate.check) throw new Error(`execution.required_gates "${gate.gate_id}" needs a check.`);
       const problem = checkProblem(gate.check, { execution } as SwarmRecord, this.execution);
@@ -2514,11 +2521,26 @@ export class SwarmCoordinator {
     handoff_notes?: Record<string, string>;
   }): FinalDeliverable {
     this.assertManualMutation(params.swarm_id);
+    if (this.getSwarm(params.swarm_id).git_output) throw Error("Use checkAndMerge for Git output.");
     return this.completeMerge(params);
   }
 
   /** swarm_merge: run the plan's gate checks, then merge against that evidence. */
   async checkAndMerge(params: Parameters<SwarmCoordinator["mergeSwarm"]>[0]): Promise<FinalDeliverable> {
+    const sw = this.getSwarm(params.swarm_id);
+    if (sw.final?.status === "delivered" && sw.git_output && sw.final.pull_request?.problem) {
+      const runtime = this.executionFor(sw);
+      if (!runtime || !sw.execution?.pull_request) throw Error("Resume with the original execution settings to retry.");
+      this.assertWorkspaceFree(sw.execution.workspace, sw.swarm_id);
+      return runtime.workspace(sw.execution.workspace).exclusive(() => {
+        if (sw.final!.pull_request?.problem) {
+          if (sw.checkpoint_path) this.assertCheckpointOwnership(sw.checkpoint_path);
+          publishBranch(runtime, sw, sw.final!, () => this.checkpoint(sw));
+          this.checkpoint(sw);
+        }
+        return sw.final!;
+      });
+    }
     this.assertManualMutation(params.swarm_id);
     // Reject a malformed batch before spending time on commands.
     indexGateResults(this.getSwarm(params.swarm_id).blackboard.plan?.gates ?? [], params.gate_results);
@@ -2526,7 +2548,8 @@ export class SwarmCoordinator {
     const attempt = (this.merges.get(params.swarm_id) ?? Promise.resolve()).then(async () => {
       this.assertManualMutation(params.swarm_id);
       await this.runGateChecks(params.swarm_id);
-      return this.mergeSwarm(params);
+      this.assertManualMutation(params.swarm_id);
+      return this.finishDelivery(params);
     });
     const settled = attempt.catch(() => undefined);
     this.merges.set(params.swarm_id, settled);
@@ -2560,7 +2583,14 @@ export class SwarmCoordinator {
     }
   }
 
-  private completeMerge(params: Parameters<SwarmCoordinator["mergeSwarm"]>[0]): FinalDeliverable {
+  private async finishDelivery(params: Parameters<SwarmCoordinator["mergeSwarm"]>[0], draft?: Draft) {
+    const sw = this.getSwarm(params.swarm_id);
+    if (!sw.git_output) return this.completeMerge(params);
+    this.assertExecutionAuthorized(sw);
+    return this.reviewWorkspace(sw)!.exclusive(() => this.completeMerge(params, draft));
+  }
+
+  private completeMerge(params: Parameters<SwarmCoordinator["mergeSwarm"]>[0], draft?: Draft): FinalDeliverable {
     const sw = this.getSwarm(params.swarm_id);
     this.assertOpen(sw);
     this.assertIdle(sw);
@@ -2573,6 +2603,7 @@ export class SwarmCoordinator {
     for (const g of final.gate_results) {
       if (g.passed) this.emit(sw, "gate_passed", { gate_id: g.gate_id });
     }
+    if (sw.git_output) publishBranch(this.executionFor(sw)!, sw, final, () => this.checkpoint(sw), draft);
     this.emit(sw, "swarm_delivered", { teams: final.team_deliverables.length, issues: final.known_issues.length });
     this.checkpoint(sw);
     return final;
@@ -2851,6 +2882,7 @@ export class SwarmCoordinator {
           created_at: nowIso(),
         };
     partial.status = "partial_terminated";
+    if (sw.git_output) partial.pull_request = { branch: sw.git_output.branch, base: sw.git_output.base, problem: "Partial delivery cannot create a branch." };
     sw.final = partial;
     this.finishCopies(sw);
     if (sw.config.partial_delivery) {
@@ -2918,6 +2950,8 @@ export class SwarmCoordinator {
         different_family: tasks.reduce((n, t) => n + t.reviews.filter(r => r.different_family).length, 0),
       },
       open_issues: sw.blackboard.issues.filter((i) => i.status === "open"),
+      // The body can be long and doesn't change, so polling leaves it out.
+      ...(sw.final?.pull_request && { pull_request: { ...sw.final.pull_request, body: undefined } }),
       delivered: delivery.delivered,
       partial: delivery.partial,
       partial_delivery: delivery.partial_delivery && {
@@ -3041,7 +3075,7 @@ export class SwarmCoordinator {
         throw new Error("This swarm has an autonomous run in progress on this server. Wait for it or cancel its job before resuming.");
       }
       if (opts?.execution) {
-        if (sw.final) throw new Error("This swarm is already final, so it can't use a workspace.");
+        if (sw.final && !sw.final.pull_request?.problem) throw new Error("This swarm is already final, so it can't use a workspace.");
         this.reauthorizeExecution(sw, opts.execution);
       }
     } catch (e) {

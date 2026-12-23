@@ -181,6 +181,38 @@ One live run used `gemini-4-neon` with medium thinking on December 22, 2026 (11 
 
 After that merging was fixed, a second run took 11 calls. Checked by hand, it caught four of the five planted defects, now including the missing test. It only partly caught the inconsistent errors, although the script counts all five. Its two unplanned findings are real and minor, and it reported nothing on the clean file.
 
+## Pull request output
+
+Set `pull_request` inside `execution` to turn a full delivery into a local Git branch and a pull request description:
+
+```json
+"execution": { "workspace": "app", "pull_request": { "branch": "swarm/cents" } }
+```
+
+`branch` is optional and defaults to `swarm/` plus the swarm ID. Repeat the setting on resume.
+
+**Before the run,** the workspace must be in a Git repository inside the execution root, with no uncommitted or untracked files. The branch must not exist yet. Sparse checkouts aren't supported. The server records the current commit as the base.
+
+**On delivery,** once every gate has passed, the server commits what is in the workspace to the new branch:
+
+- Your checked-out branch, index and files stay as they are. Hooks don't run, commits aren't signed, and nothing is pushed.
+- Each team gets one commit, in integration order. A file belongs to the last accepted task that changed it. Other changes, such as files from unlisted command output, go in a final commit.
+- Only the final result was checked. Earlier commits may not build alone.
+- Commits use your Git identity. Files your `.gitignore` covers are left out.
+
+**The result** has a `pull_request` field in run results and `swarm_merge`, with the branch, base, commits, title and body. `swarm_status` leaves out the body. The orchestrator may suggest a title and summary. The server writes the rest from its own records: accepted tasks, each check and who vouches for it, combined review findings and gaps, and known issues. Model text is escaped, so it can't add headings, mention people or close issues.
+
+Read the branch, save `body` to a file, then push it and open the pull request yourself:
+
+```bash
+git push -u origin swarm/cents
+gh pr create --head swarm/cents --title "Hold prices in cents" --body-file body.md
+```
+
+**If the branch can't be created,** the delivery still stands and `pull_request.problem` says why. Reasons include a base that moved, no changes, a protected file such as `.env`, a missing Git identity, or text that looks like a secret in a changed file. The message names the file and never shows the value. A test fixture with a fake key also counts. Fix the cause and call `swarm_merge` again with the same swarm ID, including for autonomous runs. The files must still match any earlier attempt. After a restart, resume with the same `execution` settings first. A partial delivery never creates a branch.
+
+The secret check only knows common formats. Read the diff before you push.
+
 ## Batched review
 
 Set `"limits": { "review_batch_size": 4 }` at initialization. The integer range is 1 through 4 and the default is 1. The limit persists with the swarm. Manual review is unchanged.

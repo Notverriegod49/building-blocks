@@ -131,6 +131,8 @@ const PlanInput = z.object({
 const TrustSchema = z.enum(["executable", "executable_or_human"]).optional().describe("Required for every gate. Repeat on resume.");
 const ExecutionSchema = z
   .object({
+    pull_request: z.strictObject({ branch: z.string().optional() }).optional()
+      .describe("Create a local branch and PR draft on full delivery. Requires a clean Git workspace."),
     isolation: z.enum(["shared", "task"]).optional(),
     workspace: z.string().describe("Existing directory, relative to the operator's execution root"),
     allow: z.record(z.string(), z.array(z.string())).optional()

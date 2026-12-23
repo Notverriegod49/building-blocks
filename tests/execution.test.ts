@@ -1172,3 +1172,121 @@ describe("isolated task workspaces", () => {
     assert.equal(fs.readFileSync(env.file("revised"),"utf8"),"ok");
   });
 });
+
+describe("local pull request output", () => {
+  function repo(t: TestContext, options: Parameters<typeof setup>[2] = {}, nested = false) {
+    for (const key of ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME",
+      "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) {
+      const original = process.env[key];
+      delete process.env[key];
+      t.after(() => { if (original === undefined) delete process.env[key]; else process.env[key] = original; });
+    }
+    process.env.GIT_CONFIG_GLOBAL = process.platform === "win32" ? "NUL" : "/dev/null";
+    process.env.GIT_CONFIG_NOSYSTEM = "1";
+    const env = setup(t, fix, options);
+    const cwd = nested ? env.root : env.file(".");
+    const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
+    git("init", "-q", "-b", "main");
+    git("config", "user.name", "Tester");
+    git("config", "user.email", "test@example.org");
+    git("config", "core.autocrlf", "true");
+    git("add", ".");
+    git("commit", "-qm", "base");
+    const execution = { ...env.init.execution, pull_request: { branch: "swarm/test" } };
+    return { ...env, git, cwd, execution };
+  }
+
+  for (const isolation of ["shared", "task"] as const) it("builds team commits in " + isolation, async t => {
+    const p = profile();
+    p.team_templates.push({ ...structuredClone(p.team_templates[0]), team_id: "docs", name: "Docs" });
+    p.integration_order = ["docs", "dev"];
+    const env = repo(t, { profile: p }, true);
+    const { git, file, coordinator } = env;
+    fs.writeFileSync(file("gone"), "x"); fs.writeFileSync(file("run.sh"), "x");
+    git("add", "."); git("commit", "-qm", "more");
+    const { swarm_id, dispatch } = await env.manual({ ...env.execution, isolation });
+    const task = await dispatch();
+    await coordinator.reviewTask({ swarm_id, task_id: task.task_id, verdict: "accept" });
+    const doc = await coordinator.dispatchTask({ swarm_id, team_id: "docs", specialist_role: "coder",
+      task: { objective: "Write docs", output_spec: "JSON", acceptance: ["ok"] } });
+    await coordinator.reviewTask({ swarm_id, task_id: doc.task_id, verdict: "accept" });
+    fs.writeFileSync(file("-weird [one] ü"), "new\r\n");
+    fs.unlinkSync(file("gone")); fs.chmodSync(file("run.sh"), 0o755);
+    const head = git("rev-parse", "HEAD");
+    const index = fs.readFileSync(path.join(env.root, ".git/index"));
+    const pr = (await coordinator.checkAndMerge({ swarm_id })).pull_request!;
+    assert.ok(pr.commit, pr.problem);
+    assert.equal(git("rev-parse", "HEAD"), head);
+    assert.equal(git("branch", "--show-current"), "main");
+    assert.deepEqual(fs.readFileSync(path.join(env.root, ".git/index")), index);
+    assert.equal(fs.readFileSync(file("-weird [one] ü"), "utf8"), "new\r\n");
+    // Compare with an independent staging of the same files.
+    git("add", "-A");
+    assert.equal(git("write-tree"), git("rev-parse", pr.branch + "^{tree}"));
+    assert.throws(() => git("cat-file", "-e", pr.branch + ":app/gone"));
+    if (process.platform !== "win32") assert.match(git("ls-tree", pr.branch, "app/run.sh"), /^100755/);
+    assert.equal(git("show", pr.branch + ":app/-weird [one] ü"), "new");
+    assert.equal(pr.commits!.length, 2);
+    assert.match(pr.body!, /Passed: `tests_pass`\. The server ran this check\. Command `test` exited with 0\./);
+    assert.match(git("log", "-1", "--format=%s", pr.branch), /^Include remaining/);
+    assert.match(git("log", "-1", "--format=%s", pr.commits![0]), /^(docs|dev): \w+/);
+    assert.deepEqual(coordinator.getStatus(swarm_id).pull_request, { ...pr, body: undefined });
+  });
+
+  it("delivers autonomously with inert prose, disabled hooks and recovery after a ref update", async t => {
+    const env = repo(t, { onIntegrate: () => ({ action: "deliver", rationale: "done", gate_results: [],
+      pull_request: { title: "Example @team", summary: "Fix src/a_b.mjs and/or tests. Closes #23, GH-24, https://github.com/o/r/issues/25\n## Checks\n- Passed: <script> @evil ``` C:\\private\\file" } }) });
+    const { git, cwd, execution } = env;
+    const hook = path.join(cwd, ".git/hooks/reference-transaction");
+    fs.writeFileSync(hook, "#!/bin/sh\necho ran > hook-ran\nexit 1\n", { mode: 0o755 });
+    const run = await env.auto({ init: { ...env.init, execution, checkpoint_path: crypto.randomUUID() + ".json" } });
+    const pr = run.pull_request!;
+    assert.ok(pr?.commit, JSON.stringify(pr ?? run.failure_reason));
+    assert.equal(pr.title, "Example team");
+    assert.match(pr.body!, /Fix src\/a\\_b\.mjs and\/or tests/);
+    assert.doesNotMatch(pr.body!, /@\w|(?<!\\)<|private|#2|GH-2|:\/\/|```/);
+    assert.equal(pr.body!.match(/^## Checks/gm)?.length, 1);
+    assert.equal(fs.existsSync(env.file("hook-ran")), false);
+    const sw = env.coordinator.getSwarm(run.swarm_id);
+    const saved = JSON.parse(fs.readFileSync(sw.checkpoint_path!, "utf8"));
+    delete saved.final.pull_request.commit;
+    saved.final.pull_request.problem = "Branch creation pending";
+    fs.writeFileSync(sw.checkpoint_path!, JSON.stringify(saved));
+    const fresh = createBuildingBlocksServer({ adapters: env.registry, execution: { root: env.root, commands: { test: { argv: [process.execPath, "check.mjs"] } } } }).coordinator;
+    fresh.profiles.register(profile());
+    await assert.rejects(fresh.resumeSwarm(sw.checkpoint_path!, { execution: env.init.execution }), /pull_request/);
+    await fresh.resumeSwarm(sw.checkpoint_path!, { execution });
+    assert.equal((await fresh.checkAndMerge({ swarm_id: run.swarm_id })).pull_request?.commit, git("rev-parse", pr.branch));
+  });
+
+  it("rejects dirty starts and occupied or invalid refs", async t => {
+    const env = repo(t);
+    for (const branch of ["main", "-x", "bad..ref"]) await assert.rejects(env.manual({ ...env.execution, pull_request: { branch } }), /branch/i);
+    fs.writeFileSync(env.file("new"), "x");
+    await assert.rejects(env.manual(env.execution), /clean workspace/);
+    const { swarm_id } = await env.manual();
+    assert.equal(env.coordinator.terminateSwarm(swarm_id, "stop").pull_request, undefined);
+  });
+
+  for (const reason of ["identity", "HEAD", "secret", "protected", "partial", "exists", "nothing"]) it("reports " + reason, async t => {
+    const env = repo(t);
+    const { coordinator, git, execution } = env;
+    const { swarm_id, dispatch } = await env.manual({ ...execution, required_gates: [] });
+    const task = await dispatch();
+    await coordinator.reviewTask({ swarm_id, task_id: task.task_id, verdict: "accept" });
+    if (reason === "identity") git("config", "--unset", "user.email");
+    if (reason === "HEAD") git("commit", "--allow-empty", "-qm", "move");
+    if (reason === "exists") git("branch", execution.pull_request.branch);
+    if (reason === "secret") fs.writeFileSync(env.file("token"), "sk-123456789abcdef");
+    if (reason === "protected") fs.writeFileSync(env.file(".env.local"), "x");
+    if (reason === "nothing") fs.writeFileSync(env.file("add.mjs"), BROKEN);
+    const final = reason === "partial" ? coordinator.terminateSwarm(swarm_id, "stop") : await coordinator.checkAndMerge({ swarm_id });
+    assert.match(final.pull_request!.problem!, new RegExp(reason, "i"));
+    assert.doesNotMatch(JSON.stringify(final.pull_request), /123456789/);
+    assert.equal(git("branch", "--list", "swarm/*"), reason === "exists" ? execution.pull_request.branch : "");
+    if (reason === "identity") {
+      git("config", "user.email", "me@example.org");
+      assert.ok((await coordinator.checkAndMerge({ swarm_id })).pull_request?.commit);
+    }
+  });
+});
