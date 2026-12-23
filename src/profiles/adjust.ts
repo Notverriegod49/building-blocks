@@ -46,6 +46,28 @@ function needs(plan: Pick<SwarmPlan, "teams" | "contracts">): Map<string, Set<st
   return direct;
 }
 
+/** A team that waits for another also needs to receive its work, so give every such pair a contract. */
+export function connectOrder(plan: SwarmPlan): SwarmPlan {
+  if (!Array.isArray(plan.teams) || !Array.isArray(plan.contracts)) return plan;
+  const byId = new Map(plan.teams.map((t) => [t.team_id, t]));
+  const contracts = [...plan.contracts];
+  const ids = new Set(contracts.map((c) => c.contract_id));
+  for (const team of plan.teams) {
+    for (const id of new Set(team.after ?? [])) {
+      const from = byId.get(id);
+      if (!from || from === team || contracts.some((c) => c.from_team === id && c.to_team === team.team_id)) continue;
+      const produces = from.produces.length ? from.produces : [`${id}_work`];
+      for (const contract of synthesizeContracts([{ ...from, produces, consumes: [] }, { ...team, produces: [], consumes: produces }])) {
+        let name = contract.contract_id;
+        for (let n = 2; ids.has(name); n++) name = `${contract.contract_id}_${n}`;
+        ids.add(name);
+        contracts.push({ ...contract, contract_id: name });
+      }
+    }
+  }
+  return contracts.length === plan.contracts.length ? plan : { ...plan, contracts };
+}
+
 /** Problems with the order teams ask for. Contracts alone may run both ways, because teams can exchange work. */
 export function orderProblems(plan: Pick<SwarmPlan, "teams" | "contracts">): string[] {
   const ids = new Set(plan.teams.map((t) => t.team_id));

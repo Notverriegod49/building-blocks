@@ -1,4 +1,4 @@
-import { adjustPlan, gateScope, orderProblems, type TeamChoice } from "../profiles/adjust.js";
+import { connectOrder, adjustPlan, gateScope, orderProblems, type TeamChoice } from "../profiles/adjust.js";
 import { announce, instructions, lateChanges, publish, receive, updateTool, validateUpdates } from "./communication.js";
 import { canReview, reviewPolicy, recordAuthor, reviewEvidence, verifyAcceptedReview } from "./review.js";
 import type { ProducedBy } from "../types.js";
@@ -722,9 +722,9 @@ export class SwarmCoordinator {
     }
     const planProfile = sw.blackboard.plan?.profile_id ? this.profiles.get(sw.blackboard.plan.profile_id) : profile;
     for (const team of Object.values(sw.teams)) {
-      const template = findTeamTemplate(planProfile, sw.blackboard.plan?.teams.find((t) => t.team_id === team.team_id)?.like ?? team.team_id);
+      const source = sw.blackboard.plan?.teams.find((t) => t.team_id === team.team_id)?.like ?? team.team_id;
       for (const agent of team.specialists) {
-        agent.tool_allowlist = grantedTools(sw, agent.role_id, template?.specialists.find((s) => s.role_id === agent.role_id)?.tool_allowlist);
+        agent.tool_allowlist = grantedTools(sw, agent.role_id, roleTools(planProfile, source, agent.role_id));
       }
     }
   }
@@ -925,9 +925,14 @@ export class SwarmCoordinator {
     if ((autonomous || opts?.strict_staffing) && !sw.plan_requirements && !requires_meta_prompt && !profile) {
       forbidden.push(`Cannot verify requirements for missing profile "${profile_id}".`);
     }
-    for (const team of plan.teams) {
-      if (team.like && !requires_meta_prompt && !findTeamTemplate(profile, team.like) && !this.suggestedPlan(sw)?.teams.some((t) => t.team_id === team.like)) {
-        errors.push(`Team "${team.team_id}" copies unknown team "${team.like}".`);
+    if (!requires_meta_prompt && plan.teams.some((t) => t.like)) {
+      const suggested = new Set(this.suggestedPlan(sw)?.teams.map((t) => t.team_id));
+      const known = (id: string) => suggested.has(id) || Boolean(findTeamTemplate(profile, id));
+      for (const { team_id, like } of plan.teams) {
+        if (!like || like === team_id) continue;
+        if (!known(like)) errors.push(`Team "${team_id}" copies unknown team "${like}".`);
+        // It would swap that team's people and tool limits for another's.
+        else if (known(team_id)) errors.push(`"${team_id}" is a suggested team, so it can't copy "${like}". Use a new team_id for a copy.`);
       }
     }
     if (autonomous) {
@@ -976,6 +981,7 @@ export class SwarmCoordinator {
     if ((autonomous && sw.blackboard.plan) || this.planFrozenReason(sw)) {
       throw new Error("The plan is frozen after spawning or starting work. Initialize a new swarm to change it.");
     }
+    plan = connectOrder(plan);
     const { warnings, totalSpecialists, assistedCheck } = this.validatePlan(sw, plan, opts, autonomous);
     indexGateResults(plan.gates, sw.failed_gate_results);
 
@@ -1065,6 +1071,7 @@ export class SwarmCoordinator {
       const specialists: AgentInstance[] = [];
       for (const group of pt.specialists) {
         const sTmpl = tmpl?.specialists.find((s) => s.role_id === group.role_id);
+        const allowed = roleTools(profile, pt.like ?? pt.team_id, group.role_id);
         for (let i = 1; i <= group.count; i++) {
           const agentId = `${pt.team_id}_${group.role_id}_${i}`;
           const assignedModel = sw.config.model_selection === "assisted" ? group.model : undefined;
@@ -1086,7 +1093,7 @@ export class SwarmCoordinator {
             model_hint: sTmpl?.model_hint,
             assigned_model: assignedModel,
             resolved_alias: resolvedAlias,
-            tool_allowlist: sw.execution ? grantedTools(sw, group.role_id, sTmpl?.tool_allowlist) : sTmpl?.tool_allowlist ?? [],
+            tool_allowlist: sw.execution ? grantedTools(sw, group.role_id, allowed) : allowed ?? [],
             system_prompt: "",
             status: "idle",
           });
@@ -3650,6 +3657,20 @@ function rosterErrors(plan: SwarmPlan): string[] {
     }
   }
   return errors;
+}
+
+/**
+ * A role's tool limit. A team the profile doesn't know, such as a renamed one,
+ * gets only what every team with that role may use, so a new name can't lift a limit.
+ */
+function roleTools(profile: RoleProfile | undefined, teamId: string, roleId: string): string[] | undefined {
+  const role = findTeamTemplate(profile, teamId)?.specialists.find((s) => s.role_id === roleId);
+  if (role || !profile) return role?.tool_allowlist;
+  const limits = [...profile.team_templates, ...profile.cross_cutting_teams].flatMap((t) => t.specialists)
+    .flatMap((s) => s.role_id === roleId && s.tool_allowlist?.length ? [s.tool_allowlist] : []).sort((a, b) => a.length - b.length);
+  const shared = limits[0]?.filter((tool) => limits.every((list) => list.includes(tool)));
+  // An empty list would mean no limit at all.
+  return shared?.length ? shared : limits[0];
 }
 
 function findTeamTemplate(profile: RoleProfile | undefined, teamId: string) {
