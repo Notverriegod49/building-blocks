@@ -28,6 +28,7 @@ import type {
   SwarmPlan,
   SwarmRecord,
   TaskRecord,
+  TeamState,
   Tier,
 } from "../types.js";
 import { SwarmAdapterError } from "../types.js";
@@ -367,6 +368,7 @@ export async function runAutonomousSwarm(
     }
     indexGateResults(sw.blackboard.plan?.gates ?? [], opts.human_gate_results, true);
     state = getAutonomyState(sw) ?? freshAutonomyState();
+    if (opts.staffing?.target_specialists) state.fixed_staffing = true;
     if (sw.final) {
       if (opts.human_gate_results?.length) throw new Error("Swarm is already final.");
       state = { ...state, status: sw.final.status === "delivered" ? "delivered" : "terminated" };
@@ -385,6 +387,7 @@ export async function runAutonomousSwarm(
     });
     sw = coordinator.getSwarm(init.swarm_id);
     state = freshAutonomyState();
+    state.fixed_staffing = Boolean(opts.staffing?.target_specialists);
     suggestedPlan = init.suggested_plan;
     state.notes.push(...(init.warnings ?? []));
   }
@@ -833,11 +836,11 @@ async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffin
 
   const mail = collectMailWindow(sw, orchestrator.agent_id, state.mailbox_cursors);
   // One team for a small job leaves nothing to decide. Its lead still sees the files before splitting the work.
-  if (plan?.profile_id === "code_change" && plan.teams.length === 1 && plan.complexity === "S" && !mail.messages.length && sw.config.model_selection !== "assisted" &&
+  if (plan?.profile_id === "code_change" && plan.teams.length === 1 && ["S", "M"].includes(plan.complexity) && !mail.messages.length && sw.config.model_selection !== "assisted" &&
       (staffing?.target_teams ?? 1) === 1) {
     try {
       internals.validatePlan(sw, plan, ctx.opts, true);
-      installAutonomousPlan(ctx, plan, "approve_suggested", "Small job for one team, so no planning call was needed.");
+      installAutonomousPlan(ctx, plan, "approve_suggested", "One team can do this, so no planning call was needed.");
       return;
     } catch (e) {
       if (!(e instanceof InvalidDecision)) throw e;
@@ -938,6 +941,8 @@ function leadContext(ctx: RunContext, teamId: string, mail: MailWindow, project:
   );
   const required_rework = unassignedRework(state, teamId)?.instruction;
   const others = Object.values(sw.teams).filter((t) => t !== team);
+  const commands = team.specialists.some((s) => s.tool_allowlist.includes("run_command")) &&
+    Object.fromEntries(Object.entries(ctx.internals.executionFor(sw)?.commands ?? {}).map(([name, c]) => [name, brief(c.description ?? "", 100)]));
   // The system prompt already holds the mandate, inputs, outputs and mission.
   return {
     team_id: teamId,
@@ -949,6 +954,7 @@ function leadContext(ctx: RunContext, teamId: string, mail: MailWindow, project:
     specialists: team.specialists.map((s) => ({ agent_id: s.agent_id, role_id: s.role_id, ...(s.status === "idle" ? {} : { status: s.status }) })),
     roles: Object.fromEntries(team.specialists.map((s) => [s.role_id, brief(`${s.title}: ${s.skills.join(", ")}`, 160)])),
     ...(sw.execution ? { tools_by_role: Object.fromEntries(team.specialists.map((s) => [s.role_id, s.tool_allowlist])) } : {}),
+    ...(commands ? { commands } : {}),
     contracts: contracts.map((c) => ({ contract_id: c.contract_id, from_team: c.from_team, to_team: c.to_team, artifact: c.artifact, format: c.format,
       ...(ctx.leads.has(c.from_team) && c.from_team !== teamId ? { upstream_still_working: true } : {}) })),
     upstream_artifacts: collectUpstreamArtifacts(sw, teamId, 8_000),
@@ -966,6 +972,7 @@ const leadContextNotes = (context: ReturnType<typeof leadContext>) => [
   ...(context.other_teams ? ["other_teams shows what the other teams own. Leave that work to them, and use messages to tell a lead about anything that affects it."] : []),
   ...(context.tools_by_role && !Object.values(context.tools_by_role).some(tools => tools.includes("run_command")) ?
     ["Your specialists can't run commands or tests. Ask them to write tests, never to report test results."] : []),
+  ...(context.commands ? ["commands lists the only commands your specialists can run, exactly as they are. Don't ask for others."] : []),
   ...(context.required_rework ? ["When required_rework is present, dispatch new mandatory tasks to fulfill it."] : []),
   ...(Object.keys(context.upstream_artifacts).length ? ["upstream_artifacts holds accepted work from teams you build on. Put the task_ids that a task needs in its depends_on. Its specialist gets those in full, and no others. If no task names any, every specialist gets short previews of all."] : []),
   ...(context.contracts.some(c => "upstream_still_working" in c) ? ["upstream_still_working marks a contract whose producer has not finished. Dispatch what does not need it, or choose request_input to wait for the accepted result."] : []),
@@ -1024,8 +1031,17 @@ async function resolveBlocked(ctx: RunContext, task: TaskRecord, guidance: strin
   saveAutonomyState(sw, state, internals);
 }
 
+/** Small teams may still split work this many ways. Their team grows when the parts can run side by side. */
+const GROWN_TEAM = 4;
+
+/** How many specialists a team can count on, including ones that join when its tasks need them. */
+function crewSize({ limits, teams }: SwarmRecord, teamId: string, fixed = true): number {
+  const size = teams[teamId].specialists.length;
+  return fixed ? size : Math.max(size, Math.min(GROWN_TEAM, limits.max_specialists_per_team));
+}
+
 function leadCapacity({ sw, state }: RunContext, teamId: string): number {
-  const cap = 2 * sw.teams[teamId].specialists.length;
+  const cap = 2 * crewSize(sw, teamId, state.fixed_staffing);
   return Math.min(cap, 2 * cap - (state.lead_plans[teamId]?.length ?? 0));
 }
 
@@ -1162,7 +1178,7 @@ function validateStoredWork(sw: SwarmRecord, state: AutonomyState): void {
   }
   const used = new Set<string>();
   for (const [teamId, plan] of Object.entries(state.lead_plans)) {
-    if (!Object.hasOwn(sw.teams, teamId) || plan.length > sw.teams[teamId].specialists.length * 4) {
+    if (!Object.hasOwn(sw.teams, teamId) || plan.length > crewSize(sw, teamId, state.fixed_staffing) * 4) {
       throw new Error(`Invalid stored lead plan for "${teamId}".`);
     }
     validateLeadGraph(sw, teamId, plan);
@@ -1329,7 +1345,8 @@ async function leadLoop(ctx: RunContext, teamId: string, forceFollowUp: boolean)
         "DECOMPOSE",
         [
           DELIVERABLE_RULE + " Say so in output_spec.",
-          "Split your mandate into tasks that one specialist can finish in one pass. Use as few as the work needs: one for each part that can be done and checked on its own. Specialists without a task cost nothing.",
+          "Split your mandate into tasks that one specialist can finish in one pass. Use as few as the work needs: one for each part that can be done and checked on its own. Specialists without a task cost nothing." +
+            (state.fixed_staffing !== false ? "" : " If more tasks can run side by side than you have specialists for, more of that role join."),
           "Use depends_on_local (indices into your tasks array) to order dependent work; the runtime injects accepted upstream artifacts automatically.",
           "action: dispatch_tasks | request_input (wait for upstream work or ask the orchestrator) | escalate (contract conflict/missing input) | complete (nothing to do). resolve_blocked is only for follow-up rounds.",
           ...leadContextNotes(context),
@@ -1518,6 +1535,17 @@ async function dispatchAndReview(ctx: RunContext, teamId: string): Promise<void>
   saveAutonomyState(sw, state, ctx.internals);
 }
 
+/** Adds a colleague with the same role, model and tools, so ready work doesn't queue behind one agent. */
+function addSpecialist({ sw, internals }: RunContext, team: TeamState, like: AgentInstance): AgentInstance {
+  const taken = new Set(Object.values(sw.teams).flatMap((t) => t.specialists.map((s) => s.agent_id)));
+  let n = 1;
+  while (taken.has(`${team.team_id}_${like.role_id}_${n}`)) n++;
+  const added: AgentInstance = { ...structuredClone(like), agent_id: `${team.team_id}_${like.role_id}_${n}`, status: "idle" };
+  team.specialists.push(added);
+  internals.emit(sw, "specialist_added", { team_id: team.team_id, agent_id: added.agent_id, role_id: added.role_id });
+  return added;
+}
+
 async function dispatchWave(
   ctx: RunContext,
   teamId: string,
@@ -1547,6 +1575,9 @@ async function dispatchWave(
       const load = (s: AgentInstance) => waveLoad.get(s.agent_id) ?? 0;
       agent = team.specialists.filter((s) => s.role_id === task.specialist_role)
         .sort((a, b) => load(a) - load(b) || Number(b.status === "idle") - Number(a.status === "idle"))[0];
+      if (agent && load(agent) && state.fixed_staffing === false && team.specialists.length < sw.limits.max_specialists_per_team) {
+        agent = addSpecialist(ctx, team, agent);
+      }
     }
     if (!agent) throw new Error(`No specialist for role "${task.specialist_role}" in "${teamId}".`);
     if (task.agent_id === undefined) waveLoad.set(agent.agent_id, (waveLoad.get(agent.agent_id) ?? 0) + 1);

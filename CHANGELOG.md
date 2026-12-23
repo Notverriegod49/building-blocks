@@ -71,9 +71,11 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 ### Changed
 
 - **Smaller swarms by default.** Small and medium software projects leave out departments the request doesn't mention, and their staffing floors are lower. A team no longer expects work from a team that isn't in the plan. Planners and leads are asked for the fewest teams and tasks that fit. Set `complexity`, `staffing` or `must_include_teams` for more.
-- Requests to change existing code now use `code_change` instead of `software_project`. Set `profile_hint` to keep the old choice. An `S` change by one team skips the planning call when nothing needs deciding.
+- Requests to change existing code now use `code_change` instead of `software_project`. Set `profile_hint` to keep the old choice. An `S` or `M` change by one team skips the planning call when nothing needs deciding.
 - Tool results are compact JSON without indentation. A `swarm_init` result with a software plan fell from about 3,980 to 2,750 estimated tokens.
 - Token counts for Anthropic models include cached tokens. Budgets reserve the 25% surcharge for storing a prompt.
+- Teams in autonomous runs grow. A lead can split its work at least eight ways, and specialists join when more tasks can run at once than the team has people, up to `limits.max_specialists_per_team`. Set `staffing.target_specialists` to keep the number fixed. Before, a lead with one engineer could plan only two tasks, which ran one after the other.
+- Leads see which commands their specialists can run.
 - Autonomous leads review up to four ready tasks per call. Set `limits.review_batch_size` to 1 for single reviews.
 - Large swarms spend much less time saving. A mock run with 400 tasks took 15 seconds instead of 23.
 - The model alias `host` is reserved for the connected app's own model.

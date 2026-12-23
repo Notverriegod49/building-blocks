@@ -18,6 +18,7 @@ import { SwarmAdapterError } from "../types.js";
 import type { BudgetTracker } from "../routing/pipeline.js";
 import { redactData, redactSecrets } from "../security.js";
 import { artifactRef } from "../tools/specialist-tools.js";
+import type { ExecutionRuntime } from "../tools/workspace.js";
 import type { SwarmCoordinator } from "./coordinator.js";
 
 /**
@@ -31,6 +32,7 @@ export interface CoordinatorInternals {
   installPlan(plan: SwarmPlan, opts: { strict_staffing: boolean }, autonomous: true): ReturnType<SwarmCoordinator["submitPlan"]>;
   validatePlan(sw: SwarmRecord, plan: SwarmPlan, opts: { strict_staffing: boolean }, autonomous: true): unknown;
   autonomousOwners: Set<string>;
+  executionFor(sw: SwarmRecord): ExecutionRuntime | undefined;
   finishDelivery(params: Parameters<SwarmCoordinator["mergeSwarm"]>[0], draft?: OrchestratorIntegrationDecision["pull_request"]): Promise<unknown>;
   completeTermination: SwarmCoordinator["terminateSwarm"];
   budgets: Map<string, BudgetTracker>;
@@ -651,6 +653,8 @@ export interface AutonomyState {
   chose_upstream?: Record<string, number[]>;
   lead_task_ids: Record<string, Array<string | null>>;
   mailbox_cursors: Record<string, number>;
+  /** Teams grow only when this is false. Older checkpoints don't have it, and keep the teams they planned with. */
+  fixed_staffing?: boolean;
   human_gates: Record<string, { signed_decision?: string; passed: boolean; notes?: string; rework_round?: number }>;
   escalations: Array<{ team_id: string; task_id?: string; reason: string }>;
   rubric_results?: { fingerprint: string; results: GateResult[] };
