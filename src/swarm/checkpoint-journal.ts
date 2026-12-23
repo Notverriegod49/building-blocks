@@ -2,7 +2,7 @@ import { isUtf8 } from "node:buffer";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { checkpointSnapshot } from "../security.js";
+import { checkpointSnapshot, sameSecrets } from "../security.js";
 import type { SwarmRecord } from "../types.js";
 import { MAX_RATIO, replayCheckpoint, type Change } from "./checkpoint-replay.js";
 
@@ -123,7 +123,8 @@ export function saveCheckpoint(base: string, sw: SwarmRecord): void {
     // A failed write might have left a partial or even a complete frame.
     // Never append behind it, even if the caller catches the failure.
     active.delete(sw);
-    if (intact && !portable) {
+    // A secret set since then may be in the file already, and a record that removes it would repeat it. Write a new base.
+    if (intact && !portable && sameSecrets(cursor.snapshot)) {
       const changes: Change[] = [];
       diff(cursor.snapshot, snapshot, [], changes);
       const body = JSON.stringify([cursor.sequence + 1, changes]);

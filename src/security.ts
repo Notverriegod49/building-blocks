@@ -173,15 +173,19 @@ export function redactData(value: unknown): unknown {
 
 const snapshotLiterals = new WeakMap<object, [string, string][]>();
 
+/** Whether a snapshot was made with the current secrets. Text that was clean then may hold one that was set since. */
+export function sameSecrets(snapshot: object, literals = literalSecrets()): boolean {
+  const before = snapshotLiterals.get(snapshot);
+  return before?.length === literals.length && before.every(([secret], i) => secret === literals[i][0]);
+}
+
 /**
  * Detached JSON tree for comparison across mutations, built during the redaction pass. Parts that did not
  * change since the previous snapshot are that snapshot's own objects, so a comparison can skip them.
  */
 export function checkpointSnapshot(value: unknown, previous?: object): unknown {
-  const literals = literalSecrets(), before = previous && snapshotLiterals.get(previous);
-  // Text that was clean before may hold a secret that was set since.
-  const same = before?.length === literals.length && before.every(([secret], i) => secret === literals[i][0]);
-  const snapshot = same ? snapshotSince(value, previous, literals) : redactValue(value, literals, true);
+  const literals = literalSecrets();
+  const snapshot = previous && sameSecrets(previous, literals) ? snapshotSince(value, previous, literals) : redactValue(value, literals, true);
   if (snapshot && typeof snapshot === "object") snapshotLiterals.set(snapshot, literals);
   return snapshot;
 }
