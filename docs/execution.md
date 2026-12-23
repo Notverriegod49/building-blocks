@@ -101,7 +101,7 @@ Without `allow`, every specialist gets the three read-only tools. A role entry r
 
 File tools refuse paths that leave the workspace, including through links. They take turns with commands, but another program that swaps files at the same moment could still win a race, so keep other writers out of the workspace. `.git` and `.env` files are hidden and can't be read or written through the file tools. A command you configure can still reach them.
 
-File contents that a specialist reads are sent to its model provider. Specialists with workspace tools need a model that supports tool calling.
+File contents that a specialist reads are sent to its model provider. What it changes is also sent to its reviewer's. Specialists with workspace tools need a model that supports tool calling.
 
 ### What planners see
 
@@ -118,6 +118,15 @@ In a small live check, `gemini-4-neon` with medium thinking planned three change
 
 File names and declarations go to the planning models. If any task is private, planners stop getting the map, unless `privacy.default_private` keeps every model private.
 
+### What reviewers see
+
+A lead reviewing a task gets a diff of the files the author wrote, next to the author's report and the list of tool calls.
+
+- The diff shows three lines around each change. Detected secrets are removed. It holds up to 16,000 characters. If it is longer, the largest files are cut, with a note.
+- It covers `fs_write`, over all review rounds. Files that a command changed aren't in it. [Separate task workspaces](#separate-task-workspaces) include those.
+- After a server restart it covers only files written since then.
+- It is dropped once the task is accepted.
+
 ### Separate task workspaces
 
 Set `"isolation": "task"` inside `execution` on `swarm_init` or `swarm_run_autonomous`. Repeat it on resume. The default is `"shared"`. Task mode requires a writable checkpoint directory. Both entry points choose a checkpoint if you omit the name. Keep checkpoints outside the project.
@@ -128,7 +137,7 @@ A specialist with write or command access gets a copy on its first workspace cal
 - The top-level `node_modules` is linked for commands. File tools cannot follow it. Install dependencies beforehand. Without a [container](#run-commands-in-a-container), commands can change shared dependencies, other tasks and main with your user permissions, so **separate copies are not a sandbox**. In a container, a command sees only its own copy and read-only dependencies. Private routing does not keep merged files secret from other workspace users.
 - The server uses `bb-task-<uuid>` directories in the OS temporary directory, outside the execution root. Keep them and the checkpoint on the same host until recovery finishes. Base files use content hashes and copy-on-write where supported. Budget disk space for each active copy, base and staged changes.
 
-Reviewers get up to 64 changed paths from the runtime, including command edits and deletions, and a diff of those files. The diff has secrets removed and stops at 8,000 characters, with a note of how much was cut. Files over 256 KB appear by hash. It needs Git on PATH.
+Reviewers get up to 64 changed paths from the runtime, including command edits and deletions, and a diff of those files. The diff has secrets removed and stops at 16,000 characters, with a note of how much was cut. Files over 256 KB appear by hash. It needs Git on PATH.
 
 Build output stays in the copy. Files matched by `.gitignore` and reports written by command checks aren't merged. Reviewers see them under `not_merged`. A file you track despite an ignore rule is also left out, so add a `!` exception for it. Ignore rules come from the task's starting snapshot, so later rule changes affect only new copies. Without Git on PATH, they don't apply.
 

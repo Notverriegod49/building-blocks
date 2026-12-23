@@ -1734,6 +1734,25 @@ function concerns(task: TaskRecord, max = 600) {
   return { ...(said ? { assumptions: said } : {}), ...(notes ? { author_notes: notes } : {}), ...(self_check?.passed === false ? { self_check_failed: true } : {}) };
 }
 
+/** The task's tool calls in order, without what a reviewer can't use. Neighbouring reads share an entry. */
+function activity(sw: SwarmRecord, task: TaskRecord) {
+  const rows: Record<string, unknown>[] = [];
+  for (const { tool, ok, detail, task_id, attempt } of sw.tool_log ?? []) {
+    if (task_id !== task.task_id || attempt !== task.execution_attempts) continue;
+    const { sha256: _, ...rest } = detail;
+    const last = rows.at(-1);
+    if (!ok || tool !== "fs_read") rows.push({ tool, ok, ...rest });
+    else if (last?.tool === tool && last.ok) (last.paths as unknown[]).includes(rest.path) || (last.paths as unknown[]).push(rest.path);
+    else rows.push({ tool, ok, paths: [rest.path] });
+  }
+  return rows.slice(-30);
+}
+
+/** Added when the reviewer can see the code. Without it, models tend to accept the author's summary. */
+const codeRule = (tasks: TaskRecord[]) => tasks.some((t) => t.untrusted_diff || t.workspace_changes?.untrusted_diff)
+  ? ["untrusted_diff is the code the author changed. Judge the code, not the summary: look for wrong behavior, missed cases, and names or patterns that don't match the code around them. Name the file and line in feedback."]
+  : [];
+
 function reviewContext(sw: SwarmRecord, task: TaskRecord, review: ReviewCall) {
   const peer = digest(sw, task, true);
   (review.receipts ??= new Map()).set(task.task_id, peer.ids);
@@ -1751,11 +1770,9 @@ function reviewContext(sw: SwarmRecord, task: TaskRecord, review: ReviewCall) {
     max_rounds: sw.limits.max_review_rounds,
     prior_reviews: task.reviews,
     ...(task.workspace_changes ? { runtime_workspace_changes: task.workspace_changes } : {}),
+    ...(task.untrusted_diff ? { untrusted_diff: task.untrusted_diff } : {}),
     // Recorded by the runtime, so the lead can compare claims with actions.
-    ...(sw.execution ? { tool_activity: (sw.tool_log ?? [])
-      .filter((t) => t.task_id === task.task_id && t.attempt === task.execution_attempts)
-      .slice(-30)
-      .map(({ tool, ok, detail }) => ({ tool, ok, ...detail })) } : {}),
+    ...(sw.execution ? { tool_activity: activity(sw, task) } : {}),
   };
 }
 
@@ -1827,6 +1844,7 @@ async function reviewBatches(ctx: RunContext, lead: AgentInstance, awaiting: Tas
       const prompt = decisionUserText("REVIEW_BATCH", [
         "Judge each task independently on its own evidence against every acceptance criterion.",
         REVIEW_RULE,
+        ...codeRule(batch),
         "Return one review per task with its task_id and attempt. Accept, revise with concrete feedback, or reject.",
         ...(named.length ? ["A task's reference_material lists the items its author was given, by index."] : []),
       ], { ...(named.length ? { reference_material: shared } : {}), tasks });
@@ -1926,6 +1944,7 @@ async function reviewAndDrain(ctx: RunContext, teamId: string): Promise<void> {
                 [
                   "Review this specialist deliverable against its acceptance criteria, point by point.",
                   REVIEW_RULE,
+                  ...codeRule([task]),
                   "verdict: accept | revise (concrete feedback deltas) | reject. The runtime enforces max_review_rounds.",
                 ],
                 reviewContext(sw, task, review)

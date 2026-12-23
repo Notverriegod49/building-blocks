@@ -62,6 +62,7 @@ import { buildDataDisclosure, redactSecrets, trackSecretEnvVar, validateApiKeyEn
 import { BudgetTracker, CallPipeline, checkEmbeddedSchemas, checkSchemaPatterns, budgetTrackerOptionsFromConfig } from "../routing/pipeline.js";
 import { DEFAULT_LIMITS, findCheapestByTag, limitErrors, MODEL_CEILINGS, ModelRouter, HOST_RESERVED, normalizeSwarmConfig, routeOf } from "../routing/router.js";
 import { TaskCopy, discard } from "../tools/task-workspace.js";
+import { showChanges, type FileChange } from "../tools/diff.js";
 import { ExecutionRuntime, publicError, type ExecutionConfig } from "../tools/workspace.js";
 import { artifactRef, callTool, grantedTools, profileToolLimits, toolLimit, toolsForTask, validateGrants, type TaskTools } from "../tools/specialist-tools.js";
 import { checkProblem, describeEvidence, freshEvidence, runChecks } from "./gate-checks.js";
@@ -143,6 +144,8 @@ export class SwarmCoordinator {
    * file could widen it.
    */
   private readonly executionGrants = new Set<string>();
+  /** Files each task wrote in a shared workspace. Lost on a restart, so a resumed task shows only its later changes. */
+  private readonly written = new WeakMap<TaskRecord, Map<string, FileChange>>();
   private readonly merges = new Map<string, Promise<unknown>>();
   private readonly finished = new Set<string>();
   /** Called with a swarm's ID after every change, including its creation or resume. */
@@ -1716,6 +1719,8 @@ export class SwarmCoordinator {
         record.workspace_changes = await copy.ws.exclusive(() => copy.summary());
         if (sw.final) return this.reconcileLateUsage(sw);
       }
+      const written = this.written.get(record);
+      if (written) record.untrusted_diff = showChanges([...written.values()]) || undefined;
       record.envelope = clean;
       record.raw_text = redactSecrets(updates === undefined ? result.response.text : JSON.stringify(clean));
       record.error = undefined;
@@ -1843,6 +1848,8 @@ export class SwarmCoordinator {
     let detail: Record<string, unknown>;
     let ok = false;
     let mutated = false;
+    let written = this.written.get(task);
+    if (!written && call.name === "fs_write") this.written.set(task, written = new Map());
     try {
       if (sw.final) throw new Error("The swarm has stopped.");
       // A resume replaces the record. Work still running on the old one loses its tools.
@@ -1850,7 +1857,7 @@ export class SwarmCoordinator {
       const isolated = sw.execution?.isolation === "task" && (tools.granted.has("fs_write") || tools.granted.has("run_command"));
       const workspace = runtime && sw.execution ? () => isolated
         ? this.taskCopy(sw, task).then(copy => copy.ws) : runtime.workspace(sw.execution!.workspace) : undefined;
-      const outcome = await callTool(sw, tools, workspace, call.name, call.input, this.toolSignal(sw), !!getAutonomyState(sw)?.change_review);
+      const outcome = await callTool(sw, tools, workspace, call.name, call.input, this.toolSignal(sw), !!getAutonomyState(sw)?.change_review, isolated ? undefined : written);
       ({ result, summary: detail, mutated } = outcome);
       if (isolated) mutated = false;
       ok = result.ok !== false;
@@ -2014,6 +2021,8 @@ export class SwarmCoordinator {
     const recovering = Boolean(task.pending_merge);
     const accept = () => {
       delete task.unmerged;
+      delete task.untrusted_diff; // Only reviewers need it.
+      this.written.delete(task);
       this.transition(sw, task, "accepted");
       if (sw.limits.communication !== false && lateChanges(sw, task).length)
         this.addIssue(sw, "warning", task.team_id, `Check task ${task.task_id} for interface changes missed during review.`);

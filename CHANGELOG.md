@@ -75,6 +75,7 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 - Tool results are compact JSON without indentation. A `swarm_init` result with a software plan fell from about 3,980 to 2,750 estimated tokens.
 - Token counts for Anthropic models include cached tokens. Budgets reserve the 25% surcharge for storing a prompt.
 - Teams in autonomous runs grow. A lead can split its work at least eight ways, and specialists join when more tasks can run at once than the team has people, up to `limits.max_specialists_per_team`. Set `staffing.target_specialists` to keep the number fixed. Before, a lead with one engineer could plan only two tasks, which ran one after the other.
+- Reviewers see [the code that changed](docs/execution.md#what-reviewers-see) in shared workspaces too, up to 16,000 characters per task. Before, they saw file names, sizes and hashes, and had to trust the author's summary. The limit for separate task workspaces rises from 8,000.
 - Leads see which commands their specialists can run.
 - Autonomous leads review up to four ready tasks per call. Set `limits.review_batch_size` to 1 for single reviews.
 - Large swarms spend much less time saving. A mock run with 400 tasks took 15 seconds instead of 23.
