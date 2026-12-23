@@ -115,7 +115,7 @@ Baseline from the mock benchmark with 8 teams, one task per specialist and singl
 | 200 | 649,534 | 3,248 | 8.0 s | 8 |
 | 400 | 1,628,584 | 4,071 | 23.4 s | 8 |
 
-[Mock results and limits](docs/communication.md) for C1–C5. With single reviews, input per task fell to 2,842 at 46 and 2,447 at 400. In a separate scripted interface-change run, enabling updates reduced stale imports from 38 to zero and 392 to zero. This verifies delivery to later tasks. In [three small live runs](docs/communication.md#live-runs), a real model announced an interface change unprompted and the affected agents received it. Larger live swarms remain unmeasured. A running specialist can receive updates only between tool turns. Checkpoint overhead remains open.
+[Mock results and limits](docs/communication.md) for C1–C5. With single reviews, input per task fell to 2,726 at 46 and 2,329 at 400. In a separate scripted interface-change run, enabling updates reduced stale imports from 38 to zero and 392 to zero. This verifies delivery to later tasks. In [three small live runs](docs/communication.md#live-runs), a real model announced an interface change unprompted and the affected agents received it. Larger live swarms remain unmeasured. A running specialist can receive updates only between tool turns. Checkpoint overhead remains open.
 
 | Item | Status |
 |---|---|

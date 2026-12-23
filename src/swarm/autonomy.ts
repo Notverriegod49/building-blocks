@@ -31,7 +31,7 @@ import type {
 import { SwarmAdapterError } from "../types.js";
 import type { BudgetTracker } from "../routing/pipeline.js";
 import { scalePlanStaffing, type StaffingTargets } from "../profiles/staffing.js";
-import { buildModelCatalogText } from "../prompts/assembler.js";
+import { buildModelCatalogText, withoutHostTools } from "../prompts/assembler.js";
 import { redactData, redactSecrets, validateSafeIdentifier } from "../security.js";
 import { checkpointName, isInterruptedTask, type SwarmCoordinator } from "./coordinator.js";
 import {
@@ -675,7 +675,7 @@ async function reasoningCall<T>(
 
 function decisionRequest(agent: AgentInstance, userText: string, schema: JSONSchema): NormalizedRequest {
   return {
-    system: (schema === LEAD_REVIEW_SCHEMA || schema === BATCH_REVIEW_SCHEMA
+    system: withoutHostTools(schema === LEAD_REVIEW_SCHEMA || schema === BATCH_REVIEW_SCHEMA
       ? agent.review_prompt ?? agent.system_prompt : agent.system_prompt) + AUTONOMY_ADDENDUM,
     messages: [{ role: "user", content: [{ type: "text", text: userText }] }],
     response_format: { type: "json", schema },
@@ -2000,8 +2000,8 @@ async function integrationLoop(ctx: RunContext): Promise<void> {
       decisionUserText(
         "INTEGRATE",
         [
-          "All team lead loops have settled. Decide: deliver (with gate_results evidence for every entry in gates), rework (targeted team instructions), escalate_human, or terminate.",
-          ...(sw.git_output ? ["On delivery you may include pull_request with a plain text title and summary. The server adds evidence."] : []),
+          "All team lead loops have settled. Decide: deliver (with gate_results evidence for each gate that has no check), rework (targeted team instructions), escalate_human, or terminate.",
+          ...(sw.git_output ? ["On delivery include pull_request with a plain text title and a summary for reviewers: what changed and why. The server adds the evidence."] : []),
           "The runtime runs every gate that has a check when you choose deliver. Its result decides that gate, so use rework to fix a failed check.",
           "Omit human_gates from gate_results. Only recorded human decisions can pass them, and the runtime refuses delivery while they are pending or any gate fails.",
         ],

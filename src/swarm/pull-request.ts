@@ -111,7 +111,7 @@ function describe(sw: SwarmRecord, final: FinalDeliverable, draft?: Draft) {
   // Without a suggested title, use the request's first sentence. Cut long titles between words.
   const full = plain(draft?.title || sw.request.trim().split(/(?<=[.!?])\s|\n/)[0], 400).replace(/\.$/, "");
   const title = (full.length > 72 ? full.slice(0, 70).replace(/\s+\S*$/, "") + "…" : full) || "Swarm delivery";
-  const body = ["## Summary", prose(draft?.summary || sw.request, 1200) || prose(title),
+  const body = ["## Summary", prose(draft?.summary || final.summary, 1200) || prose(title),
     "## Changes", list(changes, "No accepted tasks were recorded."),
     "## Checks", list(checks, "No checks were configured."),
     "## Combined review", r ? `Models reviewed the whole change. ${r.blocking_count} blocking and ${r.minor_count} minor findings are open.`

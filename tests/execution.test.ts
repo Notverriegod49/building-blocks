@@ -1309,3 +1309,16 @@ describe("local pull request output", () => {
     }
   });
 });
+
+it("lets a specialist without tools send updates in its result", async t => {
+  const env = setup(t, () => submit(), { config: null });
+  const { swarm_id, suggested_plan } = await env.coordinator.initSwarm({ ...env.init, execution: undefined, request: "coding", profile_hint: "coding", complexity: "M" });
+  env.coordinator.submitPlan(suggested_plan!);
+  env.coordinator.spawnTeam(swarm_id);
+  await env.coordinator.dispatchTask({ swarm_id, team_id: "dev", specialist_role: "coder", task: { objective: "Fix", output_spec: "JSON", acceptance: ["ok"] } });
+  const { req } = env.mock.calls.find(c => c.ctx.tier === "specialist")!;
+  const schema = JSON.stringify(req.response_format?.schema ?? req.tools);
+  assert.match(schema, /"updates":\{"type":"array"/);
+  assert.match(req.system, /Add updates:\[/);
+  assert.doesNotMatch(req.system, /peer_update/);
+});
