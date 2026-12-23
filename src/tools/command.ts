@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { redactSecrets } from "../security.js";
+import { containerArgs, containerName, removeContainer, type ContainerSettings, type Mount } from "./container.js";
 
 /** Declared by the operator in the server config. Models choose a name, never an argument. */
 export interface CommandSpec {
@@ -27,9 +28,13 @@ export const DEFAULT_COMMAND_TIMEOUT_MS = 120_000;
 const ENV_NAMES = ["PATH", "Path", "PATHEXT", "SystemRoot", "windir", "ComSpec", "TEMP", "TMP", "TMPDIR",
   "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "LANG", "LC_ALL"];
 
-function commandEnv(): NodeJS.ProcessEnv {
+/** How the engine's own client finds its service. None of these enter a container. */
+const ENGINE_ENV_NAMES = ["DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY",
+  "CONTAINER_HOST", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "DBUS_SESSION_BUS_ADDRESS", "ProgramData", "ProgramFiles", "SystemDrive"];
+
+function commandEnv(engine = false): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { CI: "1", NO_COLOR: "1" };
-  for (const name of ENV_NAMES) if (process.env[name] !== undefined) env[name] = process.env[name];
+  for (const name of engine ? [...ENV_NAMES, ...ENGINE_ENV_NAMES] : ENV_NAMES) if (process.env[name] !== undefined) env[name] = process.env[name];
   return env;
 }
 
@@ -57,8 +62,25 @@ function killTree(child: ChildProcess): Promise<boolean> {
 }
 
 /** Run a fixed argv without a shell. Resolves for every outcome. */
-export function runCommand(spec: CommandSpec, cwd: string, signal?: AbortSignal): Promise<CommandResult> {
+export function runCommand(spec: CommandSpec, cwd: string, signal?: AbortSignal,
+    container?: { settings: ContainerSettings; readonly: Mount[] }): Promise<CommandResult> {
   const started = Date.now();
+  const name = container && containerName();
+  const engine = container?.settings.engine;
+  const env = commandEnv(Boolean(container));
+  let argv = spec.argv;
+  if (container) {
+    try { argv = [engine!, ...containerArgs(container.settings, name!, cwd, spec.argv, container.readonly)]; }
+    catch (e) { return Promise.resolve({ ok: false, exit_code: null, duration_ms: 0, output: "", output_bytes: 0, error: (e as Error).message }); }
+  }
+  // Ending the client doesn't end its container. End the client first, so it can't start one afterwards.
+  const kill = async (child: ChildProcess) => {
+    const gone = await killTree(child);
+    return container ? await removeContainer(engine!, name!, env) && gone : gone;
+  };
+  const cannotStart = (code: string | undefined) => container && code === "ENOENT"
+    ? `Command could not start: "${engine}" was not found on PATH. It did not run outside a container.`
+    : `Command could not start: ${code ?? "unknown error"}`;
   const timeout = spec.timeout_ms ?? DEFAULT_COMMAND_TIMEOUT_MS;
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
@@ -92,7 +114,7 @@ export function runCommand(spec: CommandSpec, cwd: string, signal?: AbortSignal)
     const stop = (reason: string) => {
       if (stopped) return;
       stopped = reason;
-      killed = killTree(child);
+      killed = kill(child);
       deadline = setTimeout(() => finish(null, { still_running: true }), STOP_GRACE_MS);
     };
     const onAbort = () => stop("Command cancelled.");
@@ -101,13 +123,13 @@ export function runCommand(spec: CommandSpec, cwd: string, signal?: AbortSignal)
     }
     let child: ChildProcess;
     try {
-      child = spawn(spec.argv[0], spec.argv.slice(1), {
-        cwd, env: commandEnv(), shell: false, windowsHide: true,
+      child = spawn(argv[0], argv.slice(1), {
+        cwd, env, shell: false, windowsHide: true,
         detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"],
       });
     } catch (e) {
       // Node refuses .cmd and .bat files on Windows without a shell.
-      const error = `Command could not start: ${(e as NodeJS.ErrnoException).code ?? "unknown error"}`;
+      const error = cannotStart((e as NodeJS.ErrnoException).code);
       return resolve({ ok: false, exit_code: null, duration_ms: 0, output: "", output_bytes: 0, error });
     }
     const timer = setTimeout(() => stop(`Command timed out after ${timeout}ms.`), timeout);
@@ -122,11 +144,22 @@ export function runCommand(spec: CommandSpec, cwd: string, signal?: AbortSignal)
     child.stderr!.on("data", collect);
     child.once("error", (e) => {
       // Later errors, such as a failed kill, are covered by the stop deadline.
-      if (!child.pid) finish(null, { error: `Command could not start: ${(e as NodeJS.ErrnoException).code ?? e.message}` });
+      if (!child.pid) finish(null, { error: cannotStart((e as NodeJS.ErrnoException).code ?? e.message) });
     });
-    child.once("close", (code) => void killed.then((ok) => finish(code, { still_running: !ok })));
+    child.once("close", (code) => {
+      // 125 is the engine's own failure. It may have lost touch with a container that still runs.
+      const failed = container && !stopped && (code === 125 || code === null);
+      if (failed) {
+        clearTimeout(drain); // Removal has its own time limit.
+        killed = removeContainer(engine!, name!, env);
+      }
+      void killed.then((ok) => finish(code, { still_running: !ok,
+        ...(failed ? { error: "The container engine reported a failure." } : {}) }));
+    });
     child.once("exit", (code) => {
       if (process.platform !== "win32") void killTree(child);
+      // Removing a stopped container can outlast the drain. The stop deadline covers it.
+      if (container && stopped) return;
       // Something the command started still holds its output pipes open.
       drain = setTimeout(() => finish(code, { still_running: true }), DRAIN_MS);
     });

@@ -3,16 +3,20 @@ import fs from "node:fs";
 import path from "node:path";
 import { redactSecrets } from "../security.js";
 import { runCommand, type CommandResult, type CommandSpec } from "./command.js";
+import { containerSettings, type ContainerConfig, type ContainerSettings, type Mount } from "./container.js";
 
 /** Operator-owned settings from the server config file. Never accepted from a tool call. */
 export interface ExecutionConfig {
   /** Absolute directory that contains every workspace. */
   root: string;
   commands?: Record<string, CommandSpec>;
+  /** Run every command in a container. Without it they run directly on this machine. */
+  container?: ContainerConfig;
 }
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 export const MAX_READ_CHARS = 20_000;
+const MAX_GUARDED = 200;
 const MAX_ENTRIES = 500;
 const MAX_MATCHES = 100;
 const MAX_SEARCH_FILES = 5_000;
@@ -67,7 +71,8 @@ export class Workspace {
   /** Set when a command's processes could not be confirmed gone. Cleared only by a restart. */
   unsafe = false;
 
-  constructor(readonly root: string, private readonly commands: Record<string, CommandSpec>, private readonly isolated = false) {}
+  constructor(readonly root: string, private readonly commands: Record<string, CommandSpec>, private readonly isolated = false,
+    private readonly container?: ContainerSettings, private readonly modules?: string) {}
 
   /** File tools, commands and gate checks take turns, so none sees another's half-finished change. */
   exclusive<T>(fn: () => T | Promise<T>): Promise<T> {
@@ -259,13 +264,53 @@ export class Workspace {
     return sha256(JSON.stringify(lines.sort()));
   }
 
+  /**
+   * Parts of the workspace a container may read but not change. The user's own
+   * tools run code from both, outside any container.
+   */
+  private readonlyMounts(): Mount[] {
+    const mounts: Mount[] = [];
+    const folders = [this.root];
+    for (const dir of folders) {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const file = path.join(dir, entry.name), name = entry.name.toLowerCase();
+        const guarded = name === ".git" || SKIPPED_DIRS.has(name);
+        if (entry.isSymbolicLink()) continue;
+        if (isProtected(entry.name) && !guarded) {
+          throw new Error(`Commands can't use a container while "${this.display(file)}" is in the workspace, because they could read it. Move it, or use task isolation.`);
+        }
+        if (guarded) mounts.push({ source: file, target: this.display(file) });
+        else if (entry.isDirectory()) folders.push(file);
+        if (mounts.length > MAX_GUARDED || folders.length > MAX_SNAPSHOT_FILES) throw new Error("The workspace is too large to run in a container.");
+      }
+    }
+    return mounts;
+  }
+
+  private prepareContainer() {
+    if (!this.container) return undefined;
+    const link = path.join(this.root, "node_modules");
+    if (this.modules && fs.lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      // A link to this machine leads nowhere inside a container. Mount the real folder there instead.
+      fs.unlinkSync(link);
+      fs.mkdirSync(link);
+    }
+    const readonly = this.readonlyMounts();
+    if (this.modules && fs.statSync(this.modules, { throwIfNoEntry: false })?.isDirectory()) {
+      const at = readonly.find(m => m.target === "node_modules");
+      if (at) at.source = this.modules;
+    }
+    return { settings: this.container, readonly };
+  }
+
   async run(name: string, signal?: AbortSignal): Promise<CommandResult> {
     if (!Object.hasOwn(this.commands, name)) {
       throw new Error(`Unknown command "${name}". Available: ${Object.keys(this.commands).join(", ") || "none"}.`);
     }
+    const container = this.prepareContainer();
     const marker = path.join(this.root, "..", "running");
     if (this.isolated) await fs.promises.writeFile(marker, "", { flag: "wx", flush: true });
-    const result = await runCommand(this.commands[name], this.root, signal);
+    const result = await runCommand(this.commands[name], this.root, signal, container);
     if (result.still_running) this.unsafe = true;
     else if (this.isolated) await fs.promises.unlink(marker);
     return result;
@@ -290,6 +335,7 @@ export function page(text: string, offset = 0, limit = MAX_READ_CHARS) {
 export class ExecutionRuntime {
   readonly root: string;
   readonly commands: Record<string, CommandSpec>;
+  readonly container?: ContainerSettings;
   private readonly open = new Map<string, Workspace>();
 
   constructor(config: ExecutionConfig) {
@@ -298,6 +344,7 @@ export class ExecutionRuntime {
     }
     if (!fs.statSync(config.root, { throwIfNoEntry: false })?.isDirectory()) throw new Error("execution.root must be an existing directory.");
     this.root = fs.realpathSync.native(config.root);
+    if (config.container !== undefined) this.container = containerSettings(config.container);
     this.commands = Object.create(null) as Record<string, CommandSpec>;
     for (const [name, spec] of Object.entries(config.commands ?? {})) {
       if (!NAME.test(name)) throw new Error(`Invalid execution command name "${name}".`);
@@ -324,7 +371,7 @@ export class ExecutionRuntime {
       if (other.unsafe && (inside(other.root, real) || inside(real, other.root))) throw new Error(UNSAFE);
     }
     let ws = this.open.get(real);
-    if (!ws) this.open.set(real, ws = new Workspace(real, this.commands));
+    if (!ws) this.open.set(real, ws = new Workspace(real, this.commands, false, this.container));
     return ws;
   }
 

@@ -153,7 +153,7 @@ function owner(sw: SwarmRecord, task: TaskRecord, main: Workspace) {
 export class TaskCopy {
   readonly ws: Workspace;
   private constructor(private dir: string, readonly main: Workspace, runtime: ExecutionRuntime, private reports: string[]) {
-    this.ws = new Workspace(path.join(dir, "work"), runtime.commands, true);
+    this.ws = new Workspace(path.join(dir, "work"), runtime.commands, true, runtime.container, path.join(main.root, "node_modules"));
   }
 
   static async open(runtime: ExecutionRuntime, sw: SwarmRecord, task: TaskRecord, save: () => void) {
