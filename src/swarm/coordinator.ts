@@ -57,6 +57,7 @@ import {
 import { buildDataDisclosure, redactSecrets, trackSecretEnvVar, validateApiKeyEnvName, validateBaseUrl, validateSafeIdentifier } from "../security.js";
 import { BudgetTracker, CallPipeline, checkEmbeddedSchemas, checkSchemaPatterns, budgetTrackerOptionsFromConfig } from "../routing/pipeline.js";
 import { DEFAULT_LIMITS, limitErrors, MODEL_CEILINGS, ModelRouter, normalizeSwarmConfig } from "../routing/router.js";
+import { TaskCopy, discard } from "../tools/task-workspace.js";
 import { ExecutionRuntime, publicError, type ExecutionConfig } from "../tools/workspace.js";
 import { artifactRef, callTool, grantedTools, toolsForTask, validateGrants, type TaskTools } from "../tools/specialist-tools.js";
 import { checkProblem, describeEvidence, freshEvidence, runChecks } from "./gate-checks.js";
@@ -409,7 +410,7 @@ export class SwarmCoordinator {
     partial_delivery?: boolean;
     checkpoint_path?: string;
     message_policy?: ExternalMessagePolicy;
-    execution?: { workspace: string; allow?: Record<string, string[]>; required_gates?: AcceptanceGate[] };
+    execution?: ExecutionInput;
   }): Promise<{
     swarm_id: string;
     phase: string;
@@ -516,8 +517,10 @@ export class SwarmCoordinator {
     };
 
     let safeCheckpointPath: string | undefined;
-    if (input.checkpoint_path) {
-      safeCheckpointPath = resolveSafeCheckpointPath(input.checkpoint_path);
+    const checkpoint = input.checkpoint_path || (execution?.isolation === "task" ? defaultCheckpoint().path : undefined);
+    if (execution?.isolation === "task" && !checkpoint) throw Error("Task isolation requires a writable checkpoint directory.");
+    if (checkpoint) {
+      safeCheckpointPath = resolveSafeCheckpointPath(checkpoint);
       fs.mkdirSync(path.dirname(safeCheckpointPath), { recursive: true });
       // The same single-owner lock resumeSwarm uses: an active initializer
       // excludes competing resumers (and vice versa) before the first write.
@@ -643,6 +646,8 @@ export class SwarmCoordinator {
     }
     const { profile_id, requires_meta_prompt } = sw.classification;
     const profile = requires_meta_prompt ? undefined : this.profiles.get(profile_id);
+    if ((input.isolation ?? "shared") !== (sw.execution.isolation ?? "shared"))
+      throw Error("Resume requires the original execution.isolation setting.");
     sw.execution = this.prepareExecution(input, profile?.acceptance_gates ?? [], sw.swarm_id);
     const trusted = [...(profile?.acceptance_gates ?? []), ...(sw.execution.required_gates ?? [])];
     const ids = new Set(trusted.map((g) => g.gate_id));
@@ -679,7 +684,7 @@ export class SwarmCoordinator {
     const allow = validateGrants(input.allow, this.execution);
     const required = input.required_gates ?? [];
     indexGateResults([...profileGates, ...required]);
-    const execution: SwarmExecution = { workspace: input.workspace, allow, required_gates: structuredClone(required) };
+    const execution: SwarmExecution = { workspace: input.workspace, ...(input.isolation ? { isolation: input.isolation } : {}), allow, required_gates: structuredClone(required) };
     for (const gate of required) {
       if (!gate.check) throw new Error(`execution.required_gates "${gate.gate_id}" needs a check.`);
       const problem = checkProblem(gate.check, { execution } as SwarmRecord, this.execution);
@@ -1527,6 +1532,10 @@ export class SwarmCoordinator {
             );
           },
           peerDigest: () => receive(sw, record),
+          resetTools: sw.execution?.isolation === "task" ? async () => {
+            await this.releaseCopy(sw, record);
+            delete record.workspace_changes;
+          } : undefined,
           toolExecutor: (call) => this.executeTool(sw, record, agent, tools, call),
         },
       });
@@ -1550,6 +1559,11 @@ export class SwarmCoordinator {
           for (const update of updates.slice(0, 64)) this.sendUpdate(sw, record, update);
           if (updates.length > 64) this.emit(sw, "update_dropped", { task_id: record.task_id, error: "Update overflow" });
         }
+      }
+      if (record.copy_id) {
+        const copy = await this.taskCopy(sw, record);
+        record.workspace_changes = await copy.ws.exclusive(() => copy.summary());
+        if (sw.final) return this.reconcileLateUsage(sw);
       }
       record.envelope = clean;
       record.raw_text = redactSecrets(updates === undefined ? result.response.text : JSON.stringify(clean));
@@ -1607,6 +1621,44 @@ export class SwarmCoordinator {
    * Run one specialist tool call. A refusal or failure is returned to the model
    * as data, so it can correct itself without failing the whole attempt.
    */
+  private readonly copies = new WeakMap<TaskRecord, Promise<TaskCopy>>();
+  private readonly merging = new Set<TaskRecord>();
+
+  private taskCopy(sw: SwarmRecord, task: TaskRecord) {
+    const runtime = this.executionFor(sw);
+    if (!runtime || sw.final || sw.execution?.isolation !== "task") throw Error("Task workspace is unavailable.");
+    let pending = this.copies.get(task);
+    if (!pending) {
+      pending = TaskCopy.open(runtime, sw, task, () => this.checkpoint(sw));
+      this.copies.set(task, pending);
+    }
+    return pending;
+  }
+
+  private async releaseCopy(sw: SwarmRecord, task: TaskRecord) {
+    const pending = this.copies.get(task);
+    const runtime = this.executionFor(sw);
+    const id = task.copy_id;
+    if (!id || !runtime || task.pending_merge) return;
+    this.copies.delete(task);
+    delete task.copy_id;
+    const copy = pending && await pending.catch(() => undefined);
+    const remove = () => discard(runtime, sw, task, id);
+    try {
+      if (copy) await copy.ws.exclusive(remove);
+      else await remove();
+    } catch { /* Never delete an unverified copy or one with an outstanding command. */ }
+
+  }
+
+  private finishCopies(sw: SwarmRecord) {
+    const tasks = Object.values(sw.tasks);
+    const lost = tasks.filter(t => t.unmerged || t.status !== "accepted" && t.copy_id);
+    if (lost.length && sw.final) sw.final.summary += " Unmerged task work discarded or retained for safety: " +
+      lost.slice(0, 20).map(t => t.task_id).join(", ") + " (" + lost.length + " tasks).";
+    for (const task of tasks) if (task.copy_id || this.copies.has(task)) void this.releaseCopy(sw, task);
+  }
+
   private async executeTool(sw: SwarmRecord, task: TaskRecord, agent: AgentInstance, tools: TaskTools, call: ToolCall): Promise<unknown> {
     if (call.name === "peer_update" && tools.defs.some(d => d.name === call.name)) {
       const result = this.sendUpdate(sw, task, call.input);
@@ -1636,9 +1688,12 @@ export class SwarmCoordinator {
       if (sw.final) throw new Error("The swarm has stopped.");
       // A resume replaces the record. Work still running on the old one loses its tools.
       const runtime = this.executionFor(sw);
-      const workspace = runtime && sw.execution ? () => runtime.workspace(sw.execution!.workspace) : undefined;
+      const isolated = sw.execution?.isolation === "task" && (tools.granted.has("fs_write") || tools.granted.has("run_command"));
+      const workspace = runtime && sw.execution ? () => isolated
+        ? this.taskCopy(sw, task).then(copy => copy.ws) : runtime.workspace(sw.execution!.workspace) : undefined;
       const outcome = await callTool(sw, tools, workspace, call.name, call.input, this.toolSignal(sw), !!getAutonomyState(sw)?.change_review);
       ({ result, summary: detail, mutated } = outcome);
+      if (isolated) mutated = false;
       ok = result.ok !== false;
     } catch (e) {
       const error = publicError(e);
@@ -1774,23 +1829,70 @@ export class SwarmCoordinator {
       throw new Error(`Task ${task.task_id} has no reviewable deliverable.`);
     }
 
-    const evidence = reviewEvidence(sw.config, task, (params.reviewer ?? `${team.team_id}_lead`).trim(), runtime);
-    task.review_rounds += 1;
-    task.reviews.push({
-      round: task.review_rounds,
-      ...evidence,
-      verdict: params.verdict,
-      feedback: params.feedback ?? [],
-      timestamp: nowIso(),
-    });
-    this.emit(sw, "review_recorded", { task_id: task.task_id, round: task.review_rounds, verdict: params.verdict, ...evidence });
-    sw.phase = "REVIEW";
+    if (this.merging.has(task)) throw Error("Task review already in progress.");
+    if (task.pending_merge && (!task.copy_id || params.verdict !== "accept")) throw Error("Resume the interrupted merge first.");
+    const record = () => {
+      if (task.pending_merge) {
+        verifyAcceptedReview(sw.config, { ...task, status: "accepted" });
+        return;
+      }
+      const evidence = reviewEvidence(sw.config, task, (params.reviewer ?? `${team.team_id}_lead`).trim(), runtime);
+      task.review_rounds += 1;
+      task.reviews.push({
+        round: task.review_rounds,
+        ...evidence,
+        verdict: params.verdict,
+        feedback: params.feedback ?? [],
+        timestamp: nowIso(),
+      });
+      this.emit(sw, "review_recorded", { task_id: task.task_id, round: task.review_rounds, verdict: params.verdict, ...evidence });
+      sw.phase = "REVIEW";
+    };
+    let conflicts: string[] = [];
+    if (params.verdict === "accept" && task.copy_id) {
+      const agent = assignedSpecialist(team, task);
+      if (!agent.tool_allowlist.some(t => t === "fs_write" || t === "run_command"))
+        throw Error("Resume requires the task's write or command grant to merge.");
+      this.merging.add(task);
+      try {
+        if (task.pending_merge) verifyAcceptedReview(sw.config, { ...task, status: "accepted" });
+        const copy = await this.taskCopy(sw, task);
+        const check = () => {
+          this.assertOpen(sw);
+          if (!this.executionFor(sw)) throw Error("Swarm replaced during merge.");
+          if (sw.checkpoint_path) this.assertCheckpointOwnership(sw.checkpoint_path);
+        };
+        conflicts = await copy.main.exclusive(async () => {
+          check();
+          if (Object.values(sw.tasks).some(t => t !== task && t.pending_merge)) throw Error("Resume the interrupted merge first.");
+          const problems = await copy.ws.exclusive(() => copy.merge(task, key => {
+            record();
+            task.pending_merge = key;
+            this.checkpoint(sw);
+          }, check));
+          check();
+          if (!problems.length) {
+            delete task.pending_merge;
+            task.workspace_changes!.merged_revision = sw.workspace_revision = (sw.workspace_revision ?? 0) + 1;
+          }
+          return problems;
+        });
+      } finally { this.merging.delete(task); }
+      if (conflicts.length) {
+        record();
+        task.reviews.at(-1)!.merge_conflicts = conflicts;
+        params = { ...params, verdict: "revise", feedback: [
+          "Merge conflict. Start again from current main and reapply all intended edits.", ...conflicts,
+        ] };
+      }
+    } else record();
 
     let escalated = false;
     let message = "";
     let unblocked: string[] = [];
 
     if (params.verdict === "accept") {
+      delete task.unmerged;
       this.transition(sw, task, "accepted");
       if (sw.limits.communication !== false && lateChanges(sw, task).length)
         this.addIssue(sw, "warning", task.team_id, `Check task ${task.task_id} for interface changes missed during review.`);
@@ -1824,6 +1926,13 @@ export class SwarmCoordinator {
         task.revision_feedback = params.feedback ?? [];
         message = `Task ${task.task_id} returned for revision (round ${task.review_rounds}/${sw.limits.max_review_rounds}).`;
         this.emit(sw, "review_failed", { task_id: task.task_id, rounds: task.review_rounds, escalated: false });
+        if (conflicts.length) {
+          task.unmerged = true;
+          delete task.workspace_changes;
+          const remove = this.releaseCopy(sw, task);
+          this.checkpoint(sw);
+          await remove;
+        }
         if (params.auto_redispatch) {
           this.transition(sw, task, "queued");
           const deferred = this.completionFor(sw, task.task_id);
@@ -1840,8 +1949,11 @@ export class SwarmCoordinator {
       this.blockDependents(sw, task.task_id);
     }
 
+    if (conflicts.length) message = "Merge conflict. " + message;
+    if (escalated && task.copy_id) task.unmerged = true;
     task.updated_at = nowIso();
     this.checkpoint(sw);
+    if (task.copy_id && (escalated || params.verdict === "accept")) await this.releaseCopy(sw, task);
 
     return {
       task: this.currentTask(task),
@@ -2048,6 +2160,7 @@ export class SwarmCoordinator {
       return { task, retried: false, reason: "attempt_cap" };
     }
     this.transition(sw, task, "queued");
+    delete task.workspace_changes;
     this.emit(sw, "task_retry_queued", {
       task_id: taskId,
       next_attempt: (task.execution_attempts ?? 0) + 1,
@@ -2419,7 +2532,7 @@ export class SwarmCoordinator {
   }
 
   private assertIdle(sw: SwarmRecord): void {
-    if (this.pumps.has(sw.swarm_id) || Object.values(sw.tasks).some(t => t.status === "queued" || t.status === "running")) {
+    if (this.pumps.has(sw.swarm_id) || Object.values(sw.tasks).some(t => this.merging.has(t) || t.pending_merge || t.status === "queued" || t.status === "running")) {
       throw new Error("Cannot finalize while tasks are queued or running. Await execution or use swarm_run_queued first.");
     }
   }
@@ -2430,6 +2543,7 @@ export class SwarmCoordinator {
     this.assertIdle(sw);
     const final = this.integrate(sw, params, true);
     sw.final = final;
+    this.finishCopies(sw);
     sw.phase = "DELIVER";
     this.toolStops.delete(sw.swarm_id);
     sw.updated_at = nowIso();
@@ -2715,6 +2829,7 @@ export class SwarmCoordinator {
         };
     partial.status = "partial_terminated";
     sw.final = partial;
+    this.finishCopies(sw);
     if (sw.config.partial_delivery) {
       const report = deliveryState(sw).partial_delivery;
       const verified = new Set(report?.teams.map(t => t.team_id));
@@ -2941,6 +3056,16 @@ export class SwarmCoordinator {
       accepted: Object.values(sw.tasks).filter((t) => t.status === "accepted").length,
       restored_tokens: budget.snapshot(sw.config).total_tokens,
     });
+    if (opts?.execution && sw.execution?.isolation === "task") {
+      for (const task of Object.values(sw.tasks)) {
+        if (task.pending_merge) {
+          if (!task.copy_id || sw.final || task.reviews.at(-1)?.verdict !== "accept") throw Error("Invalid pending merge.");
+          await this.reviewTask({ swarm_id: sw.swarm_id, task_id: task.task_id, verdict: "accept" });
+        } else if (task.copy_id && (sw.final || task.status === "accepted" || task.status === "rejected" || task.interrupted_at)) {
+          await this.releaseCopy(sw, task);
+        }
+      }
+    }
     this.checkpoint(sw);
     return sw;
   }

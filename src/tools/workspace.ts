@@ -18,14 +18,14 @@ const MAX_MATCHES = 100;
 const MAX_SEARCH_FILES = 5_000;
 const NAME = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 const SKIPPED_DIRS = new Set(["node_modules"]);
-const MAX_SNAPSHOT_FILES = 20_000;
-const MAX_SNAPSHOT_BYTES = 256 * 1024 * 1024;
+export const MAX_SNAPSHOT_FILES = 20_000;
+export const MAX_SNAPSHOT_BYTES = 256 * 1024 * 1024;
 // Links and pipes are rejected after opening. Windows has neither flag.
 const OPEN_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
 
 export const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
 
-const inside = (parent: string, child: string) => {
+export const inside = (parent: string, child: string) => {
   const rel = path.relative(parent, child);
   return rel === "" || (!rel.startsWith(`..${path.sep}`) && rel !== ".." && !path.isAbsolute(rel));
 };
@@ -34,7 +34,7 @@ const inside = (parent: string, child: string) => {
  * Git metadata can execute code on the host (hooks, config), and dotenv files
  * hold secrets that would be sent to a model provider.
  */
-function isProtected(name: string): boolean {
+export function isProtected(name: string): boolean {
   const lower = name.toLowerCase();
   return lower === ".git" || (/^\.env(\..+)?$/.test(lower) && !/\.(example|sample|template)$/.test(lower));
 }
@@ -64,7 +64,7 @@ export class Workspace {
   /** Set when a command's processes could not be confirmed gone. Cleared only by a restart. */
   unsafe = false;
 
-  constructor(readonly root: string, private readonly commands: Record<string, CommandSpec>) {}
+  constructor(readonly root: string, private readonly commands: Record<string, CommandSpec>, private readonly isolated = false) {}
 
   /** File tools, commands and gate checks take turns, so none sees another's half-finished change. */
   exclusive<T>(fn: () => T | Promise<T>): Promise<T> {
@@ -93,6 +93,8 @@ export class Workspace {
     }
     if (!inside(this.root, real)) throw new Error(`Path "${input}" leaves the workspace through a link.`);
     if (protectedPath(this.root, real)) throw new Error(`Path "${input}" is protected.`);
+    if (this.isolated && (path.relative(existing, real) || fs.statSync(real).isFile() && fs.statSync(real).nlink !== 1))
+      throw new Error("Links are unavailable in task workspaces.");
     return path.join(real, path.relative(existing, target));
   }
 
@@ -105,7 +107,7 @@ export class Workspace {
     const fd = fs.openSync(target, OPEN_FLAGS);
     try {
       const info = fs.fstatSync(fd, { bigint: true });
-      if (!info.isFile()) throw new Error(`"${label}" is not a file.`);
+      if (!info.isFile() || (this.isolated && info.nlink !== 1n)) throw new Error(`"${label}" is not a file.`);
       if (info.size > MAX_FILE_BYTES) throw new Error(`File "${label}" exceeds ${MAX_FILE_BYTES} bytes.`);
       const real = fs.realpathSync.native(target);
       if (!inside(this.root, real) || protectedPath(this.root, real) || fs.statSync(real, { bigint: true }).ino !== info.ino) {
@@ -256,8 +258,11 @@ export class Workspace {
     if (!Object.hasOwn(this.commands, name)) {
       throw new Error(`Unknown command "${name}". Available: ${Object.keys(this.commands).join(", ") || "none"}.`);
     }
+    const marker = path.join(this.root, "..", "running");
+    if (this.isolated) await fs.promises.writeFile(marker, "", { flag: "wx", flush: true });
     const result = await runCommand(this.commands[name], this.root, signal);
     if (result.still_running) this.unsafe = true;
+    else if (this.isolated) await fs.promises.unlink(marker);
     return result;
   }
 }

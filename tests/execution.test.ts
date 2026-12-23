@@ -10,6 +10,7 @@ import { runAutonomousSwarm } from "../src/swarm/autonomy.js";
 import { testSigner } from "./approver.js";
 import { reviewText } from "../src/approval-cli.js";
 import { evaluateSuite } from "../src/swarm/suite.js";
+import { TaskCopy } from "../src/tools/task-workspace.js";
 import { runCommand } from "../src/tools/command.js";
 import { ExecutionRuntime, sha256, type ExecutionConfig } from "../src/tools/workspace.js";
 import type { AcceptanceGate, NormalizedRequest, RoleProfile, ToolCall } from "../src/types.js";
@@ -69,6 +70,8 @@ function setup(t: TestContext, specialist: Specialist, opts: { config?: Executio
     if (text.includes("REQUEST: PLAN") && opts.plan) return { json: { action: "submit_plan", rationale: "ok", plan: opts.plan(context.suggested_plan) } };
     if (text.includes("REQUEST: PLAN")) return { json: { action: "approve_suggested", rationale: "ok" } };
     if (text.startsWith("# DECISION REQUEST: CHANGE_REVIEW")) return { json: { findings: [] } };
+    if (text.includes("REQUEST: REVIEW_BATCH")) return { json: { reviews: context.tasks.map(({ task_id, attempt }: any) =>
+      ({ task_id, attempt, verdict: "accept", feedback: [], rationale: "ok" })) } };
     if (text.includes("REQUEST: REVIEW")) return { json: { verdict: "accept", feedback: [], rationale: "ok" } };
     if (ctx.tier === "team_lead") return { json: { action: "dispatch_tasks", rationale: "ok", tasks: opts.tasks ?? [
       { specialist_role: "coder", objective: "Fix add", output_spec: "JSON", acceptance: ["fixed"] }] } };
@@ -852,4 +855,155 @@ it("runs the documented comparison and detects a changed candidate", t => {
   assert.match(compare(), /Matched 5 fixtures/);
   fs.writeFileSync(path.join(dir, "new.mjs"), "export const words = text => text.split(' ');");
   assert.throws(compare, /Word list differs/);
+});
+describe("isolated task workspaces", () => {
+  const execution = { workspace: "app", isolation: "task" as const, allow: { coder: ["fs_read", "fs_write", "run_command"] } };
+  const write = (file: string, content: string, original?: string) => use("fs_write", {
+    path: file, content, ...(original !== undefined ? { expected_sha256: sha256(original) } : {})
+  });
+  const folder = (task: {copy_id?: string}) => path.join(tmpdir(), "bb-task-" + task.copy_id);
+  const accept = (env: ReturnType<typeof setup>, task: { swarm_id: string; task_id: string }, auto_redispatch = false) =>
+    env.coordinator.reviewTask({ swarm_id: task.swarm_id, task_id: task.task_id, verdict: "accept", auto_redispatch });
+
+  it("merges parallel changes, preserves CRLF and the missing final newline, then exposes them to dependents", async t => {
+    const base = "one\r\nmiddle\r\nthree";
+    let n = 0;
+    const env = setup(t, (req, turn) => {
+      if (turn !== 1) return submit({ read: results(req)[0].text });
+      if (++n === 3) return { tool_calls: [use("fs_read", { path: "text" })] };
+      return { tool_calls: [write("file" + n, "ok"), write("text", n === 1 ? base.replace("one","1") : base.replace("three","3"), base)] };
+    });
+    fs.writeFileSync(env.file("text"), base);
+    const { dispatch, sw } = await env.manual(execution);
+    const tasks = await Promise.all([1,2].map(i => dispatch({}, i)));
+    const dirs = tasks.map(folder);
+    assert.equal(fs.existsSync(env.file("file1")), false);
+    await Promise.all(tasks.map(task => accept(env, task)));
+    assert.equal(sw.workspace_revision, 2);
+    assert.ok(dirs.every(dir => !fs.existsSync(dir)));
+    for (const name of ["file1","file2"]) assert.equal(fs.readFileSync(env.file(name),"utf8"), "ok");
+    const dep = await dispatch({ depends_on: tasks.map(task => task.task_id) });
+    assert.deepEqual(dep.envelope?.deliverable, { read: "1\r\nmiddle\r\n3" });
+    await accept(env, dep);
+  });
+
+  for (const limit of [1, 2]) it("preserves external edits and enforces conflict limit " + limit, async t => {
+    const env = setup(t, (_, turn) => turn % 2 ? { tool_calls: [write("new","added"),
+      write("add.mjs", FIXED, turn === 1 ? BROKEN : "external")] } : submit());
+    const { dispatch, sw } = await env.manual(execution);
+    sw.limits.max_review_rounds = limit;
+    const task = await dispatch();
+    fs.writeFileSync(env.file("add.mjs"), "external");
+    const review = await accept(env, task, true);
+    assert.equal(task.reviews[0].verdict,"accept");
+    assert.match(task.reviews[0].merge_conflicts![0], /add.mjs.*line/);
+    assert.equal(fs.existsSync(env.file("new")),false);
+    assert.equal(fs.readFileSync(env.file("add.mjs"),"utf8"),"external");
+    assert.equal(review.escalated, limit === 1);
+    if (limit === 2) {
+      await accept(env,task);
+      assert.equal(fs.readFileSync(env.file("add.mjs"),"utf8"),FIXED);
+    } else assert.equal(task.status,"rejected");
+  });
+
+  it("detects create/create, binary and delete/edit together without a partial write", async t => {
+    const env = setup(t, (_, turn) => turn === 1 ? { tool_calls: [write("a","a"),write("b","b","before"),write("c","c","before")] } : submit());
+    for (const f of ["b","c"]) fs.writeFileSync(env.file(f),"before");
+    const { dispatch } = await env.manual(execution);
+    const task = await dispatch();
+    fs.writeFileSync(env.file("a"), "external");
+    fs.writeFileSync(env.file("b"), Buffer.from([0,1]));
+    fs.unlinkSync(env.file("c"));
+    await accept(env,task);
+    assert.deepEqual(task.reviews[0].merge_conflicts,["a (both created)","b (binary edits)","c (delete versus edit)"]);
+    assert.equal(task.status,"revision_requested");
+  });
+
+  it("keeps read-only grants and unused workspaces lazy", async t => {
+    for (const tools of [["fs_read"],["fs_write"]]) {
+      const env = setup(t, (_, turn) => tools[0] === "fs_read" && turn === 1 ? { tool_calls: [use("fs_read",{path:"add.mjs"})] } : submit());
+      const { dispatch } = await env.manual({ ...execution, allow: { coder: tools } });
+      assert.equal((await dispatch()).copy_id, undefined);
+    }
+  });
+
+  it("runs a private task, merges command writes and deletions, and checks main", async t => {
+    const env = setup(t, (_, turn) => turn === 1 ? { tool_calls: [use("run_command", { name:"test" })] } : submit(),
+      { tasks: [{ specialist_role: "coder", objective: "fix", output_spec: "JSON", acceptance: ["fixed"] }] });
+    fs.writeFileSync(env.file("check.mjs"), "import fs from 'node:fs';fs.rmSync('add.mjs',{force:true});fs.writeFileSync('out','ok')");
+    const run = await env.auto({ init: { ...env.init, privacy: {default_private:true}, models: { m: {provider:"mock",model:"m",tags:["private"]} }, execution } });
+    assert.equal(run.status,"delivered",run.failure_reason ?? "");
+    assert.ok(!fs.existsSync(env.file("add.mjs")));
+    assert.equal(fs.readFileSync(env.file("out"),"utf8"),"ok");
+    assert.deepEqual(env.contexts.find(c => c.text.includes("REQUEST: REVIEW")).context.runtime_workspace_changes.paths, ["add.mjs","out"]);
+  });
+
+  for (const stop of [0,1,2]) it("resumes after " + stop + " file installs without another review", async t => {
+    const env = setup(t, (_,turn) => turn === 1 ? { tool_calls: [write("a","one"),write("b","two")] } : submit());
+    const { dispatch, sw } = await env.manual(execution);
+    const task = await dispatch();
+    const proto = TaskCopy.prototype as any;
+    const apply = proto.apply;
+    const crash = t.mock.method(proto,"apply",async function(this: TaskCopy, ...args: any[]) {
+      if (!stop) throw Error("crash");
+      await apply.call(this,...args);
+      if (args[1]+1 === stop) throw Error("crash");
+    });
+    await assert.rejects(accept(env,task),/crash/);
+    crash.mock.restore();
+    assert.equal(task.status,"awaiting_review");
+    const restored = await env.coordinator.resumeSwarm(sw.checkpoint_path!, { execution });
+    assert.equal(restored.tasks[task.task_id].status,"accepted");
+    assert.equal(restored.tasks[task.task_id].reviews.length,1);
+    assert.equal(restored.workspace_revision,1);
+    assert.equal(fs.readFileSync(env.file("a"),"utf8"),"one");
+    assert.equal(fs.readFileSync(env.file("b"),"utf8"),"two");
+    assert.equal(fs.existsSync(folder(task)),false);
+  });
+
+  it("keeps dependencies outside file tools and unlinks junctions without touching their targets", async t => {
+    const env = setup(t, (req,turn) => turn === 1 ? { tool_calls: [
+      use("fs_read",{path:"node_modules/key"}), use("fs_read",{path:"../base"}), use("fs_read",{path:".env"})
+    ] } : submit({ blocked: results(req).every(r => r.ok === false) }));
+    fs.mkdirSync(env.file("node_modules"));
+    fs.writeFileSync(env.file("node_modules/key"),"keep");
+    fs.writeFileSync(env.file(".env"),"hidden");
+    fs.mkdirSync(env.file(".git"));
+    const { dispatch } = await env.manual(execution);
+    const [a,b] = await Promise.all([1,2].map(i => dispatch({}, i)));
+    assert.deepEqual(a.envelope?.deliverable,{blocked:true});
+    const work = path.join(folder(a),"work");
+    for (const f of [".env",".git"]) assert.ok(!fs.existsSync(path.join(work,f)));
+    fs.symlinkSync(path.join(folder(b),"work"),path.join(work,"escape"),"junction");
+    const ws = new ExecutionRuntime({root:work}).workspace(".");
+    assert.throws(() => ws.read("escape/add.mjs"),/leaves/);
+    await env.coordinator.reviewTask({swarm_id:a.swarm_id,task_id:a.task_id,verdict:"reject"});
+    await accept(env,b);
+    assert.equal(fs.readFileSync(env.file("node_modules/key"),"utf8"),"keep");
+  });
+
+  it("measures concurrent command execution against the shared queue", async t => {
+    for (const isolation of ["shared","task"]) {
+      const env = setup(t, (req,turn) => turn === 1 ? {tool_calls:[use("run_command",{name:"test"})]} :
+        submit({ interval: JSON.parse(results(req)[0].output) }));
+      fs.writeFileSync(env.file("check.mjs"), "const start=Date.now();setTimeout(()=>console.log(JSON.stringify([start,Date.now()])),300)");
+      const {dispatch} = await env.manual({...execution,isolation});
+      const start = Date.now();
+      const tasks = await Promise.all([1,2,1,2].map(i => dispatch({},i)));
+      t.diagnostic(isolation + " 4 tasks on 2 specialists, 300 ms each: " + (Date.now()-start) + " ms");
+      const times = tasks.map(task => (task.envelope!.deliverable as any).interval).sort((a,b) => a[0]-b[0]);
+      assert.equal(times.some(([start],i) => i && start < times[i-1][1]),isolation === "task");
+      for (const task of tasks) await accept(env,task);
+    }
+  });
+
+  it("revises a conflicting batch accept with a fresh copy", async t => {
+    const tasks = ["first","second"].map(objective => ({ specialist_role:"coder", objective, output_spec:"JSON", acceptance:["ok"] }));
+    const env = setup(t, (_,turn,id) => turn === 1 ? { tool_calls:[write("same",id)] } :
+      turn === 3 ? { tool_calls:[write("revised","ok")] } : submit(), { tasks });
+    const run = await env.auto({ init: { ...env.init, limits: { review_batch_size: 2 }, execution } });
+    assert.equal(run.status,"delivered",run.failure_reason ?? "");
+    assert.ok(env.contexts.some(c => c.text.includes("REQUEST: REVIEW_BATCH")));
+    assert.equal(fs.readFileSync(env.file("revised"),"utf8"),"ok");
+  });
 });

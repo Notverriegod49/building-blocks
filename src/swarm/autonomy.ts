@@ -1572,6 +1572,7 @@ function reviewContext(sw: SwarmRecord, task: TaskRecord, review: ReviewCall) {
     round: task.review_rounds + 1,
     max_rounds: sw.limits.max_review_rounds,
     prior_reviews: task.reviews,
+    ...(task.workspace_changes ? { runtime_workspace_changes: task.workspace_changes } : {}),
     // Recorded by the runtime, so the lead can compare claims with actions.
     ...(sw.execution ? { tool_activity: (sw.tool_log ?? [])
       .filter((t) => t.task_id === task.task_id && t.attempt === task.execution_attempts)
@@ -1608,6 +1609,10 @@ async function applyReview(ctx: RunContext, task: TaskRecord, decision: LeadRevi
   };
   // Recording a batch verdict is local. A revision dispatch still needs admission.
   const res = review.batch && decision.verdict !== "revise" ? await record() : await guard.run(sw, record);
+  if (res?.task.status === "revision_requested" && decision.verdict === "accept") {
+    const { team_id, task_id, specialist_role, agent_id } = task;
+    await guard.run(sw, () => coordinator.dispatchTask({ swarm_id: sw.swarm_id, team_id, task_id, specialist_role, agent_id, task: task.spec }));
+  }
   if (res?.escalated) {
     const reason = `Task ${task.task_id} escalated after review: ${res.message}`;
     state.escalations.push({ team_id: teamId, task_id: task.task_id, reason });

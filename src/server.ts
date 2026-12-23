@@ -131,6 +131,7 @@ const PlanInput = z.object({
 const TrustSchema = z.enum(["executable", "executable_or_human"]).optional().describe("Required for every gate. Repeat on resume.");
 const ExecutionSchema = z
   .object({
+    isolation: z.enum(["shared", "task"]).optional(),
     workspace: z.string().describe("Existing directory, relative to the operator's execution root"),
     allow: z.record(z.string(), z.array(z.string())).optional()
       .describe('Tools by role_id, with "*" as the default: fs_list, fs_read, fs_search, fs_write, run_command. Omit for read-only access.'),
@@ -760,6 +761,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     },
     async (args, extra) => {
       try {
+        if (args.checkpoint === false && args.execution?.isolation === "task") throw new Error("Task isolation requires checkpoints.");
         if (args.checkpoint === false && args.checkpoint_path) throw new Error("checkpoint=false conflicts with checkpoint_path");
         const automatic = args.request && !args.swarm_id && !args.checkpoint_path && args.checkpoint !== false ? defaultCheckpoint() : {};
         const init: AutonomyInitOptions = {

@@ -386,6 +386,7 @@ export type ExecutionInput = Omit<SwarmExecution, "allow" | "required_gates"> & 
 
 /** Per-swarm opt-in to the server's operator-configured execution root. */
 export interface SwarmExecution {
+  isolation?: "shared" | "task";
   /** Existing directory, relative to the execution root. */
   workspace: string;
   /** Tool names by role ID. "*" is the default for roles without an entry. */
@@ -590,6 +591,7 @@ export type TaskStatus =
   | "frozen_budget";
 
 export interface ReviewRecord {
+  merge_conflicts?: string[];
   round: number;
   reviewer: string;
   identity?: "asserted" | "runtime";
@@ -623,6 +625,10 @@ export interface ArtifactRecord {
 }
 
 export interface TaskRecord {
+  copy_id?: string;
+  pending_merge?: string;
+  workspace_changes?: { paths: string[]; omitted: number; digest: string; merged_revision?: number };
+  unmerged?: boolean;
   questions?: string[];
   intent_id?: string;
   update_receipts?: string[];
