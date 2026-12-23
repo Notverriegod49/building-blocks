@@ -1,7 +1,8 @@
 import { it } from "node:test";
 import assert from "node:assert/strict";
 import { MockAdapter } from "../src/adapters/index.js";
-import { dollarCap, liveSwarm } from "../scripts/live-swarm.js";
+import { dollarCap, liveSwarm, SCENARIOS } from "../scripts/live-swarm.js";
+import { sha256 } from "../src/tools/workspace.js";
 import type { ToolCall } from "../src/types.js";
 
 const SUBMIT = "__submit_structured_output";
@@ -51,6 +52,35 @@ it("runs both teams in one workspace, reports their messages and checks the resu
   assert.equal(r.contracts.length, 1);
   assert(r.messages.some(m => m.kind === "interface_change" && m.from.startsWith("store")));
   assert(r.dollars > 0 && r.dollars < 3);
+});
+
+it("merges two agents' edits to one file from private copies", async () => {
+  const { files } = SCENARIOS["same-file"];
+  const fixes = [["text.toLowerCase().replace(\" \", \"-\")", "(text.toLowerCase().match(/[a-z0-9]+/g) ?? []).join(\"-\")"],
+    ["Math.round(text.split(\" \").length / 200)", "Math.ceil((text.match(/\\S+/g) ?? []).length / 200)"]];
+  const turns = new Map<string, number>();
+  const adapter = new MockAdapter("mock", (req, _entry, ctx) => {
+    const text = (req.messages[0].content[0] as { text: string }).text;
+    if (ctx.tier === "specialist") {
+      const turn = (turns.get(ctx.task_id!) ?? 0) + 1;
+      turns.set(ctx.task_id!, turn);
+      const [from, to] = fixes[Number(/Fix (\d)/.exec(text)![1])];
+      const content = files["text.mjs"].replace(from, to);
+      return { stop_reason: "tool_use", tool_calls: [turn === 1
+        ? { id: "w", name: "fs_write", input: { path: "text.mjs", content, expected_sha256: sha256(files["text.mjs"]) } }
+        : { id: "s", name: SUBMIT, input: { status: "complete", deliverable: {}, assumptions: [], needs: [], self_check: { passed: true, notes: "" } } }] };
+    }
+    const json = text.includes("REQUEST: PLAN") ? { action: "approve_suggested", rationale: "ok" }
+      : text.includes("REQUEST: REVIEW") ? { verdict: "accept", feedback: [], rationale: "ok" }
+      : ctx.tier === "team_lead" ? { action: "dispatch_tasks", rationale: "ok", tasks: [0, 1].map(i => ({ specialist_role: "text_coder",
+        agent_id: JSON.parse(text.split("# CONTEXT (JSON)\n")[1]).specialists[i].agent_id, objective: `Fix ${i}`, output_spec: "JSON", acceptance: ["ok"] })) }
+      : { action: "deliver", rationale: "ok", gate_results: [] };
+    return { json, text: JSON.stringify(json) };
+  });
+  const r = await liveSwarm(entry, price, 3, adapter, SCENARIOS["same-file"]);
+  assert.equal(r.status, "delivered", r.failure_reason ?? JSON.stringify(r.issues));
+  assert.equal(r.independent_test, "passed");
+  assert.deepEqual(r.tasks.map(t => t.changes?.merged_revision).sort(), [1, 2]);
 });
 
 it("reserves more than any tokenizer could count and keeps the reservation when usage is a guess", async () => {
