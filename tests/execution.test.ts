@@ -919,6 +919,58 @@ describe("isolated task workspaces", () => {
     assert.equal(task.status,"revision_requested");
   });
 
+  it("retries interrupted work from main and retains the new submission on a second resume", async t => {
+    let checkpoint = "";
+    let interrupted!: Buffer;
+    const env = setup(t, (req,turn) => {
+      if (turn === 1) return {tool_calls:[write("file","first attempt")]};
+      if (turn === 2) interrupted = fs.readFileSync(checkpoint);
+      if (turn === 3) return {tool_calls:[write("file","retry")]};
+      return submit({created:results(req)[0].created});
+    });
+    const {dispatch,sw} = await env.manual(execution);
+    checkpoint = sw.checkpoint_path!;
+    const first = await dispatch();
+    fs.writeFileSync(checkpoint,interrupted);
+    const recovered = await env.coordinator.resumeSwarm(checkpoint,{execution});
+    assert.equal(recovered.tasks[first.task_id].status,"failed");
+    assert.ok(!fs.existsSync(folder(first)));
+    env.coordinator.retryInterruptedTask(sw.swarm_id,first.task_id);
+    await env.coordinator.runQueued(sw.swarm_id);
+    const again = await env.coordinator.resumeSwarm(checkpoint,{execution});
+    const retry = again.tasks[first.task_id];
+    assert.deepEqual(retry.envelope?.deliverable,{created:true});
+    assert.ok(retry.copy_id);
+    await accept(env,retry);
+    assert.equal(fs.readFileSync(env.file("file"),"utf8"),"retry");
+  });
+
+  it("drops edits from a failed provider attempt before retry", async t => {
+    const env = setup(t, (req, turn) => {
+      if (turn === 1) return { tool_calls: [write("abandoned","no")] };
+      if (turn === 2) throw Error("retry me");
+      if (turn === 3) return { tool_calls: [write("abandoned","yes")] };
+      return submit({created:results(req)[0].created});
+    });
+    const {dispatch} = await env.manual(execution);
+    const task = await dispatch();
+    assert.deepEqual(task.envelope?.deliverable,{created:true});
+    await accept(env,task);
+    assert.equal(fs.readFileSync(env.file("abandoned"),"utf8"),"yes");
+  });
+
+  it("reports unmerged work on stop and preserves a possibly active command copy", async t => {
+    const env = setup(t, (_,turn) => turn === 1 ? {tool_calls:[write("unmerged","work")]} : submit());
+    const {dispatch,swarm_id} = await env.manual(execution);
+    const task = await dispatch();
+    const dir = folder(task);
+    fs.writeFileSync(path.join(dir,"running"),"");
+    t.after(() => fs.rmSync(dir,{recursive:true,force:true,maxRetries:5}));
+    assert.match(env.coordinator.terminateSwarm(swarm_id).summary,/Unmerged task work/);
+    assert.equal(fs.existsSync(env.file("unmerged")),false);
+    assert.equal(fs.existsSync(path.join(dir,"work","unmerged")),true);
+  });
+
   it("keeps read-only grants and unused workspaces lazy", async t => {
     for (const tools of [["fs_read"],["fs_write"]]) {
       const env = setup(t, (_, turn) => tools[0] === "fs_read" && turn === 1 ? { tool_calls: [use("fs_read",{path:"add.mjs"})] } : submit());
@@ -959,6 +1011,27 @@ describe("isolated task workspaces", () => {
     assert.equal(fs.readFileSync(env.file("a"),"utf8"),"one");
     assert.equal(fs.readFileSync(env.file("b"),"utf8"),"two");
     assert.equal(fs.existsSync(folder(task)),false);
+  });
+
+  it("stops recovery before writing more files if an installed result was changed", async t => {
+    const env = setup(t, (_,turn) => turn === 1 ? { tool_calls: [write("a","one"),write("b","two")] } : submit());
+    const {dispatch,sw} = await env.manual(execution);
+    const task = await dispatch();
+    const proto = TaskCopy.prototype as any;
+    const apply = proto.apply;
+    const crash = t.mock.method(proto,"apply",async function(this: TaskCopy, ...args: any[]) {
+      await apply.call(this,...args);
+      throw Error("crash");
+    });
+    await assert.rejects(accept(env,task),/crash/);
+    crash.mock.restore();
+    fs.writeFileSync(env.file("a"),"outside edit");
+    await assert.rejects(env.coordinator.resumeSwarm(sw.checkpoint_path!, {execution}), /Main changed/);
+    assert.equal(fs.readFileSync(env.file("a"),"utf8"),"outside edit");
+    assert.ok(!fs.existsSync(env.file("b")));
+    fs.writeFileSync(env.file("a"),"one");
+    await env.coordinator.resumeSwarm(sw.checkpoint_path!, {execution});
+    assert.equal(fs.readFileSync(env.file("b"),"utf8"),"two");
   });
 
   it("keeps dependencies outside file tools and unlinks junctions without touching their targets", async t => {

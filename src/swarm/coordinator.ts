@@ -521,6 +521,7 @@ export class SwarmCoordinator {
     if (execution?.isolation === "task" && !checkpoint) throw Error("Task isolation requires a writable checkpoint directory.");
     if (checkpoint) {
       safeCheckpointPath = resolveSafeCheckpointPath(checkpoint);
+      if (execution?.isolation === "task") warnings.push("Task workspace recovery checkpoint: " + checkpointName(safeCheckpointPath));
       fs.mkdirSync(path.dirname(safeCheckpointPath), { recursive: true });
       // The same single-owner lock resumeSwarm uses: an active initializer
       // excludes competing resumers (and vice versa) before the first write.
@@ -1583,7 +1584,7 @@ export class SwarmCoordinator {
     } catch (e) {
       if (sw.final) return this.reconcileLateUsage(sw);
       const err = e as Error & { code?: string; retryable?: boolean };
-      const msg = redactSecrets(err.message);
+      const msg = record.copy_id ? publicError(err) : redactSecrets(err.message);
       record.error = { code: (err.code as never) ?? "unknown", message: msg, retryable: Boolean(err.retryable) };
       record.completed_at = nowIso();
       this.transition(sw, record, "failed");
@@ -1617,10 +1618,6 @@ export class SwarmCoordinator {
     return result;
   }
 
-  /**
-   * Run one specialist tool call. A refusal or failure is returned to the model
-   * as data, so it can correct itself without failing the whole attempt.
-   */
   private readonly copies = new WeakMap<TaskRecord, Promise<TaskCopy>>();
   private readonly merging = new Set<TaskRecord>();
 
@@ -1639,26 +1636,38 @@ export class SwarmCoordinator {
     const pending = this.copies.get(task);
     const runtime = this.executionFor(sw);
     const id = task.copy_id;
-    if (!id || !runtime || task.pending_merge) return;
+    if (!id || !runtime || task.pending_merge) {
+      if (pending && !id) {
+        await pending.catch(() => undefined);
+        if (task.copy_id) await this.releaseCopy(sw, task);
+      }
+      return;
+    }
     this.copies.delete(task);
     delete task.copy_id;
+    task.retired_copy = id;
     const copy = pending && await pending.catch(() => undefined);
     const remove = () => discard(runtime, sw, task, id);
     try {
       if (copy) await copy.ws.exclusive(remove);
       else await remove();
+      if (task.retired_copy === id) delete task.retired_copy;
     } catch { /* Never delete an unverified copy or one with an outstanding command. */ }
-
   }
 
   private finishCopies(sw: SwarmRecord) {
     const tasks = Object.values(sw.tasks);
     const lost = tasks.filter(t => t.unmerged || t.status !== "accepted" && t.copy_id);
-    if (lost.length && sw.final) sw.final.summary += " Unmerged task work discarded or retained for safety: " +
-      lost.slice(0, 20).map(t => t.task_id).join(", ") + " (" + lost.length + " tasks).";
+    if (lost.length && sw.final) {
+      const warning = "Unmerged task work discarded or retained for safety: " +
+        lost.slice(0, 20).map(t => t.task_id).join(", ") + " (" + lost.length + " tasks).";
+      sw.final.summary += " " + warning;
+      getAutonomyState(sw)?.notes.push(warning);
+    }
     for (const task of tasks) if (task.copy_id || this.copies.has(task)) void this.releaseCopy(sw, task);
   }
 
+  /** Return tool refusals as data so the model can correct them within the attempt. */
   private async executeTool(sw: SwarmRecord, task: TaskRecord, agent: AgentInstance, tools: TaskTools, call: ToolCall): Promise<unknown> {
     if (call.name === "peer_update" && tools.defs.some(d => d.name === call.name)) {
       const result = this.sendUpdate(sw, task, call.input);
@@ -1830,12 +1839,12 @@ export class SwarmCoordinator {
     }
 
     if (this.merging.has(task)) throw Error("Task review already in progress.");
-    if (task.pending_merge && (!task.copy_id || params.verdict !== "accept")) throw Error("Resume the interrupted merge first.");
+    if (task.workspace_changes && !task.copy_id) throw Error("Task workspace is missing. Cannot review.");
+    if (task.pending_merge && (!task.copy_id || !task.workspace_changes ||
+        task.reviews.at(-1)?.verdict !== "accept" || params.verdict !== "accept")) {
+      throw Error("Resume the interrupted merge first.");
+    }
     const record = () => {
-      if (task.pending_merge) {
-        verifyAcceptedReview(sw.config, { ...task, status: "accepted" });
-        return;
-      }
       const evidence = reviewEvidence(sw.config, task, (params.reviewer ?? `${team.team_id}_lead`).trim(), runtime);
       task.review_rounds += 1;
       task.reviews.push({
@@ -1848,50 +1857,12 @@ export class SwarmCoordinator {
       this.emit(sw, "review_recorded", { task_id: task.task_id, round: task.review_rounds, verdict: params.verdict, ...evidence });
       sw.phase = "REVIEW";
     };
-    let conflicts: string[] = [];
-    if (params.verdict === "accept" && task.copy_id) {
-      const agent = assignedSpecialist(team, task);
-      if (!agent.tool_allowlist.some(t => t === "fs_write" || t === "run_command"))
-        throw Error("Resume requires the task's write or command grant to merge.");
-      this.merging.add(task);
-      try {
-        if (task.pending_merge) verifyAcceptedReview(sw.config, { ...task, status: "accepted" });
-        const copy = await this.taskCopy(sw, task);
-        const check = () => {
-          this.assertOpen(sw);
-          if (!this.executionFor(sw)) throw Error("Swarm replaced during merge.");
-          if (sw.checkpoint_path) this.assertCheckpointOwnership(sw.checkpoint_path);
-        };
-        conflicts = await copy.main.exclusive(async () => {
-          check();
-          if (Object.values(sw.tasks).some(t => t !== task && t.pending_merge)) throw Error("Resume the interrupted merge first.");
-          const problems = await copy.ws.exclusive(() => copy.merge(task, key => {
-            record();
-            task.pending_merge = key;
-            this.checkpoint(sw);
-          }, check));
-          check();
-          if (!problems.length) {
-            delete task.pending_merge;
-            task.workspace_changes!.merged_revision = sw.workspace_revision = (sw.workspace_revision ?? 0) + 1;
-          }
-          return problems;
-        });
-      } finally { this.merging.delete(task); }
-      if (conflicts.length) {
-        record();
-        task.reviews.at(-1)!.merge_conflicts = conflicts;
-        params = { ...params, verdict: "revise", feedback: [
-          "Merge conflict. Start again from current main and reapply all intended edits.", ...conflicts,
-        ] };
-      }
-    } else record();
-
     let escalated = false;
     let message = "";
     let unblocked: string[] = [];
 
-    if (params.verdict === "accept") {
+    const recovering = Boolean(task.pending_merge);
+    const accept = () => {
       delete task.unmerged;
       this.transition(sw, task, "accepted");
       if (sw.limits.communication !== false && lateChanges(sw, task).length)
@@ -1910,9 +1881,57 @@ export class SwarmCoordinator {
       this.emit(sw, "task_accepted", { task_id: task.task_id, round: task.review_rounds, artifact_version: version });
       unblocked = this.unblockReady(sw);
       // Automatically execute newly unblocked requested tasks in the background.
-      if (unblocked.length > 0) {
+      if (unblocked.length > 0 && !recovering) {
         this.kickPump(sw);
       }
+    };
+
+    let conflicts: string[] = [];
+    const mergingCopy = params.verdict === "accept" && !!task.copy_id;
+    if (mergingCopy) {
+      const agent = assignedSpecialist(team, task);
+      if (!agent.tool_allowlist.some(t => t === "fs_write" || t === "run_command"))
+        throw Error("Resume requires the task's write or command grant to merge.");
+      this.merging.add(task);
+      try {
+        if (task.pending_merge) verifyAcceptedReview(sw.config, { ...task, status: "accepted" });
+        const copy = await this.taskCopy(sw, task);
+        const check = () => {
+          this.assertOpen(sw);
+          if (!this.executionFor(sw)) throw Error("Swarm replaced during merge.");
+          if (sw.checkpoint_path) this.assertCheckpointOwnership(sw.checkpoint_path);
+        };
+        // Scanning private files must not queue behind unrelated merges.
+        const changes = recovering ? undefined : await copy.ws.exclusive(() => copy.changes());
+        conflicts = await copy.main.exclusive(async () => {
+          check();
+          if (Object.values(sw.tasks).some(t => t !== task && t.pending_merge)) throw Error("Resume the interrupted merge first.");
+          const problems = await copy.ws.exclusive(() => copy.merge(task, changes, key => {
+            record();
+            task.pending_merge = key;
+            this.checkpoint(sw);
+          }, check));
+          check();
+          if (!problems.length) {
+            delete task.pending_merge;
+            task.workspace_changes!.merged_revision = sw.workspace_revision = (sw.workspace_revision ?? 0) + 1;
+            accept();
+            this.checkpoint(sw);
+          }
+          return problems;
+        });
+      } finally { this.merging.delete(task); }
+      if (conflicts.length) {
+        record();
+        task.reviews.at(-1)!.merge_conflicts = conflicts;
+        params = { ...params, verdict: "revise", feedback: [
+          "Merge conflict. Start again from current main and reapply all intended edits.", ...conflicts,
+        ] };
+      }
+    } else record();
+
+    if (params.verdict === "accept") {
+      if (!mergingCopy) accept();
     } else if (params.verdict === "revise") {
       if (task.review_rounds >= sw.limits.max_review_rounds) {
         this.transition(sw, task, "rejected");
@@ -1951,8 +1970,10 @@ export class SwarmCoordinator {
 
     if (conflicts.length) message = "Merge conflict. " + message;
     if (escalated && task.copy_id) task.unmerged = true;
-    task.updated_at = nowIso();
-    this.checkpoint(sw);
+    if (!mergingCopy || conflicts.length) {
+      task.updated_at = nowIso();
+      this.checkpoint(sw);
+    }
     if (task.copy_id && (escalated || params.verdict === "accept")) await this.releaseCopy(sw, task);
 
     return {
@@ -2149,6 +2170,7 @@ export class SwarmCoordinator {
   retryInterruptedTask(swarmId: string, taskId: string): { task: TaskRecord; retried: boolean; reason?: string } {
     const sw = this.getSwarm(swarmId);
     this.assertOpen(sw);
+    if (sw.execution?.isolation === "task") this.assertExecutionAuthorized(sw);
     const task = sw.tasks[taskId];
     if (!task) throw new Error(`Unknown task_id "${taskId}".`);
     if (!isInterruptedTask(task)) {
@@ -2915,7 +2937,7 @@ export class SwarmCoordinator {
       contracts_count: Object.keys(sw.blackboard.contracts).length,
       messages_count: sw.blackboard.messages.length,
       mailbox_pending: sw.blackboard.messages.filter((m) => !m.consumed_by).length,
-      ...(sw.execution ? { execution: { workspace: sw.execution.workspace, authorized: !this.executionLocked(sw), tool_calls: sw.tool_log?.length ?? 0, gate_evidence: sw.gate_evidence ?? {} } } : {}),
+      ...(sw.execution ? { execution: { workspace: sw.execution.workspace, ...(sw.execution.isolation ? { isolation: sw.execution.isolation } : {}), authorized: !this.executionLocked(sw), tool_calls: sw.tool_log?.length ?? 0, gate_evidence: sw.gate_evidence ?? {} } } : {}),
       artifacts_count: Object.keys(sw.artifacts ?? {}).length,
       updated_at: sw.updated_at,
     };
@@ -3012,6 +3034,8 @@ export class SwarmCoordinator {
         trackSecretEnvVar(entry.api_key_env);
       }
       // Its loop would go on making decisions against the replaced record.
+      if (Object.values(this.swarms.get(sw.swarm_id)?.tasks ?? {}).some(t => this.merging.has(t)))
+        throw Error("Wait for the current workspace merge to finish before resuming.");
       if (this.autonomousOwners.has(sw.swarm_id) || this.activeRuns.has(sw.swarm_id)) {
         throw new Error("This swarm has an autonomous run in progress on this server. Wait for it or cancel its job before resuming.");
       }
@@ -3058,10 +3082,14 @@ export class SwarmCoordinator {
     });
     if (opts?.execution && sw.execution?.isolation === "task") {
       for (const task of Object.values(sw.tasks)) {
+        if (task.retired_copy && task.retired_copy !== task.copy_id) {
+          await discard(this.execution!, sw, task, task.retired_copy).catch(() => undefined);
+          delete task.retired_copy;
+        }
         if (task.pending_merge) {
           if (!task.copy_id || sw.final || task.reviews.at(-1)?.verdict !== "accept") throw Error("Invalid pending merge.");
           await this.reviewTask({ swarm_id: sw.swarm_id, task_id: task.task_id, verdict: "accept" });
-        } else if (task.copy_id && (sw.final || task.status === "accepted" || task.status === "rejected" || task.interrupted_at)) {
+        } else if (task.copy_id && (sw.final || task.status === "accepted" || task.status === "rejected" || isInterruptedTask(task))) {
           await this.releaseCopy(sw, task);
         }
       }

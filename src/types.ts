@@ -626,6 +626,7 @@ export interface ArtifactRecord {
 
 export interface TaskRecord {
   copy_id?: string;
+  retired_copy?: string;
   pending_merge?: string;
   workspace_changes?: { paths: string[]; omitted: number; digest: string; merged_revision?: number };
   unmerged?: boolean;

@@ -39,6 +39,9 @@ export function isProtected(name: string): boolean {
   return lower === ".git" || (/^\.env(\..+)?$/.test(lower) && !/\.(example|sample|template)$/.test(lower));
 }
 
+export const excludedFromCopy = (name: string) =>
+  isProtected(name) || /^(node_modules|\.env(\..*)?|\.building-blocks-checkpoints)$/i.test(name);
+
 const protectedPath = (root: string, real: string) => path.relative(root, real).split(path.sep).some(isProtected);
 
 /** Syntax check shared by plan validation and execution. Returns normalized segments. */
@@ -82,7 +85,9 @@ export class Workspace {
 
   /** Resolve a path and check where it really lands, following links and Windows short names. */
   private resolve(input: string): string {
-    const target = path.join(this.root, ...relativeSegments(input));
+    const segments = relativeSegments(input);
+    if (this.isolated && segments.some(excludedFromCopy)) throw Error("Path is excluded from task workspaces.");
+    const target = path.join(this.root, ...segments);
     let existing = target;
     while (!fs.lstatSync(existing, { throwIfNoEntry: false })) existing = path.dirname(existing);
     let real: string;
@@ -151,7 +156,7 @@ export class Workspace {
   private *walk(dir: string, recursive: boolean): Generator<{ file: string; directory: boolean }> {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       // Links are listed by neither tool. Reading one directly still goes through resolve().
-      if (!(entry.isFile() || entry.isDirectory()) || isProtected(entry.name)) continue;
+      if (!(entry.isFile() || entry.isDirectory()) || (this.isolated ? excludedFromCopy(entry.name) : isProtected(entry.name))) continue;
       const file = path.join(dir, entry.name);
       yield { file, directory: entry.isDirectory() };
       if (recursive && entry.isDirectory() && !SKIPPED_DIRS.has(entry.name)) yield* this.walk(file, true);
