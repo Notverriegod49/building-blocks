@@ -2112,20 +2112,23 @@ function commandRuns(sw: SwarmRecord, tasks: TaskRecord[]) {
   const ids = new Set(tasks.map(t => t.task_id)), log = sw.tool_log ?? [];
   const isolated = sw.execution?.isolation === "task";
   const last = new Map<string, number>();
+  // Private copies differ, so a pass in one says nothing about a failure in another.
+  const key = (e: typeof log[number]) => JSON.stringify([isolated && e.task_id, e.detail.command, [...(e.detail.files as string[] ?? [])].sort()]);
   log.forEach((e, i) => {
     if (e.tool !== "run_command" || !e.detail.command || !ids.has(e.task_id)) return;
     // A failed attempt's private copy is gone, and so is what its tests proved.
     if (i < (sw.tasks[e.task_id].discarded_log ?? 0)) return;
-    last.set(JSON.stringify([e.detail.command, [...(e.detail.files as string[] ?? [])].sort()]), i);
+    last.set(key(e), i);
   });
   const later = (i: number) => {
     const rest = log.slice(i + 1).filter(e => !isolated || e.task_id === log[i].task_id);
     if (rest.some(e => (e.ok && e.tool === "fs_write") || (e.detail.paths as unknown[] | undefined)?.length || e.detail.omitted)) return { files_changed_since: true };
     // Without tracking, nobody knows what another command did.
-    return rest.some(e => e.tool === "run_command" && !e.detail.paths && e.detail.command !== log[i].detail.command) ? { other_commands_since: true } : {};
+    return rest.some(e => e.tool === "run_command" && !e.detail.paths && key(e) !== key(log[i])) ? { other_commands_since: true } : {};
   };
   const names = (files: string[]) => files.length > 10 ? [...files.slice(0, 10), `+${files.length - 10} more`] : files;
-  const runs = [...last].sort((a, b) => b[1] - a[1]).slice(0, MAX_COMMAND_RUNS).map(([, i]) => ({
+  // Failures first, so the limit can't hide one.
+  const runs = [...last].sort((a, b) => Number(log[a[1]].ok) - Number(log[b[1]].ok) || b[1] - a[1]).slice(0, MAX_COMMAND_RUNS).map(([, i]) => ({
     command: log[i].detail.command, ...(log[i].detail.files ? { only_files: names(log[i].detail.files as string[]) } : {}), passed: log[i].ok, exit_code: log[i].detail.exit_code,
     // The end holds the totals of most test runners.
     untrusted_output: String(log[i].detail.output ?? "").trim().slice(-600),

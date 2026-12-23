@@ -141,7 +141,7 @@ A lead reviewing a task gets a diff of the files the author wrote, next to the a
 Before it delivers an autonomous run, the orchestrator gets what the server recorded, next to what the authors reported:
 
 - The files each accepted task wrote, up to eight per task. Files that a command changed are included with separate task workspaces or a combined review.
-- The last run of up to six commands by accepted tasks: exit code, the last 600 characters of output, and whether files changed afterwards. If another command ran later and the server didn't track what it changed, the entry says that. With separate task workspaces the runs happened before merging, which the entry also says, and runs from a failed attempt are left out.
+- The last run of up to six commands by accepted tasks, failed ones first: exit code, the last 600 characters of output, and whether files changed afterwards. If another command ran later and the server didn't track what it changed, the entry says that. With separate task workspaces the runs happened before merging, which the entry also says, and runs from a failed attempt are left out.
 
 It doesn't replace [gate checks](#executable-gates), which run again on the final workspace. Private tasks are left out.
 

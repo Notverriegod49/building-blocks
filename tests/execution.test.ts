@@ -225,6 +225,31 @@ describe("autonomous work with executable gates", () => {
     }
   });
 
+  it("keeps runs on different files apart, however many files there are", async (t) => {
+    const names = Array.from({ length: 26 }, (_, i) => `f${String(i).padStart(2, "0")}.txt`), base = names.slice(0, 24);
+    const show = (files: string[]) => use("run_command", { name: "show", files });
+    const env = setup(t, (_, turn) => turn === 1 ? { tool_calls: [show([...base, names[24]]), show([...base, names[25]])] } : submit());
+    for (const name of names) fs.writeFileSync(env.file(name), "");
+    fs.writeFileSync(env.file("add.mjs"), FIXED);
+    const { coordinator } = createBuildingBlocksServer({ adapters: env.registry, execution: { root: env.root, commands: {
+      show: { argv: [process.execPath, "-e", "0", "--"], accepts_files: true }, test: { argv: [process.execPath, "check.mjs"] } } } });
+    coordinator.profiles.register(profile());
+    const run = await runAutonomousSwarm(coordinator, { request: "coding", profile_hint: "coding", complexity: "M", init: env.init });
+    assert.equal(run.status, "delivered", run.failure_reason ?? "");
+    const { command_runs } = env.contexts.find((c) => c.text.includes("REQUEST: INTEGRATE")).context;
+    assert.deepEqual(command_runs.map((r: any) => [r.only_files.length, r.only_files.at(-1), r.other_commands_since]), [[11, "+15 more", undefined], [11, "+15 more", true]]);
+  });
+
+  it("shows a failure in one private copy next to a pass in another", async (t) => {
+    const env = setup(t, (req, turn) => turn === 1
+      ? { tool_calls: [...(JSON.stringify(req.messages).includes("Fix add") ? [use("fs_write", { path: "add.mjs", edits: [{ find: "a - b", replace: "a + b" }] })] : []), use("run_command", { name: "test" })] }
+      : submit(), { tasks: ["Fix add", "Look around"].map((objective) => ({ specialist_role: "coder", objective, output_spec: "JSON", acceptance: ["fixed"] })) });
+    const run = await env.auto({ init: { ...env.init, execution: { ...env.init.execution, isolation: "task" } } });
+    assert.equal(run.status, "delivered", run.failure_reason ?? "");
+    const { command_runs } = env.contexts.find((c) => c.text.includes("REQUEST: INTEGRATE")).context;
+    assert.deepEqual(command_runs.map((r: any) => r.passed), [false, true]);
+  });
+
   it("leaves out what a discarded private copy proved", async (t) => {
     const env = setup(t, (_, turn) => {
       if (turn === 1) return { tool_calls: [use("run_command", { name: "test" })] };
