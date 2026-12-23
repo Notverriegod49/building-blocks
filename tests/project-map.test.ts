@@ -104,6 +104,22 @@ describe("project map", () => {
     assert.deepEqual(Object.keys(map.code!), ["own.ts"]);
   });
 
+  it("never reads through a link, and keeps line numbers after a removed key", async t => {
+    const pem = ["-----BEGIN PRIVATE KEY-----", "a".repeat(64), "b".repeat(64), "-----END PRIVATE KEY-----"].join("\n");
+    const ws = project(t, { "keys.ts": "const pem = `" + pem + "`;\nexport function afterKey() {}\n", "real/code.ts": "export const code = 1;", "binary.ts": "x\0" });
+    const map = await projectMap(ws, "keys after", 3000, 3000);
+    assert.deepEqual(map.code!["keys.ts"], ["1: const pem = `[REDACTED]", "5: export function afterKey() {}"]);
+    fs.symlinkSync(path.join(ws.root, "real"), path.join(ws.root, "swapped"), "junction");
+    assert.throws(() => ws.readForMap("swapped/code.ts", 1000), /Links are left out/);
+    assert.deepEqual(ws.readForMap("binary.ts", 1000), { text: "", bytes: 2 });
+  });
+
+  it("orders files by path alone for planners who may not see code", async t => {
+    const ws = project(t, { "aa/plain.ts": "export const x1y = 1;", "zz/plain.ts": "export function billing() {}" });
+    assert.deepEqual(Object.keys((await projectMap(ws, "billing", 3000, 3000)).files), ["zz", "aa"]);
+    assert.deepEqual(Object.keys((await projectMap(ws, "billing", 3000)).files), ["aa", "zz"]);
+  });
+
   it("reads no contents while the workspace is in use, and limits a shared scan", async t => {
     const files: Record<string, string> = {};
     for (let i = 0; i < 1_100; i++) files[`${i % 3}/f${i}.ts`] = `export const word${"abc"[i % 3]} = 1;`;

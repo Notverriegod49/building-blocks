@@ -1,6 +1,6 @@
 import { InvalidDecision } from "../decision-errors.js";
 import type { JSONSchema, SwarmRecord, TaskRecord } from "../types.js";
-import { redactData, redactSecrets } from "../security.js";
+import { redactData, redactSecrets, redactSource } from "../security.js";
 import { sha256, type Workspace } from "../tools/workspace.js";
 
 export const passes = ["correctness", "security", "tests", "consistency"] as const;
@@ -172,7 +172,7 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
         const owner = sw.tasks[task_id];
         if (owner?.status !== "accepted") { skip("Unaccepted owner: " + file); continue; }
         try {
-          add({ file, task_id, team: owner.team_id, text: redactSecrets(ws.readForCheck(file).text) });
+          add({ file, task_id, team: owner.team_id, text: redactSource(ws.readForCheck(file).text) });
         } catch { skip("Unreadable: " + file); }
       }
       if (!owners.size) skip("No tracked writes");

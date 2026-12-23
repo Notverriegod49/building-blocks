@@ -1,5 +1,5 @@
 import { setImmediate } from "node:timers/promises";
-import { redactSecrets } from "../security.js";
+import { redactSource } from "../security.js";
 import type { SwarmRecord } from "../types.js";
 import type { Workspace } from "../tools/workspace.js";
 import { declarations } from "./change-review.js";
@@ -66,7 +66,7 @@ async function readCode(ws: Workspace, found: Scan, files: MapFile[]) {
     try {
       const source = ws.readForMap(row.file, MAX_BYTES);
       found.bytes -= source.bytes;
-      const text = redactSecrets(source.text);
+      const text = redactSource(source.text);
       row.code = declarations({ file: row.file, text });
       row.words = terms(row.code.map(d => d.name).join(" "));
     } catch { /* Binary, too large or just removed. Its name is still listed. */ }
@@ -74,31 +74,34 @@ async function readCode(ws: Workspace, found: Scan, files: MapFile[]) {
 }
 
 /** The topic's words that some file uses. Rarer words weigh more. */
-function weigh(files: MapFile[], topic: string) {
+function weigh(files: MapFile[], topic: string, names: boolean) {
   return new Map([...terms(topic)].flatMap(word => {
-    const uses = files.filter(f => f.path.has(word) || f.words.has(word)).length;
+    const uses = files.filter(f => f.path.has(word) || (names && f.words.has(word))).length;
     return uses ? [[word, Math.log(1 + files.length / uses)] as const] : [];
   }));
 }
 
-/** Files ordered by how many of the topic's rarer words they mention. Files without any come last. */
-function rank(files: MapFile[], wanted: Map<string, number>) {
-  return files.map(row => ({ row, score: [...wanted].reduce((sum, [word, weight]) =>
-    sum + (row.path.has(word) ? 2 * weight : 0) + (row.words.has(word) ? weight : 0), 0) * (TEST.test(row.file) ? 0.2 : 1) }))
+/**
+ * Files ordered by how many of the topic's rarer words they mention. Files without any come last.
+ * A planner who may not see code gets an order that depends on paths alone.
+ */
+function rank(files: MapFile[], topic: string, names: boolean) {
+  const wanted = weigh(files, topic, names);
+  const ranked = files.map(row => ({ row, score: [...wanted].reduce((sum, [word, weight]) =>
+    sum + (row.path.has(word) ? 2 * weight : 0) + (names && row.words.has(word) ? weight : 0), 0) * (TEST.test(row.file) ? 0.2 : 1) }))
     .sort((a, b) => b.score - a.score);
+  return { wanted, ranked };
 }
 
 const folder = (file: string) => file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : ".";
 
 export async function projectMap(ws: Workspace, topic: string, fileRoom: number, codeRoom = 0): Promise<ProjectMap> {
   const found = scan(ws);
-  let wanted = weigh(found.files, topic);
-  let ranked = rank(found.files, wanted);
+  let { wanted, ranked } = rank(found.files, topic, false);
   if (codeRoom) {
     // Paths decide which files are worth reading in a large project. Their names then refine the order.
     await readCode(ws, found, ranked.map(r => r.row));
-    wanted = weigh(found.files, topic);
-    ranked = rank(found.files, wanted);
+    ({ wanted, ranked } = rank(found.files, topic, true));
   }
   const folders = new Map<string, string[]>();
   for (const { row } of ranked) {

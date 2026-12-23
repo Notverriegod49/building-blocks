@@ -132,13 +132,13 @@ export class Workspace {
     }
   }
 
-  private load(input: string, max?: number, oneName?: boolean): { target: string; data: Buffer; text: string } {
+  private load(input: string): { target: string; data: Buffer; text: string } {
     const target = this.resolve(input);
     const stat = fs.statSync(target, { throwIfNoEntry: false });
     if (!stat) throw new Error(`File "${input}" does not exist.`);
     // Opening a directory reports a different error on each platform.
     if (!stat.isFile()) throw new Error(`"${input}" is not a file.`);
-    const data = this.readRegular(target, input, max, oneName);
+    const data = this.readRegular(target, input);
     if (data.includes(0)) throw new Error(`File "${input}" is binary.`);
     return { target, data, text: data.toString("utf8") };
   }
@@ -158,10 +158,17 @@ export class Workspace {
     return { text, sha256: sha256(data) };
   }
 
-  /** Contents for a map, without redaction. Refuses hard links, whose other name may be outside the workspace. */
+  /**
+   * Contents of a path from files(), without redaction. Refuses links, including
+   * hard links, because the file's other name may be outside the workspace.
+   * Binary files come back empty, with their size.
+   */
   readForMap(input: string, max: number) {
-    const { data, text } = this.load(input, max, true);
-    return { text, bytes: data.length };
+    const target = path.join(this.root, ...relativeSegments(input));
+    if (this.resolve(input) !== target) throw new Error("Links are left out of the map.");
+    const data = this.readRegular(target, input, max, true);
+    if (fs.realpathSync.native(target) !== target) throw new Error("Links are left out of the map.");
+    return { text: data.includes(0) ? "" : data.toString("utf8"), bytes: data.length };
   }
 
   private *walk(dir: string, recursive: boolean): Generator<{ file: string; directory: boolean }> {
