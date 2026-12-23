@@ -82,6 +82,7 @@ it("merges two agents' edits to one file from private copies", async () => {
   assert.equal(r.independent_test, "passed");
   assert.deepEqual(r.tasks.map(t => t.changes?.merged_revision).sort(), [1, 2]);
   assert.equal(r.pull_request?.problem, undefined);
+  assert.equal(r.pull_request?.title, "Fix both functions in text.mjs so they match their comments");
   assert.match(r.branch_log!, /^text: 2 accepted tasks[\s\S]*text\.mjs/);
 });
 
