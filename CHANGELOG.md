@@ -6,7 +6,7 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ### Added
 
-- [Separate task workspaces](docs/execution.md#separate-task-workspaces) with `execution.isolation: "task"`. Commands run in parallel. Accepted changes merge before dependent tasks start. Conflicts return to the author. Shared execution remains the default.
+- [Separate task workspaces](docs/execution.md#separate-task-workspaces) with `execution.isolation: "task"`. Commands run in parallel. Accepted changes merge before dependent tasks start. Conflicts return to the author. Reviewers see a bounded diff, and ignored build output stays out of the merge. Shared execution remains the default.
 
 - [Verified human approvals](docs/approvals.md) for manual and autonomous delivery. Set `BUILDING_BLOCKS_APPROVERS` to require signatures.
 

@@ -70,7 +70,11 @@ A specialist with write or command access gets a copy on its first workspace cal
 - The top-level `node_modules` is linked for commands. File tools cannot follow it. Install dependencies beforehand. Commands can change shared dependencies, other tasks and main with your user permissions. **This is not a sandbox.** Private routing does not keep merged files secret from other workspace users.
 - The server uses `bb-task-<uuid>` directories in the OS temporary directory, outside the execution root. Keep them and the checkpoint on the same host until recovery finishes. Base files use content hashes and copy-on-write where supported. Budget disk space for each active copy, base and staged changes.
 
-Reviewers get up to 64 changed paths from the runtime, including command edits and deletions. The server compares the submitted files with their base and current main under the main lock. It skips identical results. For concurrent UTF-8 edits it runs standalone `git merge-file` with fixed arguments and user configuration disabled. Git must be on PATH for these merges. This preserves line endings and needs no repository.
+Reviewers get up to 64 changed paths from the runtime, including command edits and deletions, and a diff of those files. The diff has secrets removed and stops at 8,000 characters, with a note of how much was cut. Files over 256 KB appear by hash. It needs Git on PATH.
+
+Build output stays in the copy. Files matched by main's `.gitignore` files and reports written by command checks aren't merged. Reviewers see them under `not_merged`. A file you track despite an ignore rule is also left out, so add a `!` exception for it. Without Git on PATH, ignore rules don't apply.
+
+The server compares the submitted files with their base and current main under the main lock. It skips identical results. For concurrent UTF-8 edits it runs standalone `git merge-file` with fixed arguments and user configuration disabled. Git must be on PATH for these merges. This preserves line endings and needs no repository.
 
 Any conflict stops the whole plan before installation. Overlapping edits, competing binary edits, different creations and delete versus edit go back to the author. The review keeps its original verdict and lists up to 12 conflicts in `merge_conflicts`. The author must reapply **all** intended edits to a fresh copy. The normal review limit and escalation apply.
 

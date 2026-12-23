@@ -628,7 +628,8 @@ export interface TaskRecord {
   copy_id?: string;
   retired_copy?: string;
   pending_merge?: string;
-  workspace_changes?: { paths: string[]; omitted: number; digest: string; merged_revision?: number };
+  workspace_changes?: { paths: string[]; omitted: number; digest: string; merged_revision?: number;
+    not_merged?: { count: number; paths: string[] }; untrusted_diff?: string };
   unmerged?: boolean;
   questions?: string[];
   intent_id?: string;

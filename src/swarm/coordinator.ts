@@ -1914,6 +1914,7 @@ export class SwarmCoordinator {
           check();
           if (!problems.length) {
             delete task.pending_merge;
+            delete task.workspace_changes!.untrusted_diff; // Only reviewers need it.
             task.workspace_changes!.merged_revision = sw.workspace_revision = (sw.workspace_revision ?? 0) + 1;
             accept();
             this.checkpoint(sw);

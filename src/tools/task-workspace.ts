@@ -16,6 +16,7 @@ const exists = async (file: string) => fs.lstat(file).catch(e => {
   if (e.code !== "ENOENT") throw e;
   return undefined;
 });
+const MAX_PATHS = 64, MAX_DIFF_CHARS = 8000, MAX_DIFFED_FILE = 256 * 1024;
 const durable = { flag: "wx", flush: true } as const;
 
 // Yield between chunks even for a single large binary.
@@ -100,6 +101,26 @@ async function scan(root: string, copy?: string): Promise<Index> {
   return files;
 }
 
+/**
+ * Run git with fixed arguments and no user, system or repository settings.
+ * cwd must hold no agent files, because Windows looks there for the program.
+ */
+function git(cwd: string, args: string[], input = "") {
+  return new Promise<{ code: number; out: Buffer }>((resolve, reject) => {
+    const child = execFile("git", args, {
+      cwd, encoding: "buffer", windowsHide: true, timeout: 30000, maxBuffer: MAX_SNAPSHOT_BYTES,
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null", GIT_CEILING_DIRECTORIES: cwd },
+    }, (err, out) => {
+      if (!err) return resolve({ code: 0, out });
+      if (typeof err.code === "number" && err.code > 0 && err.code < 128) return resolve({ code: err.code, out });
+      reject(Error("Merging concurrent edits requires git on PATH."));
+    });
+    child.stdin?.on("error", () => undefined);
+    child.stdin?.end(input);
+  });
+}
+
 // Git's standalone line merge preserves bytes, including CRLF and an absent final newline.
 // Only fixed names and flags reach git. No repository, ambient Git environment or shell.
 async function mergeText(dir: string, main: Buffer, base: Buffer, task: Buffer) {
@@ -107,21 +128,10 @@ async function mergeText(dir: string, main: Buffer, base: Buffer, task: Buffer) 
   const cwd = await fs.mkdtemp(path.join(dir, "lines-"));
   try {
     await Promise.all([main, base, task].map((b, i) => fs.writeFile(path.join(cwd, String(i)), b)));
-    return await new Promise<Buffer | string>((resolve, reject) => {
-      execFile("git", ["merge-file", "-p", "--diff3", "0", "1", "2"], {
-        cwd, encoding: "buffer", windowsHide: true, timeout: 30000, maxBuffer: MAX_SNAPSHOT_BYTES,
-        env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_CONFIG_NOSYSTEM: "1",
-          GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null", GIT_CEILING_DIRECTORIES: dir },
-      }, (err, out) => {
-        if (!err) return resolve(out);
-        if (typeof err.code !== "number" || err.code < 1 || err.code > 127)
-          return reject(Error("Three-way text merge requires git merge-file on PATH."));
-        const preview = out.subarray(0, 1024 * 1024).toString();
-        const line = preview.split("\n").findIndex(s => s === "<<<<<<< 0") + 1;
-        if (!line) return resolve("overlapping edits beyond preview");
-        resolve("overlapping edits near line " + Math.max(1, line));
-      });
-    });
+    const { code, out } = await git(cwd, ["merge-file", "-p", "--diff3", "0", "1", "2"]);
+    if (!code) return out;
+    const line = out.subarray(0, 1024 * 1024).toString().split("\n").findIndex(s => s === "<<<<<<< 0") + 1;
+    return line ? "overlapping edits near line " + line : "overlapping edits beyond preview";
   } finally { await fs.rm(cwd, { recursive: true, force: true }); }
 }
 
@@ -138,7 +148,7 @@ function owner(sw: SwarmRecord, task: TaskRecord, main: Workspace) {
 
 export class TaskCopy {
   readonly ws: Workspace;
-  private constructor(private dir: string, readonly main: Workspace, runtime: ExecutionRuntime) {
+  private constructor(private dir: string, readonly main: Workspace, runtime: ExecutionRuntime, private reports: string[]) {
     this.ws = new Workspace(path.join(dir, "work"), runtime.commands, true);
   }
 
@@ -146,7 +156,9 @@ export class TaskCopy {
     const main = runtime.workspace(sw.execution!.workspace);
     const id = task.copy_id ?? randomUUID();
     const dir = await directory(runtime, id);
-    const copy = new TaskCopy(dir, main, runtime);
+    const copy = new TaskCopy(dir, main, runtime,
+      // Every check writes its own report, so a task's copy of one is never work.
+      (sw.blackboard.plan?.gates ?? []).flatMap(g => g.check?.type === "command" && g.check.report ? [relativeSegments(g.check.report.path).join("/")] : []));
     if (!task.copy_id) {
       await fs.mkdir(dir, { mode: 0o700 });
       await fs.writeFile(path.join(dir, "owner"), owner(sw, task, main), durable);
@@ -167,18 +179,61 @@ export class TaskCopy {
     return copy;
   }
 
+  /** Paths that main's own .gitignore files exclude, such as coverage and build output. Needs no repository. */
+  private async ignored(paths: string[]): Promise<Set<string>> {
+    if (!paths.length) return new Set();
+    const repo = path.join(this.dir, "ignore.git");
+    try {
+      if (!await exists(repo)) await git(this.dir, ["init", "-q", "--bare", "--template=", repo]);
+      const { out } = await git(this.dir, ["--git-dir=" + repo, "--work-tree=" + this.main.root, "-c", "core.excludesFile=", "-C", this.main.root,
+        "check-ignore", "--no-index", "-z", "--stdin"], paths.join("\0") + "\0");
+      return new Set(out.toString().split("\0").filter(Boolean));
+    } catch { return new Set(); } // Without git, every changed file merges.
+  }
+
+  /** What reviewers read. Bounded, and never used for the merge itself. */
+  private async diff({ base, current, paths }: { base: Index; current: Index; paths: string[] }) {
+    const cwd = await fs.mkdtemp(path.join(this.dir, "diff-"));
+    try {
+      const put = async (side: string, file: string, source: string, hash: string) => {
+        const data = await regular(source, hash);
+        const dest = path.join(cwd, side, file);
+        await fs.mkdir(path.dirname(dest), { recursive: true });
+        await fs.writeFile(dest, data.length > MAX_DIFFED_FILE ? "(file too large to show)\n" + hash + "\n" : data);
+      };
+      await Promise.all(["before", "after"].map(side => fs.mkdir(path.join(cwd, side))));
+      for (const file of paths.slice(0, MAX_PATHS)) {
+        const [old, now] = [base.get(file), current.get(file)];
+        if (old) await put("before", file, path.join(this.dir, old), old);
+        if (now) await put("after", file, path.join(this.ws.root, file), now);
+      }
+      const { out } = await git(cwd, ["diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "--no-prefix", "before", "after"]);
+      const text = redactSecrets(out.toString());
+      return text.length > MAX_DIFF_CHARS ? text.slice(0, MAX_DIFF_CHARS) + "\n(diff cut, " + (text.length - MAX_DIFF_CHARS) + " more characters)" : text;
+    } catch { return undefined; }
+    finally { await fs.rm(cwd, { recursive: true, force: true, maxRetries: 3 }); }
+  }
+
   async changes() {
     const base: Index = new Map(JSON.parse((await regular(path.join(this.dir, "base"))).toString()));
     for (const hash of base.values()) if (!/^[a-f0-9]{64}$/.test(hash)) throw Error("Invalid base hash.");
     const current = await scan(this.ws.root);
-    const paths = [...new Set([...base.keys(), ...current.keys()])].filter(p => base.get(p) !== current.get(p)).sort();
+    const changed = [...new Set([...base.keys(), ...current.keys()])].filter(p => base.get(p) !== current.get(p)).sort();
+    const skip = await this.ignored(changed);
+    for (const file of this.reports) skip.add(file);
+    const paths = changed.filter(p => !skip.has(p));
+    const ignored = changed.filter(p => skip.has(p));
     const digest = sha256(JSON.stringify(paths.map(p => [p, base.get(p), current.get(p)])));
-    return { base, current, paths, digest };
+    return { base, current, paths, ignored, digest };
   }
 
   async summary() {
-    const { paths, digest } = await this.changes();
-    return { paths: paths.slice(0, 64).map(p => redactSecrets(p).slice(0, 240)), omitted: Math.max(0, paths.length - 64), digest };
+    const changes = await this.changes();
+    const { paths, ignored, digest } = changes;
+    const show = (list: string[], max: number) => list.slice(0, max).map(p => redactSecrets(p).slice(0, 240));
+    return { paths: show(paths, MAX_PATHS), omitted: Math.max(0, paths.length - MAX_PATHS), digest,
+      ...(ignored.length ? { not_merged: { count: ignored.length, paths: show(ignored, 8) } } : {}),
+      untrusted_diff: paths.length ? await this.diff(changes) : undefined };
   }
 
   /** The caller holds main.exclusive throughout planning and installation. */
