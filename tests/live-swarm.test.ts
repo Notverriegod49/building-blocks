@@ -78,7 +78,7 @@ it("merges two agents' edits to one file from private copies", async () => {
   const fixes = [["text.toLowerCase().replace(\" \", \"-\")", "(text.toLowerCase().match(/[a-z0-9]+/g) ?? []).join(\"-\")"],
     ["Math.round(text.split(\" \").length / 200)", "Math.ceil((text.match(/\\S+/g) ?? []).length / 200)"]];
   const turns = new Map<string, number>();
-  let coder = "";
+  let coder = "", integrate = "";
   const adapter = new MockAdapter("mock", (req, _entry, ctx) => {
     const text = (req.messages[0].content[0] as { text: string }).text;
     if (ctx.tier === "specialist") {
@@ -91,6 +91,7 @@ it("merges two agents' edits to one file from private copies", async () => {
         ? { id: "w", name: "fs_write", input: { path: "text.mjs", content, expected_sha256: sha256(files["text.mjs"]) } }
         : { id: "s", name: SUBMIT, input: { status: "complete", deliverable: {}, assumptions: [], needs: [], self_check: { passed: true, notes: "" } } }] };
     }
+    if (text.includes("REQUEST: INTEGRATE")) integrate = text;
     const json = text.includes("REQUEST: PLAN") ? { action: "approve_suggested", rationale: "ok" }
       : text.includes("REQUEST: REVIEW") ? { verdict: "accept", feedback: [], rationale: "ok" }
       : ctx.tier === "team_lead" ? { action: "dispatch_tasks", rationale: "ok", tasks: [0, 1].map(i => ({ specialist_role: "text_coder",
@@ -104,6 +105,7 @@ it("merges two agents' edits to one file from private copies", async () => {
   assert.deepEqual(r.tasks.map(t => t.changes?.merged_revision).sort(), [1, 2]);
   assert.equal(r.pull_request?.problem, undefined);
   assert.match(r.pull_request!.body!, /## Summary\n\nBoth fixed\./);
+  assert.match(integrate, /"accepted_work":\[\{"team_id":"text","objective":"Fix 0","files":\["text\.mjs"\]\}/);
   assert.match(coder, /private copy/);
   assert.doesNotMatch(coder, /may share this workspace/);
   assert.equal(r.pull_request?.title, "Fix both functions in text.mjs so they match their comments");

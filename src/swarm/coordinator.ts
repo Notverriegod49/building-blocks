@@ -45,8 +45,7 @@ import type {
 import type { AdapterRegistry, InheritAdapter } from "../adapters/index.js";
 import { ProfileRegistry } from "../profiles/registry.js";
 import {
-  ENVELOPE_WITH_UPDATES,
-  SPECIALIST_ENVELOPE_SCHEMA,
+  envelopeSchema,
   assembleOrchestratorPrompt,
   assembleReviewerPrompt,
   assembleSpecialistPrompt,
@@ -1518,7 +1517,7 @@ export class SwarmCoordinator {
           system: assembled.system,
           messages: [{ role: "user", content: userContent }],
           response_format: { type: "json", schema: record.spec.output_schema ??
-            (tools.defs.length || sw.limits.communication === false ? SPECIALIST_ENVELOPE_SCHEMA : ENVELOPE_WITH_UPDATES) },
+            envelopeSchema({ tools: tools.defs.length > 0, updates: sw.limits.communication !== false }) },
           attachments: record.spec.attachments,
           ...(tools.defs.length ? { tools: tools.defs } : {}),
         },

@@ -67,7 +67,12 @@ const LOCAL_PATH = /(?:\b[a-z]:[\\/]|\\\\|file:\/\/|(?<![\w~])~[\\/]|(?<![\w.~/:
 
 /** Untrusted text on one line, without secrets, local paths or control characters. */
 function flat(value: string, limit: number) {
-  return redactSecrets(value).replaceAll(os.homedir(), "~").replace(QUOTED_PATH, "[local path]").replace(LOCAL_PATH, "[local path]").replace(/[\p{C}\p{Z}\s]+/gu, " ").trim().slice(0, limit);
+  return cut(redactSecrets(value).replaceAll(os.homedir(), "~").replace(QUOTED_PATH, "[local path]").replace(LOCAL_PATH, "[local path]").replace(/[\p{C}\p{Z}\s]+/gu, " ").trim(), limit);
+}
+
+/** Shorten between words. */
+function cut(text: string, limit: number) {
+  return text.length <= limit ? text : text.slice(0, limit - 1).replace(/\s+\S*$/, "") + "…";
 }
 
 /** For titles and commit messages. Can't mention anyone or refer to an issue. */
@@ -108,9 +113,9 @@ function describe(sw: SwarmRecord, final: FinalDeliverable, draft?: Draft) {
       ...(e?.check.type === "file" ? ["File " + code(e.check.path) + ", SHA-256 " + code(e.sha256 ?? "unknown") + "."] : []),
       ...(s ? [`${s.passed} tests passed, ${s.failures} failed, ${s.skipped} skipped.`] : [])].join(" ");
   });
-  // Without a suggested title, use the request's first sentence. Cut long titles between words.
+  // Without a suggested title, use the request's first sentence.
   const full = plain(draft?.title || sw.request.trim().split(/(?<=[.!?])\s|\n/)[0], 400).replace(/\.$/, "");
-  const title = (full.length > 72 ? full.slice(0, 70).replace(/\s+\S*$/, "") + "…" : full) || "Swarm delivery";
+  const title = cut(full, 72) || "Swarm delivery";
   const body = ["## Summary", prose(draft?.summary || final.summary, 1200) || prose(title),
     "## Changes", list(changes, "No accepted tasks were recorded."),
     "## Checks", list(checks, "No checks were configured."),
@@ -125,8 +130,9 @@ function describe(sw: SwarmRecord, final: FinalDeliverable, draft?: Draft) {
 
 function teamMessage(final: FinalDeliverable, team: string) {
   const tasks = final.team_deliverables.find(t => t.team_id === team)?.artifacts.map(a => a.objective) ?? [];
-  const subject = plain(team, 40) + ": " + (tasks.length === 1 ? plain(tasks[0], 72) : tasks.length + " accepted tasks");
-  return subject + (tasks.length > 1 ? "\n\n" + tasks.slice(0, 20).map(o => "- " + plain(o)).join("\n") : "");
+  const single = tasks.length === 1 && plain(team, 40) + ": " + plain(tasks[0]);
+  const subject = single ? cut(single, 72) : plain(team, 40) + ": " + tasks.length + " accepted tasks";
+  return subject + (subject !== single ? "\n\n" + tasks.slice(0, 20).map(o => "- " + plain(o)).join("\n") : "");
 }
 
 /** Results that travel often leave out the long description. It stays in the delivery itself. */

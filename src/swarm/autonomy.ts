@@ -31,7 +31,7 @@ import type {
 import { SwarmAdapterError } from "../types.js";
 import type { BudgetTracker } from "../routing/pipeline.js";
 import { scalePlanStaffing, type StaffingTargets } from "../profiles/staffing.js";
-import { buildModelCatalogText, withoutHostTools } from "../prompts/assembler.js";
+import { brief, buildModelCatalogText, withoutHostTools } from "../prompts/assembler.js";
 import { redactData, redactSecrets, validateSafeIdentifier } from "../security.js";
 import { checkpointName, isInterruptedTask, type SwarmCoordinator } from "./coordinator.js";
 import {
@@ -826,7 +826,7 @@ async function planningRound(ctx: RunContext, suggestedPlan?: SwarmPlan, staffin
         mission: sw.request,
         swarm_id: sw.swarm_id,
         classification: sw.classification,
-        limits: sw.limits,
+        limits: { ...sw.limits, token_budget_total: coordinator.getBudget(sw.swarm_id).token_budget_total },
         suggested_plan: plan ?? null,
         required_gates: plan ? undefined : sw.plan_requirements?.gates,
         requires_meta_prompt: sw.classification.requires_meta_prompt,
@@ -1439,7 +1439,7 @@ async function dispatchWave(
         for (const depId of localDepIds) {
           const dep = sw.tasks[depId];
           if (dep?.status === "accepted" && dep.envelope && (!dep.spec.private || sw.config.privacy?.default_private)) {
-            upstream[depId] = { objective: redactSecrets(dep.spec.objective).slice(0, 200), deliverable: boundedDeliverable(dep.envelope.deliverable) };
+            upstream[depId] = { objective: brief(dep.spec.objective, 200), deliverable: boundedDeliverable(dep.envelope.deliverable) };
           }
         }
         const contractInputs = collectUpstreamArtifacts(sw, teamId);
@@ -1898,6 +1898,10 @@ function integrationContext(ctx: RunContext, mail: MailWindow): Record<string, u
       for (const task of tasks) byStatus[task.status] = (byStatus[task.status] ?? 0) + 1;
       return { team_id: t.team_id, optional: t.optional, status: t.status, task_count: tasks.length, by_status: byStatus };
     }),
+    // Something to base the pull request summary on. Bounded, and never private work.
+    ...(sw.git_output ? { accepted_work: Object.values(sw.tasks)
+      .filter(t => t.status === "accepted" && !t.spec.private && !sw.config.privacy?.default_private).slice(0, 24)
+      .map(t => ({ team_id: t.team_id, objective: brief(t.spec.objective, 200), files: t.workspace_changes?.paths.slice(0, 8) })) } : {}),
     gates: sw.blackboard.plan?.gates.filter(g => !g.requires_human && !g.rubric) ?? [],
     // The reasons for a failure are what rework has to act on.
     rubric_results: state.rubric_results?.results.map(({ gate_id, passed, notes, scores }) =>

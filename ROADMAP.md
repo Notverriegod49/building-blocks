@@ -81,7 +81,7 @@ Done: security hardening, the first efficiency changes, safer failure handling, 
 | 1.3 On-disk artifact store with retention rules | 🗓️ |
 | 1.4 Merge before acceptance and return conflicts to the author | ✅ |
 
-**Done when** a swarm can change several modules of a small repository in parallel and produce a merged result that builds, with no copy-pasting. [One small live run](docs/communication.md#live-runs) merged two agents' edits to a single file. Several modules at once are untested live.
+**Done when** a swarm can change several modules of a small repository in parallel and produce a merged result that builds, with no copy-pasting. [Small live runs](docs/communication.md#live-runs) merged two agents' edits to one file, and changes to three files by two teams. Larger repositories are untested live.
 
 Configured commands currently run with your user's permissions and are not sandboxed.
 

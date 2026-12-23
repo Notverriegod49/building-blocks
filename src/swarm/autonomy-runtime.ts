@@ -1,3 +1,4 @@
+import { brief } from "../prompts/assembler.js";
 import crypto from "node:crypto";
 import { planJsonSchema } from "./plan-schema.js";
 import type {
@@ -399,7 +400,7 @@ export function collectUpstreamArtifacts(
     if (accepted.length === 0) continue;
     out[from] = accepted.map((t) => ({
       task_id: t.task_id,
-      objective: redactSecrets(t.spec.objective).slice(0, 200),
+      objective: brief(t.spec.objective, 200),
       deliverable: boundedDeliverable(t.envelope!.deliverable),
     }));
     total += accepted.length;
@@ -416,7 +417,7 @@ export function injectDependencyArtifacts(sw: SwarmRecord, task: TaskRecord): vo
     const dep = sw.tasks[depId];
     if (dep?.status === "accepted" && dep.envelope && (!dep.spec.private || task.spec.private || sw.config.privacy?.default_private)) {
       upstream[depId] = {
-        objective: redactSecrets(dep.spec.objective).slice(0, 200),
+        objective: brief(dep.spec.objective, 200),
         deliverable: boundedDeliverable(dep.envelope.deliverable),
       };
     }

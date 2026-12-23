@@ -1208,7 +1208,7 @@ describe("local pull request output", () => {
     const task = await dispatch();
     await coordinator.reviewTask({ swarm_id, task_id: task.task_id, verdict: "accept" });
     const doc = await coordinator.dispatchTask({ swarm_id, team_id: "docs", specialist_role: "coder",
-      task: { objective: "Write docs", output_spec: "JSON", acceptance: ["ok"] } });
+      task: { objective: "Write docs " + "carefully ".repeat(60), output_spec: "JSON", acceptance: ["ok"] } });
     await coordinator.reviewTask({ swarm_id, task_id: doc.task_id, verdict: "accept" });
     fs.writeFileSync(file("-weird [one] ü"), "new\r\n");
     fs.unlinkSync(file("gone")); fs.chmodSync(file("run.sh"), 0o755);
@@ -1229,7 +1229,12 @@ describe("local pull request output", () => {
     assert.equal(pr.commits!.length, 2);
     assert.match(pr.body!, /Passed: `tests_pass`\. The server ran this check\. Command `test` exited with 0\./);
     assert.match(git("log", "-1", "--format=%s", pr.branch), /^Include remaining/);
-    assert.match(git("log", "-1", "--format=%s", pr.commits![0]), /^(docs|dev): \w+/);
+    // Both teams wrote the same file. The last accepted task owns it.
+    const first = git("log", "-1", "--format=%s", pr.commits![0]);
+    if (first !== "dev: Fix") assert.match(first, /^docs: Write docs( carefully)+…$/);
+    if (first !== "dev: Fix") assert.match(git("log", "-1", "--format=%b", pr.commits![0]), /^- Write docs( carefully)+…$/);
+    assert.ok(first.length <= 72);
+    assert.match(pr.body!, /\*\*docs:\*\* Write docs( carefully)+…$/m);
     assert.deepEqual(coordinator.getStatus(swarm_id).pull_request, { ...pr, body: undefined });
   });
 

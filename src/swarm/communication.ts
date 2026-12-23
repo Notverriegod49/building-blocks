@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { brief } from "../prompts/assembler.js";
 import { redactSecrets } from "../security.js";
 import type { SwarmRecord, TaskRecord, ToolDef } from "../types.js";
 
@@ -177,7 +178,7 @@ export function digest(sw: SwarmRecord, t: TaskRecord, review = false) {
       task: u.task,
       kind: u.kind,
       reply_to: u.reply_to,
-      body: u.body.slice(0, 200),
+      body: brief(u.body, 200),
     });
     if (row.length + 1 > left) continue;
     rows.push(row);
