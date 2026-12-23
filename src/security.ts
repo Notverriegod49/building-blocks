@@ -221,12 +221,17 @@ export function sanitizeModelEntryForDisplay(entry: ModelEntry): ModelEntry {
 export function buildDataDisclosure(
   models: Record<string, ModelEntry>,
   bindings: ModelBindings,
-  pool?: string[]
+  pool?: string[],
+  /** Where else calls can go: the full route of an alias, and models that hints or reviews may pick. */
+  other: { route?: (alias: string) => string[]; hints?: [role: string, alias: string][]; reviewers?: string[]; overrides?: string[] } = {}
 ): Record<string, string[]> {
   const disclosure: Record<string, Set<string>> = {};
 
-  const add = (alias: string | undefined, label: string) => {
+  const add = (alias: string | undefined, label: string, follow = true): void => {
     if (!alias) return;
+    if (other.route && follow) {
+      for (const next of other.route(alias)) if (next !== alias) add(next, `${label}:fallback`, false);
+    }
     const entry = models[alias];
     if (!entry) return;
     const providerKey =
@@ -253,6 +258,10 @@ export function buildDataDisclosure(
   for (const alias of pool ?? []) {
     add(alias, "assisted_pool");
   }
+
+  for (const [role, alias] of other.hints ?? []) add(alias, `role:${role}:hint`);
+  for (const alias of other.overrides ?? []) add(alias, "task_override");
+  for (const alias of other.reviewers ?? []) add(alias, "reviewer");
 
   const result: Record<string, string[]> = {};
   for (const [provider, labels] of Object.entries(disclosure)) {

@@ -1,9 +1,10 @@
+import { offerTools, type ToolSet } from "./tool-list.js";
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { scopeAdapters, ProviderPolicy, type Credential, createDefaultAdapterRegistry, type AdapterRegistry, type McpSamplingBridge } from "./adapters/index.js";
 import { MEDIEVAL_KNIGHT_EXAMPLE } from "./profiles/examples.js";
 import { ProfileRegistry } from "./profiles/registry.js";
-import { SwarmCoordinator, defaultCheckpoint, parseBroadcastAddress, resolveSafeCheckpointPath } from "./swarm/coordinator.js";
+import { SwarmCoordinator, defaultCheckpoint, parseBroadcastAddress, resolveSafeCheckpointPath, type SwarmDefaults } from "./swarm/coordinator.js";
 import { AutonomousJobs, type JobLimits } from "./swarm/jobs.js";
 import type { AutonomyInitOptions, AutonomyOptions } from "./swarm/autonomy.js";
 import { getCoordinatorInternals } from "./swarm/autonomy-runtime.js";
@@ -86,7 +87,7 @@ const BudgetsSchema = z
     }
   })
   .describe(
-    "Budget limits (token_budget_total, cost_ceiling, cost_units, per_provider). Optional conservative: true with worst_case_output_tokens (finite number >= 1) opts into no-shrink worst-case admission on every provider call; invalid combinations are rejected before any call. Options persist in checkpoints and are restored on swarm_resume."
+    "token_budget_total, cost_ceiling, cost_units, per_provider. conservative: true with worst_case_output_tokens reserves each call's worst case before making it."
   );
 
 const TeamChoiceInput = z.object({
@@ -166,6 +167,10 @@ export interface CreateServerOptions {
   /** Shows running swarms in a local browser page. Off without this. */
   viewer?: LiveViewerOptions;
   requireUserMessages?: boolean;
+  /** Models, budgets and limits for swarms that don't name their own. */
+  defaults?: SwarmDefaults;
+  /** Which tools to list. All by default. */
+  tools?: ToolSet;
   adapters?: AdapterRegistry;
   profiles?: ProfileRegistry;
   credentials?: Credential[];
@@ -219,6 +224,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     profiles: opts.profiles,
     initialModels: opts.initialModels,
     execution: opts.execution,
+    defaults: opts.defaults,
   });
   const jobs = new AutonomousJobs(coordinator, opts.jobLimits);
   const priorClose = server.server.onclose;
@@ -244,7 +250,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     {
       ...panelMeta,
       description:
-        "Initialize a new role-adaptive multi-agent swarm. Classifies the request, validates the 7-point model routing checklist, returns provider data disclosure, the layered orchestrator prompt, and a well-staffed suggested SwarmPlan (or the unknown-domain meta-prompt).",
+        "Start a swarm that you drive yourself. Returns a suggested plan sized to the request, your orchestrator prompt and what each provider will receive. Next: swarm_plan. To have the server run everything instead, use swarm_run_autonomous.",
       inputSchema: {
         request: z.string().min(1).describe("What the user wants built or solved"),
         profile_hint: z.string().optional().describe("Optional profile_id (e.g. 3d_character, software_project, custom); otherwise auto-classified"),
@@ -308,7 +314,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
         message_policy: z
           .enum(["host_asserted", "user_only"])
           .optional()
-          .describe("External swarm_message sender policy: host_asserted (default) allows the host to relay agent messages (marked host_asserted); user_only restricts external senders to from=user. Autonomous runs always refuse external agent impersonation."),
+          .describe("Who may send swarm_message: host_asserted (default) lets you send as an agent, user_only accepts only from=user."),
         partial_delivery: z.boolean().optional().describe("Include verified teams on early stop."),
         review_policy: ReviewPolicySchema,
         minimum_gate_trust: TrustSchema,
@@ -317,9 +323,6 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     },
     async (args) => {
       try {
-        if (!args.specialist_model && !(args.models && args.model_bindings)) {
-          return errorResult("swarm_init requires either `specialist_model` (shorthand) or both `models` and `model_bindings`.");
-        }
         const res = await coordinator.initSwarm(args as Parameters<SwarmCoordinator["initSwarm"]>[0]);
         return withViewer(res);
       } catch (e) {
@@ -413,7 +416,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     "swarm_dispatch",
     {
       description:
-        "Assign a narrow, well-scoped task to a specialist subagent. Resolves model via precedence (task > role > team > tier > global), checks capabilities/privacy/budget, executes via the call pipeline (unless execute=false), and validates the strict JSON response envelope.",
+        "Give one specialist a task and run it. Its model comes from the task, role, team, tier, then global binding. Returns the checked result envelope.",
       inputSchema: {
         swarm_id: z.string(),
         team_id: z.string(),
@@ -450,7 +453,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
   server.registerTool(
     "swarm_status",
     {
-      description: "Get live swarm status: phase, teams, task counts, open issues, per-alias/team/tier token & cost budgets, admission mode (budget_mode), in-flight reservations (budget_reserved), outstanding overshoot exposure (budget_exposure), cumulative truthful overspend (budget_overspend), and fallbacks taken.",
+      description: "Current state of a swarm: phase, teams, task counts, open issues, fallbacks, and token and cost budgets.",
       inputSchema: { swarm_id: z.string() },
     },
     async (args) => {
@@ -490,11 +493,11 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     "swarm_message",
     {
       description:
-        "Send a message along an allowed swarm channel (mechanically enforced: specialists -> lead only; leads -> specialists, orchestrator, and contract-paired leads only). `to: \"team:<id>\"` addresses that team's lead only; `to: \"team:<id>:all\"` is an explicit broadcast fanned out into one direct record per recipient (lead + specialists) with independent receipts — orchestrator/user may broadcast to any team, leads only to their own team, specialists never. Sender trust boundary: external callers are not authenticated. Delivered and terminated swarms reject all mail. On open autonomous swarms, including queued continuations, only `from: \"user\"` is accepted (agent impersonation is rejected); host-driven swarms allow host-asserted agent senders for manual delegation, marked `sender_provenance: \"host_asserted\"`, unless message_policy is user_only. Logged to the blackboard with secret redaction.",
+        "Send a message inside a swarm. Specialists may write to their lead; leads to their specialists, the orchestrator and leads they share a contract with. While a swarm runs autonomously, only from: \"user\" is accepted. In a host-driven swarm you may send as an agent, and the message is marked as asserted by the host. Closed swarms refuse mail.",
       inputSchema: {
         swarm_id: z.string(),
-        from: z.string().describe("Sender identity. External callers: \"user\" can send while the swarm is open; agent ids are host assertions (host-driven swarms only)."),
-        to: z.string().describe("agent_id, \"lead\", \"orchestrator\", \"team:<id>\" (lead only), or \"team:<id>:all\" (explicit per-recipient fanout)."),
+        from: z.string().describe("\"user\", or an agent_id in a swarm you drive yourself"),
+        to: z.string().describe("agent_id, \"lead\", \"orchestrator\", \"team:<id>\" (its lead) or \"team:<id>:all\" (everyone in it)"),
         body: z.string(),
         subject: z.string().optional(),
         contract_id: z.string().optional(),
@@ -711,7 +714,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     {
       ...panelMeta,
       description:
-        "One-request autonomous swarm run. Set background=true for a job handle, then poll swarm_job_status or call swarm_job_cancel. A chat client that shows the live swarm panel can show it from the start only with background=true. The orchestrator plans via a real model call, team leads independently decompose/dispatch/review specialist work (with feedback/revision and mailbox consumption), and the orchestrator integrates with strict acceptance gates. Human-required gates pause the run (status awaiting_human); continue with swarm_id + human_gate_results. All tiers share one budget/call cap. Cancelling the request stops queued and future model-call admissions (bounded by timeout_seconds_per_task while queued); provider calls already running finish normally and are not aborted. Returns a redacted run summary, never raw prompts or model registry secrets. Use result_mode=summary to fetch delivery separately.",
+        "Run a whole mission with one request: the swarm plans, splits the work, does it, reviews it and delivers. Best when the work has parts that don't wait for each other. One agent does a single small change for fewer tokens. Set background=true to get a job_id at once, follow it with swarm_job_status, and show the live panel from the start in chats that support it. A run that needs a human decision pauses as awaiting_human. Continue it with swarm_id and human_gate_results. Cancelling stops new model calls, while calls already running finish. Returns a run summary without prompts or keys.",
       inputSchema: {
         result_mode: resultMode,
         background: z.boolean().optional(),
@@ -734,7 +737,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
             context_window: z.number().int().positive().optional(),
           })
           .optional()
-          .describe("Shorthand: one model for all specialists (same as swarm_init)."),
+          .describe("Shorthand: one model for the swarm. Leads and planner use the host's model if the host runs model calls for servers, else this one. Leave models out entirely to use the server's defaults."),
         models: z.record(z.string(), ModelEntrySchema).optional(),
         model_bindings: z
           .object({
@@ -773,7 +776,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
         message_policy: z
           .enum(["host_asserted", "user_only"])
           .optional()
-          .describe("External swarm_message sender policy (same as swarm_init). Autonomous runs always refuse external agent impersonation regardless."),
+          .describe("Who may send swarm_message. Autonomous runs accept only the user."),
         partial_delivery: z.boolean().optional().describe("Include verified teams on early stop."),
         review_policy: ReviewPolicySchema,
         minimum_gate_trust: TrustSchema,
@@ -800,7 +803,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
         retry_interrupted: z
           .boolean()
           .optional()
-          .describe("Explicit opt-in for continue runs (swarm_id): retry tasks interrupted by a crash in place instead of re-dispatching replacements. Default false."),
+          .describe("With swarm_id: run tasks again that a crash interrupted, though they may already have been paid for. Default false."),
       },
     },
     async (args, extra) => {
@@ -953,7 +956,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     {
       ...panelMeta,
       description:
-        "Resume a swarm from a checkpoint file (written via checkpoint_path). Requires coordinator.resumeSwarm from the runtime workstream. Continue autonomous execution afterwards with swarm_run_autonomous { swarm_id }. Returns only non-sensitive summary fields.",
+        "Load a swarm from its checkpoint file. Then continue an autonomous one with swarm_run_autonomous and its swarm_id.",
       inputSchema: {
         checkpoint_path: z.string().describe("Path to the checkpoint JSON (must stay inside the configured checkpoint directory)."),
         review_policy: ReviewPolicySchema,
@@ -1240,5 +1243,6 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     })
   );
 
+  offerTools(server, opts.tools ?? "all");
   return { server, coordinator, jobs };
 }

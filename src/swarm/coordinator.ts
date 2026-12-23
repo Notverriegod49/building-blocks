@@ -1,6 +1,6 @@
 import { connectOrder, adjustPlan, gateScope, orderProblems, type TeamChoice } from "../profiles/adjust.js";
 import { announce, instructions, lateChanges, publish, receive, updateTool, validateUpdates } from "./communication.js";
-import { canReview, reviewPolicy, recordAuthor, reviewEvidence, verifyAcceptedReview } from "./review.js";
+import { canReview, reviewAliases, reviewPolicy, recordAuthor, reviewEvidence, verifyAcceptedReview } from "./review.js";
 import type { ProducedBy, ToolLimit } from "../types.js";
 import { approvers, bindApprovers, requestApproval, secured, verified, canonical } from "./approvals.js";
 import { startBranch, publishBranch, withoutBody, type Draft } from "./pull-request.js";
@@ -60,7 +60,7 @@ import {
 import { MAX_REFERENCE_CHARS, MAX_REFERENCE_ITEMS, references, unknownReference } from "./reference.js";
 import { buildDataDisclosure, redactSecrets, trackSecretEnvVar, validateApiKeyEnvName, validateBaseUrl, validateSafeIdentifier } from "../security.js";
 import { BudgetTracker, CallPipeline, checkEmbeddedSchemas, checkSchemaPatterns, budgetTrackerOptionsFromConfig } from "../routing/pipeline.js";
-import { DEFAULT_LIMITS, limitErrors, MODEL_CEILINGS, ModelRouter, normalizeSwarmConfig } from "../routing/router.js";
+import { DEFAULT_LIMITS, findCheapestByTag, limitErrors, MODEL_CEILINGS, ModelRouter, HOST_RESERVED, normalizeSwarmConfig, routeOf } from "../routing/router.js";
 import { TaskCopy, discard } from "../tools/task-workspace.js";
 import { ExecutionRuntime, publicError, type ExecutionConfig } from "../tools/workspace.js";
 import { artifactRef, callTool, grantedTools, profileToolLimits, toolLimit, toolsForTask, validateGrants, type TaskTools } from "../tools/specialist-tools.js";
@@ -117,6 +117,13 @@ export function isInterruptedTask(task: TaskRecord): boolean {
   );
 }
 
+/** Operator choices for swarms that don't set their own. */
+export interface SwarmDefaults {
+  model_bindings?: SwarmConfig["model_bindings"];
+  budgets?: Partial<NonNullable<SwarmConfig["budgets"]>>;
+  limits?: Partial<NonNullable<SwarmConfig["limits"]>>;
+}
+
 export class SwarmCoordinator {
   private readonly approvalKeys = approvers();
   /** Set by an autonomous run, which can pay for an answer. Host-driven runs have none. */
@@ -165,6 +172,10 @@ export class SwarmCoordinator {
     roles: {},
   };
 
+  private readonly defaults: SwarmDefaults;
+  /** Whether the connected app runs model calls for this server. Many don't. */
+  readonly hostCanRun: () => boolean;
+
   constructor(opts: {
     adapters: AdapterRegistry;
     inheritAdapter?: InheritAdapter;
@@ -172,7 +183,10 @@ export class SwarmCoordinator {
     initialModels?: Record<string, ModelEntry>;
     /** Operator settings for workspaces and commands. Execution is off without them. */
     execution?: ExecutionConfig;
+    defaults?: SwarmDefaults;
   }) {
+    this.defaults = opts.defaults ?? {};
+    this.hostCanRun = () => opts.inheritAdapter?.supportsSampling() ?? false;
     if (opts.execution) this.execution = new ExecutionRuntime(opts.execution);
     this.adapters = opts.adapters;
     this.profiles = opts.profiles ?? new ProfileRegistry();
@@ -180,6 +194,7 @@ export class SwarmCoordinator {
     this.pipeline = new CallPipeline(opts.adapters, this.router);
     if (opts.initialModels) {
       for (const [alias, entry] of Object.entries(opts.initialModels)) {
+        if (alias === "host" && entry.provider !== "inherit") throw new Error(HOST_RESERVED);
         trackSecretEnvVar(entry.api_key_env);
         this.globalModels[alias] = { ...entry, alias };
       }
@@ -257,7 +272,7 @@ export class SwarmCoordinator {
     alias: string,
     entry: Omit<ModelEntry, "alias">,
     opts?: { skip_validate?: boolean; swarm_id?: string }
-  ): Promise<{ ok: boolean; alias: string; entry: ModelEntry; validation_warning?: string }> {
+  ): Promise<{ ok: boolean; alias: string; entry: ModelEntry; validation_warning?: string; data_disclosure?: Record<string, string[]> }> {
     if (opts?.swarm_id) this.assertManualMutation(opts.swarm_id);
     const problems = limitErrors(entry.limits, MODEL_CEILINGS);
     if (problems.length) throw new Error(problems.join(" "));
@@ -275,6 +290,7 @@ export class SwarmCoordinator {
     }
     const denied = this.adapters.destinationError(entry);
     if (denied) throw new Error(denied);
+    if (alias === "host" && entry.provider !== "inherit") throw new Error(HOST_RESERVED);
     trackSecretEnvVar(entry.api_key_env);
     const full: ModelEntry = { ...entry, alias };
 
@@ -297,6 +313,7 @@ export class SwarmCoordinator {
         sw.config.model_pool.push(alias);
       }
       sw.updated_at = nowIso();
+      return { ok: true, alias, entry: full, validation_warning: warning, data_disclosure: this.refreshDisclosure(sw) };
     }
     return { ok: true, alias, entry: full, validation_warning: warning };
   }
@@ -339,7 +356,7 @@ export class SwarmCoordinator {
     target: string;
     agent_tier?: "team_lead" | "specialist";
     alias: string;
-  }): { ok: boolean; bindings: SwarmConfig["model_bindings"] } {
+  }): { ok: boolean; bindings: SwarmConfig["model_bindings"]; data_disclosure?: Record<string, string[]> } {
     const sw = params.swarm_id ? this.getSwarm(params.swarm_id) : null;
     if (sw) this.assertManualMutation(sw.swarm_id);
     const models = sw ? sw.config.models : this.globalModels;
@@ -375,6 +392,7 @@ export class SwarmCoordinator {
     if (sw) {
       this.logDecision(sw, "user", "routing", `Updated ${params.scope} binding ${params.target} -> ${params.alias}`, "Mid-run rebinding applies to tasks not yet dispatched.");
       sw.updated_at = nowIso();
+      return { ok: true, bindings: structuredClone(bindings), data_disclosure: this.refreshDisclosure(sw) };
     }
 
     return { ok: true, bindings: structuredClone(bindings) };
@@ -417,6 +435,8 @@ export class SwarmCoordinator {
     checkpoint_path?: string;
     message_policy?: ExternalMessagePolicy;
     execution?: ExecutionInput;
+    /** The server itself makes the planner's and the leads' calls. */
+    autonomous?: boolean;
   }): Promise<{
     swarm_id: string;
     phase: string;
@@ -433,6 +453,25 @@ export class SwarmCoordinator {
     if (input.minimum_gate_trust !== undefined && !["executable", "executable_or_human"].includes(input.minimum_gate_trust)) {
       throw new Error("Invalid minimum_gate_trust.");
     }
+    let modelHints: boolean | undefined;
+    if (!input.specialist_model && !input.model_bindings) {
+      // Nobody chose models here, so nothing may leave the connected app's own one.
+      if (!this.defaults.model_bindings) modelHints = false;
+      const bindings = this.defaults.model_bindings ?? (this.hostCanRun() ? { tiers: { orchestrator: "host", team_lead: "host", specialist: "host" } } : undefined);
+      if (!bindings) {
+        throw new Error("Which model should do the work? A swarm requires either `specialist_model` (shorthand) or both `models` and `model_bindings`. " +
+          "To set this once for every swarm, the operator can add `defaults.model_bindings` to the server config file.");
+      }
+      input = { ...input, model_bindings: structuredClone(bindings) };
+    }
+    const hostTiers = input.specialist_model && !input.model_bindings ? [] : Object.entries(input.model_bindings?.tiers ?? {}).flatMap(([tier, alias]) => alias ? [tier] : []);
+    const ownBudget = input.budgets?.token_budget_total ?? input.constraints?.token_budget_total ?? input.limits?.token_budget_total;
+    const budgets = mergeSettings(this.defaults.budgets, input.budgets) as NonNullable<SwarmConfig["budgets"]>;
+    // A caller can set the token budget in three places, and any of them beats the operator's default.
+    if (ownBudget !== undefined && budgets.token_budget_total !== undefined) budgets.token_budget_total = ownBudget;
+    // The worst case belongs to conservative mode and is invalid without it.
+    if (input.budgets?.conservative === false && input.budgets.worst_case_output_tokens === undefined) delete budgets.worst_case_output_tokens;
+    input = { ...input, budgets: Object.keys(budgets).length ? budgets : undefined, limits: mergeSettings(this.defaults.limits, input.limits) as SwarmConfig["limits"] };
     const mergedModels = { ...this.globalModels, ...(input.models ?? {}) };
     const config = normalizeSwarmConfig({
       review_policy: input.review_policy,
@@ -456,8 +495,16 @@ export class SwarmCoordinator {
         ...(input.constraints?.max_teams ? { max_teams: input.constraints.max_teams } : {}),
         ...(input.constraints?.token_budget_total ? { token_budget_total: input.constraints.token_budget_total } : {}),
       },
+      model_hints: modelHints,
       skip_validation_pings: input.skip_validation_pings ?? false,
     });
+    // Tiers nobody bound use the connected app's model. An autonomous run needs one the server can call,
+    // so there they share the specialists' model. Explicit bindings and fallbacks for "host" stay as they are.
+    if (input.autonomous && !this.hostCanRun() && !config.host_model_fallback && !config.fallbacks?.host?.length) {
+      for (const tier of ["orchestrator", "team_lead"] as const) {
+        if (!hostTiers.includes(tier)) config.model_bindings.tiers[tier] = config.model_bindings.tiers.specialist;
+      }
+    }
 
     const limits: SwarmLimits = { ...DEFAULT_LIMITS, ...(config.limits ?? {}) };
     if (limits.require_gate_evidence !== undefined && typeof limits.require_gate_evidence !== "boolean") {
@@ -516,7 +563,7 @@ export class SwarmCoordinator {
       costCeiling: config.budgets?.cost_ceiling,
     });
 
-    const disclosure = buildDataDisclosure(config.models, config.model_bindings, config.model_selection === "assisted" ? pool : undefined);
+    const disclosure = this.disclosure(config, [profile]);
 
     const orchestrator: AgentInstance = {
       agent_id: `${swarmId}_orchestrator`,
@@ -664,6 +711,35 @@ export class SwarmCoordinator {
   assertExecutionAuthorized(sw: SwarmRecord): void {
     const locked = this.executionLocked(sw);
     if (locked) throw new Error(locked);
+  }
+
+  /** Every provider that can receive work, whichever route a call takes. */
+  private disclosure(config: SwarmConfig, profiles: (RoleProfile | undefined)[], overrides: string[] = [], staff: AgentInstance[] = []): Record<string, string[]> {
+    const roles: { role_id: string; model_hint?: string }[] = [...staff, ...profiles.flatMap((p) => [...(p?.team_templates ?? []), ...(p?.cross_cutting_teams ?? [])]).flatMap((t) => t.specialists)];
+    const hints = config.model_selection === "static" && config.model_hints !== false ? roles.flatMap((s) => {
+      if (!s.model_hint || config.model_bindings.roles?.[s.role_id]) return [];
+      // A private task looks only at private models, which can lead to another provider.
+      return [false, true].flatMap((only) => findCheapestByTag(config.models, s.model_hint!, only || config.privacy?.default_private) ?? [])
+        .map((alias): [string, string] => [s.role_id, alias]);
+    }) : [];
+    return buildDataDisclosure(config.models, config.model_bindings, config.model_selection === "assisted" ? this.router.getApprovedPool(config) : undefined, {
+      route: (alias) => routeOf(config, alias, this.hostCanRun()), hints, overrides,
+      reviewers: config.review_policy === "different_family" ? reviewAliases(config, this.router) : [],
+    });
+  }
+
+  /** Models, bindings, the plan's profile and single tasks can all send work somewhere new after the start. */
+  private refreshDisclosure(sw: SwarmRecord): Record<string, string[]> {
+    const ids = new Set([sw.classification.requires_meta_prompt ? undefined : sw.classification.profile_id, sw.blackboard.plan?.profile_id]);
+    const overrides = new Set(Object.values(sw.tasks).flatMap((t) => t.spec.model ? [t.spec.model] : []));
+    const next = this.disclosure(sw.config, [...ids].map((id) => id === undefined ? undefined : this.profiles.get(id)), [...overrides],
+      // A custom profile may be gone after a restart, but its people keep their hints.
+      Object.values(sw.teams).flatMap((t) => t.specialists));
+    if (!isDeepStrictEqual(next, sw.data_disclosure)) {
+      sw.data_disclosure = next;
+      this.emit(sw, "disclosure_changed", { data_disclosure: next });
+    }
+    return next;
   }
 
   /** Rebuild every execution permission from the caller's settings and the live profile. */
@@ -1014,6 +1090,7 @@ export class SwarmCoordinator {
       `Approved SwarmPlan with ${plan.teams.length} teams, ${totalSpecialists} specialists, ${(plan.contracts ?? []).length} contracts`,
       (plan.adaptation_notes ?? []).join(" | ") || "Plan validated against profile and limits."
     );
+    this.refreshDisclosure(sw);
     this.emit(sw, "plan_approved", { teams: plan.teams.length, specialists: totalSpecialists });
     this.checkpoint(sw);
 
@@ -1279,6 +1356,7 @@ export class SwarmCoordinator {
     };
 
     sw.tasks[taskId] = record;
+    if (taskSpec.model) this.refreshDisclosure(sw);
     team.tasks.push(taskId);
     team.status = "active";
     sw.phase = "EXECUTE";
@@ -3174,6 +3252,7 @@ export class SwarmCoordinator {
     sw.checkpoint_path = safePath;
     sw.recovered_at = nowIso();
     sw.updated_at = nowIso();
+    if (!sw.final) this.refreshDisclosure(sw);
     this.emit(sw, "swarm_recovered", {
       swarm_id: sw.swarm_id,
       tasks: Object.keys(sw.tasks).length,
@@ -3606,6 +3685,20 @@ function assignedSpecialist(team: SwarmRecord["teams"][string] | undefined, task
     throw new Error(`Task "${task.task_id}" has an invalid agent_id or role for team "${task.team_id}".`);
   }
   return agent;
+}
+
+type Settings = Record<string, unknown>;
+const isSettings = (value: unknown): value is Settings => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** The caller's settings over the operator's, group by group, so naming one provider's limit keeps the others. */
+function mergeSettings(defaults: object = {}, own: object = {}): Settings {
+  const out: Settings = structuredClone(defaults) as Settings;
+  for (const [key, value] of Object.entries(own)) {
+    if (value === undefined) continue;
+    const base = Object.hasOwn(out, key) ? out[key] : undefined;
+    Object.defineProperty(out, key, { value: isSettings(base) && isSettings(value) ? mergeSettings(base, value) : value, enumerable: true, writable: true, configurable: true });
+  }
+  return out;
 }
 
 /**

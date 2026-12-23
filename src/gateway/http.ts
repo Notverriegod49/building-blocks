@@ -8,6 +8,7 @@ import { once } from "node:events";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { InitializeRequestSchema, type JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import type { Outbound } from "./worker.js";
+import { toolSet } from "../tool-list.js";
 
 export interface GatewayOptions {
   tokens: Record<string, string>;
@@ -202,11 +203,13 @@ export async function startGateway(options: GatewayOptions) {
 export function workerEnv(root: string): NodeJS.ProcessEnv {
   const keys = process.env.BUILDING_BLOCKS_APPROVERS;
   return { SystemRoot: process.env.SystemRoot, BUILDING_BLOCKS_CHECKPOINT_DIR: root,
-    ...(keys === undefined ? {} : { BUILDING_BLOCKS_APPROVERS: keys }) };
+    ...(keys === undefined ? {} : { BUILDING_BLOCKS_APPROVERS: keys }),
+    ...(toolSet() === "all" ? {} : { BUILDING_BLOCKS_TOOLS: toolSet() }) };
 }
 
 export async function runGateway() {
   approvers(); // Fail at startup, not in every session.
+  toolSet();
   let tokens: GatewayOptions["tokens"];
   try { tokens = JSON.parse(process.env.BUILDING_BLOCKS_HTTP_TOKENS ?? ""); }
   catch { throw new Error("Set BUILDING_BLOCKS_HTTP_TOKENS to a JSON tenant-to-token map"); }

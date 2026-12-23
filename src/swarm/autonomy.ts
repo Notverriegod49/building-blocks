@@ -341,9 +341,6 @@ export async function runAutonomousSwarm(
   if (Boolean(opts.request) === Boolean(opts.swarm_id)) {
     throw new Error("Provide exactly one of `request` (new run) or `swarm_id` (continue an existing run).");
   }
-  if (opts.request && !opts.init?.specialist_model && !(opts.init?.models && opts.init?.model_bindings)) {
-    throw new Error("swarm_run_autonomous requires either `specialist_model` (shorthand) or both `models` and `model_bindings` for a new run.");
-  }
   if (opts.change_review_passes && (opts.change_review !== "full" || !opts.change_review_passes.length ||
       opts.change_review_passes.some(p => !passes.includes(p)))) throw new Error("Select supported passes with full change review.");
   const internals = getCoordinatorInternals(coordinator);
@@ -380,6 +377,7 @@ export async function runAutonomousSwarm(
     indexGateResults([], opts.human_gate_results, true);
     const init = await coordinator.initSwarm({
       ...(opts.init ?? {}),
+      autonomous: true,
       request: opts.request!,
       profile_hint: opts.profile_hint ?? opts.init?.profile_hint,
       complexity: opts.complexity ?? opts.init?.complexity ?? "auto",

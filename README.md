@@ -276,6 +276,27 @@ Pass `--config <path>` or set `BUILDING_BLOCKS_CONFIG` to a JSON file containing
 node dist/index.js --config ./swarm.config.json
 ```
 
+#### Start swarms with only a request
+
+Add `defaults` to the same file, and swarms that don't name their own models use these. Values in a call replace them one by one.
+
+```json
+{
+  "models": { "main": { "provider": "anthropic", "model": "<model-id>", "api_key_env": "ANTHROPIC_API_KEY" } },
+  "defaults": {
+    "model_bindings": { "tiers": { "orchestrator": "main", "team_lead": "main", "specialist": "main" } },
+    "budgets": { "token_budget_total": 300000, "cost_ceiling": 10 },
+    "limits": { "max_concurrent_specialists": 8 }
+  }
+}
+```
+
+Then `swarm_run_autonomous` needs only `{ "request": "..." }`. Without defaults, a client that supports MCP sampling runs every tier on its own model. Many clients don't. There, `specialist_model` alone is enough for an autonomous run, because that model also plans and leads. If a client with sampling starts a run without naming models, every call stays on its own model, even when other models are registered.
+
+#### Spend fewer tokens on tool definitions
+
+A client may load every tool definition into the conversation. All 22 take about 7,800 tokens. If you only use autonomous runs, set `BUILDING_BLOCKS_TOOLS=autonomous` to list the 10 tools they need, about 3,700 tokens. It works over stdio and HTTP. This hides the other tools but isn't a permission setting.
+
 #### Approve a custom provider
 
 Each credential is bound to an origin (scheme, host and port). The built-in pairs are `OPENAI_API_KEY` with `https://api.openai.com`, `ANTHROPIC_API_KEY` with `https://api.anthropic.com` and `GOOGLE_API_KEY` with `https://generativelanguage.googleapis.com`.
@@ -358,7 +379,7 @@ Both modes traverse the same phases. In host-driven mode your agent drives each 
 2. **Execute** — each team lead independently decomposes its mandate into narrow specialist tasks (real model calls), dispatches them through the shared scheduler, reviews deliverables with bounded revision rounds, and consumes mailbox messages in follow-up rounds. Leads run in parallel; calls are serialized per agent identity.
 3. **Integrate** — the orchestrator decides `deliver` / `rework` / `escalate_human` / `terminate` against delivery preconditions and gate evidence, with bounded rework rounds.
 
-**Arguments.** Provide exactly one of `request` (new run) or `swarm_id` (continue a paused or resumed run). New runs require `specialist_model` or `models` + `model_bindings`, and accept the same routing/budget/privacy options as `swarm_init`, plus:
+**Arguments.** Provide exactly one of `request` (new run) or `swarm_id` (continue a paused or resumed run). Name the models for a new run with `specialist_model` or `models` + `model_bindings`, unless the [operator set defaults or your client supports sampling](#start-swarms-with-only-a-request). New runs accept the same routing/budget/privacy options as `swarm_init`, plus:
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -819,7 +840,7 @@ Normalized error codes: `rate_limit`, `timeout`, `server_error`, `auth_error`, `
 
 - `api_key_env` is validated as an identifier (e.g., `OPENAI_API_KEY`). Strings resembling raw keys (`sk-...`, `AIza...`, `gsk_...`, `xai-...`, or strings longer than 48 chars) are rejected.
 - `redactSecrets` scrubs registered env-var values and common bearer/key patterns from HTTP error messages, call logs, raw text saved on tasks, and blackboard messages.
-- `swarm_init` returns `data_disclosure` mapping each provider/endpoint to the exact tiers, teams, and roles that may send data to it.
+- `swarm_init` returns `data_disclosure` mapping each provider/endpoint to the tiers, teams and roles that may send data to it, including their fallbacks, the models that profile hints pick, and possible reviewers.
 
 ---
 
@@ -842,7 +863,7 @@ See the [roadmap](ROADMAP.md) for which of these are being worked on.
 - **Provider coverage**: The test suite uses mock models and loopback servers. Run `npm run smoke` with your own keys to check a real provider with one small capped mission. It spends money.
 - **Config-only startup validation**: Built-in adapters' `validate()` checks required fields and presence of the configured environment variable rather than issuing a billable test request.
 - **Zero-SDK REST adapters**: `anthropic`, `openai`, and `google` call standard HTTP endpoints directly via `fetch`. Provider-specific newer endpoints (e.g., OpenAI Responses API) or beta headers can be added by extending or registering a custom adapter.
-- **Host sampling depends on the client**: If your MCP client does not support `sampling/createMessage`, the server cannot invoke the `host` model—it either uses `host_model_fallback` or relies on the client agent driving the orchestrator/lead tools directly. For autonomous runs without client sampling, bind `tiers.orchestrator` and `tiers.team_lead` to registered provider aliases.
+- **Host sampling depends on the client**: If your MCP client does not support `sampling/createMessage`, the server cannot invoke the `host` model—it either uses `host_model_fallback` or relies on the client agent driving the orchestrator/lead tools directly. In an autonomous run without client sampling, a planner or lead tier that you leave unbound uses the specialists' model. A tier bound to `host` keeps your fallbacks.
 - **Commands aren't sandboxed by default**: [Execution](docs/execution.md) confines file tools to a workspace, but configured commands run with your user's permissions unless you [run them in a container](docs/execution.md#run-commands-in-a-container). Specialists share files by default. Set `execution.isolation` to `"task"` for [separate copies and merging on acceptance](docs/execution.md#separate-task-workspaces). Without a container, commands can still modify shared dependencies. Other tools, such as Blender or a browser, still have to be run by the host agent.
 
 ---

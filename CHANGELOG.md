@@ -8,6 +8,9 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 - A `code_change` profile for work on existing code, staffed with engineers who each own one part. Requests such as "refactor the parser" used to match no profile. `npm run bench:sizes` measures the [suggested staffing](README.md#how-big-should-a-swarm-be).
 - `swarm_plan` accepts `swarm_id` with optional `teams` to use or resize the suggested plan. The autonomous planner can do the same with `adjust_suggested`.
+- `defaults` in the server config for models, budgets and limits, so a swarm can [start with only a request](README.md#start-swarms-with-only-a-request).
+- `data_disclosure` includes fallbacks, the models that profile hints pick and possible reviewers. It follows later model registrations, bindings and task overrides, with a `disclosure_changed` event.
+- `BUILDING_BLOCKS_TOOLS=autonomous` lists only the 10 tools that autonomous runs need.
 - `swarm_init` returns `advice` when a single agent would probably do.
 
 - A [swarm panel inside the chat](README.md#watch-a-swarm-live) for clients that support MCP Apps. The browser page opens only if no panel appears.
@@ -60,6 +63,9 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 - **Smaller swarms by default.** Small and medium software projects leave out departments the request doesn't mention, and their staffing floors are lower. A team no longer expects work from a team that isn't in the plan. Planners and leads are asked for the fewest teams and tasks that fit. Set `complexity`, `staffing` or `must_include_teams` for more.
 - Requests to change existing code now use `code_change` instead of `software_project`. Set `profile_hint` to keep the old choice. An `S` change by one team skips the planning call when nothing needs deciding.
 - Tool results are compact JSON without indentation. A `swarm_init` result with a software plan fell from about 3,980 to 2,750 estimated tokens.
+- The model alias `host` is reserved for the connected app's own model.
+- Tool definitions are about 20% smaller. Calls are checked as before.
+- Autonomous runs with only `specialist_model` use it for the planner and leads when the client can't run model calls. They used to fail there.
 - Keep the latest 128 eligible finished swarms per coordinator. Evicted runs without checkpoints lose their detailed history. Save a checkpoint for later access.
 - **Migration.** Check the [numeric ceilings and schema pattern requirements](README.md#limits-and-retention) before initialization or recovery. Rewrite patterns unsupported by RE2JS and use custom profile IDs for tool registration.
 
