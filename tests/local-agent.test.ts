@@ -90,6 +90,8 @@ test("only real calls run when a reply holds more than one JSON object", () => {
   assert.deepEqual(names(call("a") + "\nIt returned {}.\n" + call("b")), ["a"]);
   assert.equal(names(call("a") + '\n{"tool_calls":[{"name":'), undefined);
   assert.equal(names(call(" ")), undefined);
+  assert.deepEqual(names('I will use {"tool_calls": [...]} to read it:\n' + call("a")), ["a"]);
+  assert.equal(parseReply(`{"other":{"tool_calls":[]},${call("a").slice(1)}`, true, id)?.text, "");
   const answer = 'I updated parseReply to handle {"tool_calls": [...]} properly.';
   assert.deepEqual(parseReply(answer, true, id), { text: answer, calls: [] });
   for (const bad of ['Reading.\n{"tool_calls": [...]}\nDone.', 'Reading. {"tool_calls": [...]}', 'Reading. {"tool_calls":[{"name":"a"']) assert.equal(parseReply(bad, true, id), undefined, bad);
@@ -125,7 +127,8 @@ test("a configured program that can't be started is reported once and not retrie
   const script = path.join(dir, "claude.cmd"), notProgram = path.join(dir, "broken.exe");
   fs.writeFileSync(script, "@echo off\n");
   fs.writeFileSync(notProgram, "not a program", { mode: 0o755 });
-  for (const file of [path.join(dir, "missing"), dir, ...(process.platform === "win32" ? [script] : [])]) {
+  // On Windows a script needs a shell. Elsewhere this one isn't marked as a program.
+  for (const file of [path.join(dir, "missing"), dir, script]) {
     const adapter = new LocalAgentAdapter(CLAUDE_CODE, { paths: { claude_code: file } });
     assert.match((await adapter.validate(entry())).error!, /local_agents\.paths\.claude_code/, file);
     await assert.rejects(adapter.complete(request(), entry(), ctx()), { code: "capability_missing", retryable: false }, file);

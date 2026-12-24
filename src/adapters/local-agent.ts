@@ -162,17 +162,23 @@ export function parseReply(raw: string, offered: boolean, newId: () => string): 
   const read = (s: string) => { try { return JSON.parse(s) as unknown; } catch { return undefined; } };
   const listIn = (value: unknown) => value && typeof value === "object" ? (value as { tool_calls?: unknown }).tool_calls : undefined;
   const whole = read(raw.trim());
-  const start = offered && (whole === undefined || listIn(whole) !== undefined) ? raw.search(CALLS) : -1;
+  let start = offered && whole === undefined ? raw.search(CALLS) : -1;
   const answer = () => { const json = whole ?? read(stripCodeFencesAndExtractJson(raw)); return { text: raw, ...(json !== undefined ? { json } : {}), calls: [] }; };
   let list = offered ? listIn(whole) : undefined;
   if (list === undefined) {
     if (start < 0) return answer();
-    const end = objectEnd(raw, start);
-    list = end < 0 ? undefined : listIn(read(raw.slice(start, end)));
-    if (list === undefined) {
+    let end: number;
+    for (;;) {
+      end = objectEnd(raw, start);
+      list = end < 0 ? undefined : listIn(read(raw.slice(start, end)));
+      if (list !== undefined) break;
       // An answer may mention the format in a sentence. A broken call starts its line, stops short or ends the reply.
       const inSentence = end >= 0 && raw.slice(end).trim() && raw.slice(raw.lastIndexOf("\n", start) + 1, start).trim();
-      return inSentence ? answer() : undefined;
+      if (!inSentence) return undefined;
+      // A real call can still follow the sentence.
+      const next = raw.slice(end).search(CALLS);
+      if (next < 0) return answer();
+      start = end + next;
     }
     // Some replies put each call in its own object. Anything after other text may rest on invented results.
     for (let from = end; Array.isArray(list);) {
@@ -224,7 +230,7 @@ export class LocalAgentAdapter implements ProviderAdapter {
     if (!set) return findEngine(this.program.command, this.agentFolders);
     // Windows can't start scripts such as npm's claude.cmd without a shell.
     if (process.platform === "win32" && /\.(cmd|bat|ps1)$/i.test(set)) return undefined;
-    return fs.statSync(set, { throwIfNoEntry: false })?.isFile() ? set : undefined;
+    try { fs.accessSync(set, fs.constants.X_OK); return fs.statSync(set).isFile() ? set : undefined; } catch { return undefined; }
   }
 
   private problem(entry: ModelEntry, level: unknown = entry.params?.thinking_level): { code: ErrorCode; message: string } | undefined {
@@ -237,7 +243,7 @@ export class LocalAgentAdapter implements ProviderAdapter {
     if (level !== undefined && !THINKING_LEVELS.includes(level as string)) return invalid(`thinking_level must be one of ${THINKING_LEVELS.join(", ")}.`);
     if (!this.find()) {
       const set = this.config.paths?.[this.id];
-      if (set) return { code: "capability_missing", message: `local_agents.paths.${this.id} in the server config must be a program file that exists${process.platform === "win32" ? ", not a .cmd, .bat or .ps1 script" : ""}: ${set}` };
+      if (set) return { code: "capability_missing", message: `local_agents.paths.${this.id} in the server config must be a program file that exists and can be run${process.platform === "win32" ? ", not a .cmd, .bat or .ps1 script" : ""}: ${set}` };
       return { code: "capability_missing", message: `${name} was not found on PATH. Install it${process.platform === "win32" ? ` so that ${command}.exe is on PATH (npm's ${command}.cmd can't be started directly)` : ""}, or set local_agents.paths.${this.id} in the server config.` };
     }
     return undefined;
