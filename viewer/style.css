@@ -15,6 +15,9 @@
 body {
   margin: 0;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
 }
 button,
 input {
@@ -56,6 +59,7 @@ svg {
   flex: none;
 }
 header {
+  flex: none;
   height: 64px;
   border-bottom: 1px solid var(--line);
   padding: 0 20px;
@@ -158,7 +162,8 @@ label,
 }
 main {
   display: flex;
-  height: calc(100dvh - 64px);
+  flex: 1;
+  min-height: 0;
 }
 section {
   position: relative;
@@ -1049,5 +1054,99 @@ h2 {
   }
   #filters {
     padding: 0 10px 8px;
+  }
+}
+#process {
+  --stage-done: #8db4ff;
+  --stage-active: var(--green);
+  --stage-bad: #ff8590;
+  flex: none;
+  padding: 11px 23px;
+  border-bottom: 1px solid var(--line);
+  background: #14161b;
+  font-size: 13px;
+}
+#process b {
+  font-weight: 600;
+}
+.info b.fix {
+  color: #ff8590;
+}
+#process:empty {
+  display: none;
+}
+.stages,
+.now {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.stages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+}
+.stages li,
+.now li {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.stages span,
+.stages .is-waiting b,
+.now span,
+.now small,
+.now .more {
+  color: var(--muted);
+}
+.stages i,
+.now i {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid var(--muted);
+}
+.stages .is-done i {
+  border-color: var(--stage-done);
+  background: var(--stage-done);
+}
+.stages .is-bad i {
+  border-color: var(--stage-bad);
+  background: var(--stage-bad);
+}
+.stages .is-active i,
+.now i {
+  border-color: var(--stage-active);
+  background: var(--stage-active);
+  animation: working 1.6s infinite;
+}
+.now {
+  margin-top: 7px;
+}
+.now b,
+.now small {
+  flex: none;
+}
+.now span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.now small {
+  margin-left: auto;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+@keyframes working {
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stages i,
+  .now i {
+    animation: none !important;
   }
 }

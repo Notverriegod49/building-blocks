@@ -12,6 +12,7 @@ import { gateCheckSchema, issuePaths, planIssues } from "./swarm/plan-schema.js"
 import { budgetTrackerOptionsFromConfig } from "./routing/pipeline.js";
 import { VERSION } from "./version.js";
 import { LiveViewer, type LiveViewerOptions } from "./viewer/live.js";
+import { WatchedRuns } from "./viewer/watch.js";
 import { PANEL_MIME, PANEL_TOOL_META, PANEL_URI, UI_EXTENSION, readPanel } from "./viewer/panel.js";
 import type { ExecutionConfig } from "./tools/workspace.js";
 import { findArtifact } from "./tools/specialist-tools.js";
@@ -180,6 +181,12 @@ export interface CreateServerOptions {
   samplingBridge?: McpSamplingBridge;
 }
 
+/** Clients pass this to the model. A swarm that runs out of sight looks stuck to the user. */
+const VIEWER_INSTRUCTIONS =
+  "Let the user watch each swarm. Start swarms with these tools, with background: true for autonomous runs, so that a live panel can appear in the chat. " +
+  "If the chat app has a built-in browser that you can open, open viewer_url there. Otherwise give the user the link. " +
+  "If you must run a swarm from a script or another server, call swarm_watch with its checkpoint file right after it starts.";
+
 export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
   server: McpServer;
   coordinator: SwarmCoordinator;
@@ -187,7 +194,10 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
 } {
   const server = new McpServer(
     { name: "building-blocks", version: VERSION },
-    { capabilities: { tools: {}, resources: {}, prompts: {}, logging: {} } }
+    {
+      capabilities: { tools: {}, resources: {}, prompts: {}, logging: {} },
+      ...(opts.viewer && opts.viewer.mode !== "off" && { instructions: VIEWER_INSTRUCTIONS }),
+    }
   );
 
   const defaultBridge: McpSamplingBridge = {
@@ -231,7 +241,12 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
   });
   const jobs = new AutonomousJobs(coordinator, opts.jobLimits);
   const priorClose = server.server.onclose;
-  const viewer = opts.viewer && opts.viewer.mode !== "off" ? new LiveViewer(coordinator, opts.viewer, () => {
+  const watched = new WatchedRuns(id => viewer?.changed(id));
+  const swarms = {
+    getSwarm: (id: string) => watched.has(id) ? watched.get(id) : coordinator.getSwarm(id),
+    listSwarms: () => [...coordinator.listSwarms(), ...watched.ids()],
+  };
+  const viewer: LiveViewer | undefined = opts.viewer && opts.viewer.mode !== "off" ? new LiveViewer(swarms, opts.viewer, () => {
     const ui = server.server.getClientCapabilities()?.extensions?.[UI_EXTENSION] as { mimeTypes?: unknown } | undefined;
     return Array.isArray(ui?.mimeTypes) && ui.mimeTypes.includes(PANEL_MIME);
   }) : undefined;
@@ -242,7 +257,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     const viewer_url = await viewer?.url(starting);
     return jsonText(viewer_url ? { ...data, viewer_url } : data);
   };
-  server.server.onclose = () => { jobs.close(); viewer?.close(); priorClose?.(); };
+  server.server.onclose = () => { jobs.close(); watched.close(); viewer?.close(); priorClose?.(); };
 
   // ---------------------------------------------------------------------------
   // TOOLS (15 core tools matching SWARM_MCP.md §6.1 + validation + 5 autonomous runtime tools)
@@ -1016,6 +1031,23 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
   );
 
   if (viewer) {
+    server.registerTool(
+      "swarm_watch",
+      {
+        description: "Show a swarm that another building-blocks process runs, such as one started from a script. Follows its checkpoint file and returns viewer_url. Read-only.",
+        inputSchema: { checkpoint_path: z.string().describe("Absolute path of the checkpoint file on this computer") },
+        ...panelMeta,
+      },
+      async ({ checkpoint_path }) => {
+        try {
+          const run = await watched.add(checkpoint_path, id => coordinator.listSwarms().includes(id));
+          return withViewer({ swarm_id: run.swarm_id, phase: run.phase }, true);
+        } catch (e) {
+          return errorResult(e);
+        }
+      }
+    );
+
     server.registerResource(
       "swarm_panel",
       PANEL_URI,
@@ -1029,7 +1061,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
       { description: "Compact state for the chat panel. `id` is a swarm or background job. Leaves out the state if its version is still `since`.", mimeType: "application/json" },
       async (uri, vars) => {
         const id = String(vars.id);
-        const job = coordinator.listSwarms().includes(id) ? undefined : jobs.status(id);
+        const job = swarms.listSwarms().includes(id) ? undefined : jobs.status(id);
         const swarm = job ? job.swarm_id : id;
         const data = {
           ...(job && { job: job.status, reason: job.failure_reason }),

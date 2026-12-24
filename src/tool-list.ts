@@ -6,7 +6,7 @@ export type ToolSet = "all" | "autonomous";
 
 const AUTONOMOUS = new Set([
   "swarm_run_autonomous", "swarm_job_status", "swarm_job_cancel", "swarm_resume", "swarm_status",
-  "swarm_log", "swarm_terminate", "swarm_list_models", "swarm_register_model", "swarm_list_profiles",
+  "swarm_log", "swarm_terminate", "swarm_watch", "swarm_list_models", "swarm_register_model", "swarm_list_profiles",
 ]);
 
 export function toolSet(value = process.env.BUILDING_BLOCKS_TOOLS): ToolSet {

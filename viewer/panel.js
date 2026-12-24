@@ -2,6 +2,7 @@
 // The chat client is the only connection: this page asks it to read the
 // server's `swarm://{id}/live/{since}` resource.
 import { graph } from "./graph.js";
+import { strip, tickTimes } from "./process.js";
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) =>
@@ -15,6 +16,7 @@ document.body.innerHTML = `
 <header><div><h1 id="title">Swarm</h1><p id="counts" aria-live="off"></p></div>
 <div class="actions"><button id="expand" hidden>Expand</button><button id="full" hidden>Open full viewer</button></div></header>
 <p id="note" role="status">Connecting to the swarm…</p>
+<div id="process"></div>
 <div id="detail" hidden></div>
 <div id="teams"></div>
 <section id="activity" hidden><h2>Latest activity</h2><ul id="feed"></ul></section>`;
@@ -217,12 +219,16 @@ function activity() {
   }));
   return data.events
     .filter((e) => e.kind !== "task" && e.type !== "Team spawned")
-    .map((e) => (e.kind === "message" ? e : { ...e, text: e.type }))
+    .map((e) => (e.kind === "message" || e.type === "Combined review" ? e : { ...e, text: e.type }))
     .concat(reviews)
     .sort((a, b) => Date.parse(b.time) - Date.parse(a.time));
 }
 const agent = (n, dots) => `<button class="agent ${n.state.tone}${dots ? " dot" : ""}${n.id === selected ? " chosen" : ""}" data-agent="${esc(n.id)}"
  title="${esc(n.title)} · ${esc(n.state.label)}" aria-label="${esc(n.title)}, ${esc(n.state.label)}" aria-pressed="${n.id === selected}"><i></i>${dots ? "" : `<span>${esc(n.title)}</span>`}</button>`;
+const reviews = (group) =>
+  group.length
+    ? `<article style="--c:${group[0].color}"><h2><span>Reviews and checks</span></h2><div class="agents">${group.map((n) => agent(n)).join("")}</div></article>`
+    : "";
 const outcome = () =>
   reason ||
   { cancelled: "This run was cancelled.", timed_out: "This run took too long and was stopped." }[job] ||
@@ -232,19 +238,21 @@ function render() {
   data = graph(run);
   const focused = document.activeElement?.dataset?.agent;
   const [root, ...rest] = data.nodes;
+  const agents = data.nodes.filter((n) => n.tier < 3).length;
   const stoppedEarly = ended() && !over();
+  $("#process").innerHTML = strip(stoppedEarly && run.process ? { ...run.process, working: [], working_total: 0 } : run.process, esc, document.body.classList.contains("fullscreen") ? 12 : 3);
   const workers = rest.filter((n) => n.tier === 2);
   // Names stop fitting on large swarms. Dots still show every agent.
   const dots = workers.length > 60;
   $("#title").textContent = run.request;
   $("#counts").innerHTML =
     `<b class="phase ${stoppedEarly || run.phase === "TERMINATED" ? "bad" : over() ? "done" : "active"}">${esc(stoppedEarly ? "Stopped" : PHASES[run.phase] || run.phase)}</b>` +
-    `<span>${data.nodes.length} agent${data.nodes.length === 1 ? "" : "s"}</span>` +
+    `<span>${agents} agent${agents === 1 ? "" : "s"}</span>` +
     TONES.map(([tone, label]) => {
       const n = workers.filter((w) => w.state.tone === tone).length;
       return n ? `<span class="${tone}"><i></i>${n} ${label}</span>` : "";
     }).join("");
-  note(stoppedEarly ? outcome() : run.awaiting_human ? "The swarm needs an answer from you. Check the chat." : workers.length || over() ? "" : "The orchestrator is planning. Teams appear here when they start.");
+  note(stoppedEarly ? outcome() : run.process?.not_running ? "The server that ran this swarm has stopped. This is its last saved state." : run.awaiting_human ? "The swarm needs an answer from you. Check the chat." : workers.length || over() ? "" : "The orchestrator is planning. Teams appear here when they start.");
   $("#teams").innerHTML = `<div class="root">${agent(root)}</div>` +
     rest
       .filter((n) => n.tier === 1)
@@ -255,7 +263,7 @@ function render() {
 <div class="bar"><i style="width:${team.length ? (done / team.length) * 100 : 0}%"></i></div>
 <div class="lead">${agent(lead)}</div><div class="agents${dots ? " dots" : ""}">${team.map((n) => agent(n, dots)).join("")}</div></article>`;
       })
-      .join("");
+      .join("") + reviews(rest.filter((n) => n.tier === 3));
   const items = activity();
   $("#activity").hidden = !items.length;
   $("#feed").innerHTML = items
@@ -277,7 +285,7 @@ function detail() {
   const n = selected && nodeOf(selected);
   $("#detail").hidden = !n;
   if (n)
-    $("#detail").innerHTML = `<b>${esc(n.title)}</b> · ${esc(n.state.label)} · ${esc(n.model)}<p>${esc(n.work)}</p>`;
+    $("#detail").innerHTML = `<b>${esc(n.title)}</b> · ${esc(n.state.label)} ${n.model ? ` · ${esc(n.model)}` : ""}<p>${esc(n.work)}</p>`;
 }
 $("#teams").onclick = (e) => {
   const button = e.target.closest("[data-agent]");
@@ -298,6 +306,7 @@ $("#expand").onclick = async () => {
   }
 };
 
+setInterval(() => !stopped && !finished() && !document.hidden && tickTimes($("#process")), 1000);
 let height = 0;
 const observer = new ResizeObserver(() => {
   const next = Math.ceil(document.body.getBoundingClientRect().height);

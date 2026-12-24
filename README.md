@@ -85,8 +85,9 @@ The **Kira XL demo** simulates one orchestrator, 10 team leads, and 40 specialis
 
 ![Kira XL demo showing the project brief, specialist assignments, review counts, and messages between agents](assets/swarm-viewer.png)
 
+- The **strip at the top** shows each stage (plan, build, task reviews, combined review, final checks, delivery) and who is working right now, on what and with which model.
 - **Work** shows each team's goal and each specialist's current or last recorded assignment. Select a team heading to focus its nodes in the graph.
-- **Graph** shows the reporting hierarchy, model assignments, and task status. Drag nodes to rearrange them or scroll to zoom.
+- **Graph** shows the reporting hierarchy, model assignments, and task status. The last column shows the reviews and checks that belong to no team: what each reviewer is reading, and what it found. Drag nodes to rearrange them or scroll to zoom.
 - **Run** is an observability dashboard backed only by recorded checkpoint fields: lifecycle-state census, model calls by tier (from `call_logs`), the persisted budget snapshot, message delivery evidence (recipient consumption receipts), reviews and artifact versions, gate results, and integrity flags for states the runtime is designed to prevent (e.g., delivery despite failed gates). A configured tier model is shown as configuration only — it does not imply the tier ran.
 - **Activity** is the event timeline with filter chips (Messages, Tasks, Reviews, Calls, Gates, System) and search. A `model_call_started` event with no matching call log shows as **in flight — no completion recorded**. Select a message to trace its route. Pausing the viewer leaves the swarm running.
 
@@ -96,7 +97,11 @@ When a swarm starts, the stdio MCP server opens this viewer in your browser and 
 
 The page follows the newest swarm. Pick another one from the run menu. Later swarms use the page that is already open. When the MCP server stops, the page says **Disconnected** and keeps the last state it received.
 
-**Inside the chat.** Chat clients that support [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) show a live panel in the conversation when a tool starts a swarm. It lists the teams, each agent's state and the latest messages and reviews, and it links to the full viewer. The browser page then stays closed. If no panel asks for the swarm within six seconds, the browser page opens. A client can show the panel only once the tool returns, so autonomous runs need `background: true` to be watched from the start.
+**Inside the chat.** Chat clients that support [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) show a live panel in the conversation when a tool starts a swarm. It lists the stages, the work going on now, the teams, the reviewers and the latest messages, and it links to the full viewer. The browser page then stays closed. If no panel asks for the swarm within six seconds, the browser page opens. A client can show the panel only once the tool returns, so autonomous runs need `background: true` to be watched from the start.
+
+**In the chat app's own browser.** The server can't open a browser inside your chat app, but your agent can if it has a tool for that. The server's instructions ask it to.
+
+**Swarms started somewhere else.** A swarm that runs from a script or in another server isn't in this one. Ask your agent to call `swarm_watch` with the absolute path of its checkpoint file. It then appears in the same viewer and chat panel, and shows **Not running** if its process ends early.
 
 Set `BUILDING_BLOCKS_VIEWER` in the MCP server's environment to change this:
 
@@ -314,7 +319,7 @@ Then `swarm_run_autonomous` needs only `{ "request": "..." }`. Without defaults,
 
 #### Spend fewer tokens on tool definitions
 
-A client may load every tool definition into the conversation. All 22 take about 7,800 tokens. If you only use autonomous runs, set `BUILDING_BLOCKS_TOOLS=autonomous` to list the 10 tools they need, about 3,700 tokens. It works over stdio and HTTP. This hides the other tools but isn't a permission setting.
+A client may load every tool definition into the conversation. All 23 take about 7,900 tokens. If you only use autonomous runs, set `BUILDING_BLOCKS_TOOLS=autonomous` to list the 11 tools they need, about 3,800 tokens. It works over stdio and HTTP. This hides the other tools but isn't a permission setting.
 
 #### Approve a custom provider
 
@@ -507,6 +512,7 @@ Consented retries reuse the **same task ID, spec, review history, and artifact l
 | `swarm_run_autonomous` | User / Client | One-request autonomous run (`request`) or continuation (`swarm_id`, optionally with `human_gate_results` or `retry_interrupted`). Orchestrator and leads reason via real model calls; shared budget/call cap; strict gates; returns a redacted run summary. See [Autonomous Runs](#autonomous-runs). |
 | `swarm_log` | User / Client | Page through swarm events with payloads by cursor and optional event type. |
 | `swarm_job_status` | User / Client | Poll a background job and page through event metadata. |
+| `swarm_watch` | User / Client | Show a swarm that another building-blocks process runs, from its checkpoint file. Read-only. Only over stdio, and not with `BUILDING_BLOCKS_VIEWER=off`. |
 | `swarm_job_cancel` | User / Client | Request cancellation and return the current job state. |
 | `swarm_run_queued` | User / Orchestrator | Execute all queued specialist tasks whose dependencies are accepted (automatic downstream execution); returns the status summary. |
 | `swarm_resume` | User / Client | Restore a swarm from a checkpoint file (path confined to the checkpoint directory). Accepted work is preserved; interrupted tasks are marked failed-interrupted and retry only via `swarm_run_autonomous { swarm_id, retry_interrupted: true }`. |
@@ -595,7 +601,7 @@ building-blocks/
 ├── src/
 │   ├── index.ts                      # Stdio CLI entrypoint & --config loader
 │   ├── gateway/                      # Optional authenticated loopback HTTP transport
-│   ├── server.ts                     # McpServer wiring: 22 tools, 13 resources, 3 prompts
+│   ├── server.ts                     # McpServer wiring: 23 tools, 13 resources, 3 prompts
 │   ├── version.ts                    # Package version reported over MCP
 │   ├── types.ts                      # Shared domain, routing, adapter, and state types
 │   ├── security.ts                   # Env-var validation, secret redaction, data disclosure

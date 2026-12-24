@@ -1,4 +1,5 @@
 import { replayCheckpoint } from "../src/swarm/checkpoint-replay.ts";
+import { processView } from "../src/viewer/process.ts";
 import { xl, advance } from "./xl.js";
 import { overview } from "./overview.js";
 import {
@@ -40,10 +41,16 @@ import {
   Info,
 } from "lucide";
 import { siOpenai, siClaude, siGooglegemini } from "simple-icons";
-import { graph } from "./graph";
+import { graph as draw } from "./graph";
+import { PART, partFiles, partResult, strip, tickTimes } from "./process.js";
 import { demo, messages } from "./demo";
 import { derive, lifecycle } from "./observability.js";
 import { runView, evidenceLine } from "./render.js";
+// The server sends this along. A checkpoint file or demo doesn't have it.
+// A file can't say whether its server still runs, so half an hour without a change counts as stopped.
+const STALE = 30 * 60 * 1000;
+const graph = (run) =>
+  draw(run, run?.process ?? (run?.blackboard && processView({ ...run, not_running: Date.now() - Date.parse(run.updated_at) > STALE })));
 const icon = (i, size = 17) =>
   createElement(i, { width: size, height: size, "stroke-width": 1.8 })
     .outerHTML;
@@ -60,6 +67,7 @@ document.body.innerHTML = `
 <header><strong>${icon(Blocks, 26)} Building Blocks</strong><span class="divider"></span><button id="run"><span></span><small></small>${icon(ChevronDown, 14)}</button>
 <div class="grow"></div>${button("pause", Pause, "Pause updates")}${button("open", FolderOpen, "Open checkpoint", "<span>Open run</span>")}${button("panel", PanelRight, "Toggle activity")}
 </header>
+<div id="process"></div>
 <div id="menu" hidden><button id="xl">Kira · XL production</button><button id="sample">${icon(Workflow)} Kira · Character design</button><button id="file">${icon(FileJson)} Open checkpoint…</button></div>
 <input hidden type="file" accept=".json" id="input">
 <main><section><nav><button id="work">Work</button><button id="map">Graph</button><button id="obs">Run</button></nav><div id="board"></div>
@@ -115,6 +123,7 @@ const icons = {
   shader: Sun,
 };
 function provider(n) {
+  if (!n.model) return "";
   const [logo, tint] =
     {
       openai: [siOpenai, "#eee"],
@@ -155,7 +164,7 @@ $("#board").onclick = (e) => {
   if (jump) {
     const lead = data.nodes[jump.dataset.jump];
     showBoard(false);
-    center(data.nodes.filter((n) => n.teamId === lead.teamId));
+    center(data.nodes.filter((n) => (lead.tier === 3 ? n.tier === 3 : n.teamId === lead.teamId)));
   } else if (row) select(data.nodes[row.dataset.agent].id);
 };
 function drawBoard() {
@@ -170,6 +179,7 @@ function drawBoard() {
   );
 }
 function cards() {
+  $("#process").innerHTML = strip(data.process, esc);
   drawBoard();
   $("#cards").innerHTML =
     data.nodes
@@ -177,19 +187,20 @@ function cards() {
         (n, i) => `
  <button class="node" data-i="${i}" style="--c:${n.color};left:${n.x}px;top:${n.y}px" title="${esc(n.title)} · ${esc(n.work)}">
  ${n.tier ? '<i class="port left"></i>' : ""}
- <div class="title"><span class="avatar">${icon(n.tier === 0 ? Workflow : (run === demo && icons[n.id]) || (n.tier === 1 ? Users : Bot), 20)}</span><b>${name(n.id)}</b></div>
+ <div class="title"><span class="avatar">${icon(n.tier === 0 ? Workflow : n.tier === 3 ? ClipboardCheck : (run === demo && icons[n.id]) || (n.tier === 1 ? Users : Bot), 20)}</span><b>${name(n.id)}</b></div>
  <div class="workline">${esc(n.work)}</div><div class="meta">${provider(n)}${status(n)}</div>
  ${n.tier < 2 ? '<i class="port right"></i>' : ""}</button>`,
       )
       .join("") +
-    [Network, Users, Bot]
+    [Network, Users, Bot, ClipboardCheck]
+      .slice(0, Math.max(...data.nodes.map((n) => n.tier)) > 2 ? 4 : 3)
       .map(
         (ico, i) =>
-          `<div class="tier" style="left:${i * 398}px">${icon(ico, 16)}${["Orchestrator", "Team leads", "Specialists"][i]} <span>${data.nodes.filter((n) => n.tier === i).length}</span></div>`,
+          `<div class="tier" style="left:${i * 398}px">${icon(ico, 16)}${["Orchestrator", "Team leads", "Specialists", "Reviews and checks"][i]} <span>${data.nodes.filter((n) => n.tier === i).length}</span></div>`,
       )
       .join("");
   $("#stats").innerHTML =
-    `${icon(Network)} ${data.nodes.length} agents <em>·</em> ${Object.keys(run.teams).length} teams <em>·</em> ${new Set(data.nodes.map((n) => n.provider)).size} providers${data.obs?.usage.calls ? ` <em>·</em> ${data.obs.usage.calls} recorded calls` : ""} ${icon(ChevronDown, 14)}`;
+    `${icon(Network)} ${data.nodes.filter((n) => n.tier < 3).length} agents <em>·</em> ${Object.keys(run.teams).length} teams <em>·</em> ${new Set(data.nodes.map((n) => n.provider).filter(Boolean)).size} providers${data.obs?.usage.calls ? ` <em>·</em> ${data.obs.usage.calls} recorded calls` : ""} ${icon(ChevronDown, 14)}`;
   links();
 }
 
@@ -319,9 +330,20 @@ function details() {
   const n = byId(selected);
   const calls = data.obs?.byAgent[selected];
   $("#detail").innerHTML = n
-    ? `<div class="info"><button id="clear" title="Clear selection">${icon(X)}</button><b style="color:${n.color}">${name(n.id)}</b><p>${esc(n.team || "Swarm")} · ${esc(n.provider)} / ${esc(n.model)}</p>${esc(n.detail)}${n.jobs.map((t) => `<p>${esc(lifecycle(t.status).label)} · ${esc(t.spec.objective)}</p>`).join("")}<p class="ev">${calls ? `${calls.calls} recorded model call${calls.calls === 1 ? "" : "s"} · ${calls.total_tokens} tokens · ${calls.errors} error${calls.errors === 1 ? "" : "s"}` : "No recorded model calls"}${data.obs?.simulated ? " · simulated demo" : ""}</p></div>`
+    ? n.tier === 3 ? reviewInfo(n) : `<div class="info"><button id="clear" title="Clear selection">${icon(X)}</button><b style="color:${n.color}">${name(n.id)}</b><p>${esc(n.team || "Swarm")} · ${esc(n.provider)} / ${esc(n.model)}</p>${esc(n.detail)}${n.jobs.map((t) => `<p>${esc(lifecycle(t.status).label)} · ${esc(t.spec.objective)}</p>`).join("")}<p class="ev">${calls ? `${calls.calls} recorded model call${calls.calls === 1 ? "" : "s"} · ${calls.total_tokens} tokens · ${calls.errors} error${calls.errors === 1 ? "" : "s"}` : "No recorded model calls"}${data.obs?.simulated ? " · simulated demo" : ""}</p></div>`
     : "";
   if (n) $("#clear").onclick = () => select(null);
+}
+/** What a reviewer has read, and what it found. */
+function reviewInfo(n) {
+  const order = ["reading", "checking", "failed", "waiting", "done"];
+  const rows = [...n.parts].sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || b.findings - a.findings);
+  return `<div class="info"><button id="clear" title="Clear selection">${icon(X)}</button><b style="color:${n.color}">${esc(n.title)}</b><p>${n.model ? `${esc(n.provider)} / ${esc(n.model)}` : "Run by the server"}</p>${esc(n.work)}${n.findings
+    .slice(0, 20)
+    .map((f) => `<p><b class="${f.severity === "minor" ? "" : "fix"}">${esc(f.severity)}</b> ${esc(f.file)}:${esc(f.line)} · ${esc(f.claim)}</p>`)
+    .join("")}${n.findings.length > 20 ? `<p>and ${n.findings.length - 20} more findings</p>` : ""}${rows
+    .map((p) => `<p class="ev" title="${esc(p.files.join("\n"))}">${esc(partFiles(p))} · ${esc(p.status === "done" ? partResult(p) : PART[p.status] ?? p.status)}</p>`)
+    .join("")}</div>`;
 }
 let filter = "all";
 const KINDS = [
@@ -728,6 +750,7 @@ document.onkeydown = (e) => {
     select(null);
   }
 };
+setInterval(() => !paused && tickTimes($("#process")), 1000);
 let busy = false;
 setInterval(async () => {
   if (paused || busy || drag || !handle) return;

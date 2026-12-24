@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { redactData, redactSecrets } from "../security.js";
 import type { SwarmRecord } from "../types.js";
 import { panelRecord } from "./panel.js";
+import { processView } from "./process.js";
 
 /** "link" serves the page without opening it. */
 export type ViewerMode = "open" | "link" | "off";
@@ -114,6 +115,7 @@ export function viewerRecord(sw: SwarmRecord): unknown {
     },
     events: sw.events,
     call_logs: sw.call_logs,
+    process: processView(sw),
     final: final && {
       status: final.status,
       gate_results: final.gate_results,

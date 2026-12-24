@@ -226,6 +226,12 @@ export function readCheckpointLock(safePath: string): CheckpointLockRecord | und
   return readLockStable(checkpointLockPath(safePath));
 }
 
+/** Whether a process still owns this checkpoint. One on another machine counts as running, because it can't be checked from here. */
+export function checkpointOwned(safePath: string): boolean {
+  const holder = readLock(checkpointLockPath(safePath));
+  return holder !== undefined && (holder.hostname !== os.hostname() || pidAlive(holder.pid));
+}
+
 /**
  * Relinquish ownership acquired by this process (e.g. after a failed
  * validation). Removes the lock only while the token still matches, so a

@@ -84,7 +84,7 @@ try {
   const panel = page.frameLocator("iframe");
   const shot = (name) => shots && page.screenshot({ path: `${shots}/${name}.png` });
 
-  const job = await start("Build a CSV import tool with <b>tests</b>");
+  const job = await start("Build a CSV import tool with <b>tests</b>", { change_review: "team" });
   await show(job);
   await panel.locator("#title", { hasText: "CSV import" }).waitFor();
   assert.equal(await panel.locator("#title b").count(), 0);
@@ -109,6 +109,9 @@ try {
   // The chat already shows the swarm, so no browser page opens.
   await wait(3000);
   assert.deepEqual(opened, []);
+  await panel.locator(".now b", { hasText: "Team consistency review" }).first().waitFor({ timeout: 40000 });
+  await panel.locator("article .agent", { hasText: "Team consistency review" }).waitFor();
+  await shot("panel-review");
   await panel.locator(".phase", { hasText: "Delivered" }).waitFor({ timeout: 40000 });
   const reads = await page.evaluate(() => window.reads);
   await wait(2500);

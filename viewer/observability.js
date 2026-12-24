@@ -61,6 +61,9 @@ const EVENT_LABELS = {
   message_consumed: "Message consumed",
   tool_called: "Tool called",
   gate_checked: "Gate checked",
+  gate_check_started: "Gate checks started",
+  change_review_started: "Combined review started",
+  change_review_finished: "Combined review finished",
   model_call_started: "Model call started",
   model_stream_progress: "Model stream progress",
   autonomy_recovery_started: "Recovery started",
@@ -114,6 +117,9 @@ const EVENT_KINDS = {
   queue_drained: "task",
   tool_called: "task",
   gate_checked: "task",
+  gate_check_started: "gate",
+  change_review_started: "review",
+  change_review_finished: "review",
   model_call_started: "call",
   model_stream_progress: "call",
   autonomy_recovery_started: "task",
@@ -617,6 +623,12 @@ export function timeline(run, { rootId, leadOf, resolve }) {
     } else if (e.type === "rate_limit_hit") {
       to = p.provider || null;
       text = `${p.alias || p.provider} · attempt ${p.attempt ?? 1}`;
+    } else if (e.type === "change_review_started") {
+      text = `Checks: ${["team consistency", ...(p.passes || [])].join(", ")}`;
+    } else if (e.type === "change_review_finished") {
+      text = `${p.parts ?? "?"} parts · ${p.blocking ?? 0} to fix · ${p.minor ?? 0} minor${p.omitted ? ` · ${p.omitted} not reviewed` : ""}`;
+    } else if (e.type === "gate_check_started") {
+      text = (p.gates || []).join(", ") || label;
     } else if (e.type === "plan_approved") {
       from = rootId;
       text = `${p.teams ?? "?"} teams · ${p.specialists ?? "?"} specialists`;

@@ -22,9 +22,11 @@ The viewer reads finished checkpoints and the change records of a live run. See 
 
 ### Views
 
+The strip above every view shows the stages of the run and the work going on now, taken from model calls without a result, running tasks and running checks. A checkpoint file that hasn't changed for 30 minutes counts as not running.
+
 **Work** shows the project brief, team mandates and current or last recorded specialist assignments. Counts represent specialists, not tasks. Choose a team heading to focus its nodes, or use **Graph** for the full hierarchy. Large checkpoints open in Work view by default. The XL simulation changes a task state every six seconds and cycles approved assignments into another pass.
 
-**Graph** is the hierarchy canvas. Drag nodes to rearrange them, drag the background to pan, and scroll to zoom. Click the agent count to find a team, agent, model or provider. Select a node for its tasks, recorded model calls and activity. Select an activity row to pause updates and trace its direction. Resume with Play. Pausing affects the viewer only. Fit frames the graph and Reset restores the original positions.
+**Graph** is the hierarchy canvas. Its last column has the task reviews, one node for each pass of the combined review, and the final checks. Purple lines lead to the work being read now, and red lines to work with a problem to fix. Select a review node for its files and findings. Drag nodes to rearrange them, drag the background to pan, and scroll to zoom. Click the agent count to find a team, agent, model or provider. Select a node for its tasks, recorded model calls and activity. Select an activity row to pause updates and trace its direction. Resume with Play. Pausing affects the viewer only. Fit frames the graph and Reset restores the original positions.
 
 **Run** is the observability dashboard, backed only by recorded checkpoint fields:
 
