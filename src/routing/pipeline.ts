@@ -1230,11 +1230,36 @@ export class CallPipeline {
         ...req,
         params: { ...(req.params ?? {}), max_tokens: Math.min(estOut, allowedOut) },
       };
+      const settle = (usage: Usage) => {
+        const recorded = acct.budget.settle(acct.config, reservation, usage, false, acct.isFallback);
+        if (recorded.overshoot_tokens > 0 || recorded.overshoot_cost > 0) {
+          callbacks?.onEvent?.("budget_overspend", {
+            trace_id: acct.traceId,
+            agent_id: ctx.agent_id,
+            task_id: ctx.task_id,
+            alias: acct.alias,
+            reserved_tokens: reservation.tokens,
+            actual_tokens: usage.input_tokens + usage.output_tokens,
+            overshoot_tokens: recorded.overshoot_tokens,
+            overshoot_cost: recorded.overshoot_cost,
+          });
+        }
+        if (recorded.crossed80) callbacks?.onBudgetThreshold?.(80, acct.budget.snapshot(acct.config));
+        if (recorded.crossed95) callbacks?.onBudgetThreshold?.(95, acct.budget.snapshot(acct.config));
+        totals.input_tokens += usage.input_tokens;
+        totals.output_tokens += usage.output_tokens;
+        totals.cached += usage.cached_input_tokens ?? 0;
+        totals.written += usage.cache_write_tokens ?? 0;
+        totals.cost = Number((totals.cost + recorded.cost).toFixed(4));
+        totals.calls += 1;
+        if (usage.estimated) totals.estimated = true;
+      };
       let resp: NormalizedResponse;
       try {
         resp = await completeFn(cappedReq, entry, ctx);
       } catch (e) {
-        acct.budget.release(reservation);
+        if (e instanceof SwarmAdapterError && e.usage) settle(e.usage);
+        else acct.budget.release(reservation);
         throw e;
       }
       const { usage, substituted } = normalizeUsage(resp.usage, cappedReq, resp.text, resp.tool_calls);
@@ -1247,28 +1272,7 @@ export class CallPipeline {
           alias: acct.alias,
         });
       }
-      const recorded = acct.budget.settle(acct.config, reservation, usage, false, acct.isFallback);
-      if (recorded.overshoot_tokens > 0 || recorded.overshoot_cost > 0) {
-        callbacks?.onEvent?.("budget_overspend", {
-          trace_id: acct.traceId,
-          agent_id: ctx.agent_id,
-          task_id: ctx.task_id,
-          alias: acct.alias,
-          reserved_tokens: reservation.tokens,
-          actual_tokens: usage.input_tokens + usage.output_tokens,
-          overshoot_tokens: recorded.overshoot_tokens,
-          overshoot_cost: recorded.overshoot_cost,
-        });
-      }
-      if (recorded.crossed80) callbacks?.onBudgetThreshold?.(80, acct.budget.snapshot(acct.config));
-      if (recorded.crossed95) callbacks?.onBudgetThreshold?.(95, acct.budget.snapshot(acct.config));
-      totals.input_tokens += usage.input_tokens;
-      totals.output_tokens += usage.output_tokens;
-      totals.cached += usage.cached_input_tokens ?? 0;
-      totals.written += usage.cache_write_tokens ?? 0;
-      totals.cost = Number((totals.cost + recorded.cost).toFixed(4));
-      totals.calls += 1;
-      if (usage.estimated) totals.estimated = true;
+      settle(usage);
       return resp;
     };
 

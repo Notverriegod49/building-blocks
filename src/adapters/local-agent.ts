@@ -3,7 +3,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { redactSecrets } from "../security.js";
+import { redactSecrets, trackSecretEnvVar } from "../security.js";
 import { baseEnv, killTree } from "../tools/command.js";
 import { findEngine } from "../tools/container.js";
 import type {
@@ -28,6 +28,7 @@ export type LocalAgentId = "claude_code";
 
 /** One takes about 330 MB of memory. */
 const DEFAULT_PROCESSES = 6;
+const THINKING_LEVELS = ["minimal", "low", "medium", "high", "xhigh"];
 const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
 
 export function localAgentConfig(input: unknown = {}): LocalAgentConfig {
@@ -103,7 +104,7 @@ export const CLAUDE_CODE: Program = {
 const processKey = randomBytes(16);
 
 /** The conversation as text. Only the end changes from one turn to the next, so the provider can reuse its cache. */
-export function renderRequest(req: NormalizedRequest): { system: string; blocks: string[] } {
+export function renderRequest(req: NormalizedRequest): { system: string; blocks: string[]; offered: boolean } {
   const forced = typeof req.tool_choice === "object" ? req.tool_choice.name : undefined;
   const tools = req.tool_choice === "none" ? [] : req.tools ?? [];
   const only = forced && tools.length === 1 ? tools[0] : undefined;
@@ -137,21 +138,56 @@ export function renderRequest(req: NormalizedRequest): { system: string; blocks:
     else blocks[blocks.length - 1] += "\n\n" + part;
   }
   if (forced && !only) blocks.push(`Reply now with a single call to ${forced}. Other calls won't run.`);
-  return { system, blocks };
+  // A forced report is plain JSON, so its fields are never read as calls.
+  return { system, blocks, offered: tools.length > 0 && !only };
+}
+
+const CALLS = /\{\s*"tool_calls"\s*:/;
+
+/** Where the JSON object that begins at `start` ends, or -1 if it never does. */
+function objectEnd(s: string, start: number): number {
+  let depth = 0, quoted = false;
+  for (let i = start; i < s.length; i++) {
+    const c = s[i];
+    if (quoted) { if (c === "\\") i++; else if (c === '"') quoted = false; }
+    else if (c === '"') quoted = true;
+    else if (c === "{") depth++;
+    else if (c === "}" && !--depth) return i + 1;
+  }
+  return -1;
 }
 
 /** Undefined when the reply tries to call tools but can't be read. */
 export function parseReply(raw: string, offered: boolean, newId: () => string): { text: string; json?: unknown; calls: ToolCall[] } | undefined {
   const read = (s: string) => { try { return JSON.parse(s) as unknown; } catch { return undefined; } };
-  const start = raw.search(/\{\s*"tool_calls"\s*:/);
-  const json = read(raw.trim()) ?? (start >= 0 ? read(raw.slice(start, raw.lastIndexOf("}") + 1)) : undefined) ?? read(stripCodeFencesAndExtractJson(raw));
-  const list = json && typeof json === "object" ? (json as { tool_calls?: unknown }).tool_calls : undefined;
-  if (!offered) return { text: raw, ...(json !== undefined ? { json } : {}), calls: [] };
-  if (list === undefined) return start >= 0 && json === undefined ? undefined : { text: raw, ...(json !== undefined ? { json } : {}), calls: [] };
+  const listIn = (value: unknown) => value && typeof value === "object" ? (value as { tool_calls?: unknown }).tool_calls : undefined;
+  const whole = read(raw.trim());
+  const start = offered && (whole === undefined || listIn(whole) !== undefined) ? raw.search(CALLS) : -1;
+  const answer = () => { const json = whole ?? read(stripCodeFencesAndExtractJson(raw)); return { text: raw, ...(json !== undefined ? { json } : {}), calls: [] }; };
+  let list = offered ? listIn(whole) : undefined;
+  if (list === undefined) {
+    if (start < 0) return answer();
+    const end = objectEnd(raw, start);
+    list = end < 0 ? undefined : listIn(read(raw.slice(start, end)));
+    if (list === undefined) {
+      // An answer may mention the format in a sentence. A broken call starts its line, stops short or ends the reply.
+      const inSentence = end >= 0 && raw.slice(end).trim() && raw.slice(raw.lastIndexOf("\n", start) + 1, start).trim();
+      return inSentence ? answer() : undefined;
+    }
+    // Some replies put each call in its own object. Anything after other text may rest on invented results.
+    for (let from = end; Array.isArray(list);) {
+      const next = raw.slice(from).match(/^\s*(?=\{\s*"tool_calls"\s*:)/);
+      if (!next) break;
+      const at = from + next[0].length, stop = objectEnd(raw, at), more = stop < 0 ? undefined : listIn(read(raw.slice(at, stop)));
+      if (!Array.isArray(more)) return undefined;
+      list = [...list, ...more];
+      from = stop;
+    }
+  }
   if (!Array.isArray(list) || !list.length) return undefined;
   const calls: ToolCall[] = [];
   for (const c of list as { name?: unknown; input?: unknown }[]) {
-    if (!c || typeof c.name !== "string" || (c.input !== undefined && (!c.input || typeof c.input !== "object" || Array.isArray(c.input)))) return undefined;
+    if (!c || typeof c.name !== "string" || !c.name.trim() || (c.input !== undefined && (!c.input || typeof c.input !== "object" || Array.isArray(c.input)))) return undefined;
     calls.push({ id: newId(), name: c.name, input: (c.input ?? {}) as Record<string, unknown> });
   }
   return { text: start > 0 ? raw.slice(0, start).replace(/```(?:json)?\s*$/, "").trim() : "", calls };
@@ -180,20 +216,28 @@ export class LocalAgentAdapter implements ProviderAdapter {
   constructor(private readonly program: Program, private readonly config: LocalAgentConfig = {}, private readonly agentFolders: string[] = []) {
     this.id = program.id;
     this.slots = new Semaphore(config.max_processes ?? DEFAULT_PROCESSES);
+    trackSecretEnvVar("CLAUDE_CODE_OAUTH_TOKEN");
   }
 
   private find(): string | undefined {
-    return this.config.paths?.[this.id] ?? findEngine(this.program.command, this.agentFolders);
+    const set = this.config.paths?.[this.id];
+    if (!set) return findEngine(this.program.command, this.agentFolders);
+    // Windows can't start scripts such as npm's claude.cmd without a shell.
+    if (process.platform === "win32" && /\.(cmd|bat|ps1)$/i.test(set)) return undefined;
+    return fs.statSync(set, { throwIfNoEntry: false })?.isFile() ? set : undefined;
   }
 
-  private problem(entry: ModelEntry): { code: ErrorCode; message: string } | undefined {
+  private problem(entry: ModelEntry, level: unknown = entry.params?.thinking_level): { code: ErrorCode; message: string } | undefined {
     const { name, command } = this.program;
     const invalid = (message: string) => ({ code: "invalid_request" as const, message });
     if (entry.api_key_env || entry.base_url) return invalid(`${name} uses its own sign-in, so api_key_env and base_url don't apply.`);
     if (!entry.model) return invalid(`Set model to one ${name} knows, or to "default".`);
     // It becomes a command argument, so it must not look like an option.
     if (!/^[a-z0-9][\w.:/@[\]-]{0,127}$/i.test(entry.model)) return invalid("Invalid model name.");
+    if (level !== undefined && !THINKING_LEVELS.includes(level as string)) return invalid(`thinking_level must be one of ${THINKING_LEVELS.join(", ")}.`);
     if (!this.find()) {
+      const set = this.config.paths?.[this.id];
+      if (set) return { code: "capability_missing", message: `local_agents.paths.${this.id} in the server config must be a program file that exists${process.platform === "win32" ? ", not a .cmd, .bat or .ps1 script" : ""}: ${set}` };
       return { code: "capability_missing", message: `${name} was not found on PATH. Install it${process.platform === "win32" ? ` so that ${command}.exe is on PATH (npm's ${command}.cmd can't be started directly)` : ""}, or set local_agents.paths.${this.id} in the server config.` };
     }
     return undefined;
@@ -212,26 +256,34 @@ export class LocalAgentAdapter implements ProviderAdapter {
   }
 
   async complete(req: NormalizedRequest, entry: ModelEntry, ctx: CallContext): Promise<NormalizedResponse> {
-    const problem = this.problem(entry);
+    const level = req.params?.thinking_level ?? entry.params?.thinking_level;
+    const problem = this.problem(entry, level);
     if (problem) throw new SwarmAdapterError({ ...problem, retryable: false });
     const started = Date.now();
-    const { system, blocks } = renderRequest(req);
-    const offered = Boolean(req.tools?.length) && req.tool_choice !== "none";
+    const { system, blocks, offered } = renderRequest(req);
     const newId = () => `${this.id}_${++this.calls}`;
     const usage: Usage = { input_tokens: 0, output_tokens: 0 };
+    // A failed call can still have used tokens. They belong in the budget.
+    const fail = (error: unknown) => {
+      if (error instanceof SwarmAdapterError && usage.input_tokens + usage.output_tokens > 0) error.usage = usage;
+      return error;
+    };
     let reply!: AgentReply, parsed: ReturnType<typeof parseReply>;
     for (let attempt = 0; attempt < 2 && !parsed; attempt++) {
-      reply = await this.run(system, blocks, req, entry, ctx);
+      let error: SwarmAdapterError | undefined;
+      try { ({ reply, error } = await this.run(system, blocks, level, entry, ctx)); } catch (e) { throw fail(e); }
+      if (error && !reply.usage) throw fail(error);
       const used = reply.usage ?? { input_tokens: estimateRequestTokens({ system, messages: blocks.map(text => ({ role: "user", content: [{ type: "text", text }] })) }), output_tokens: estimateOutputTokens(reply.text), estimated: true };
       usage.input_tokens += used.input_tokens;
       usage.output_tokens += used.output_tokens;
       if (used.cached_input_tokens) usage.cached_input_tokens = (usage.cached_input_tokens ?? 0) + used.cached_input_tokens;
       if (used.estimated) usage.estimated = true;
+      if (error) throw fail(error);
       parsed = parseReply(reply.text, offered, newId);
       // Ask again here. The pipeline would take it for a final report and end the task.
-      if (!parsed) blocks.push(`Your earlier reply:\n${reply.text}`, "Those tool calls could not be read, so none ran. Send them again as valid JSON in the format above.");
+      if (!parsed) blocks.push(`Your earlier reply:\n${reply.text}`, "Those tool calls could not be read, so none ran. Send them again as valid JSON in the format above. If that was your final answer, send it again without the tool_calls JSON.");
     }
-    if (!parsed) throw new SwarmAdapterError({ code: "output_malformed", message: `${this.program.name} sent tool calls that could not be read.`, retryable: false });
+    if (!parsed) throw fail(new SwarmAdapterError({ code: "output_malformed", message: `${this.program.name} sent tool calls that could not be read.`, retryable: false }));
     return {
       text: parsed.text, ...(parsed.json !== undefined ? { json: parsed.json } : {}), tool_calls: parsed.calls,
       stop_reason: parsed.calls.length ? "tool_use" : reply.stop ?? "end",
@@ -239,7 +291,7 @@ export class LocalAgentAdapter implements ProviderAdapter {
     };
   }
 
-  private async run(system: string, blocks: string[], req: NormalizedRequest, entry: ModelEntry, ctx: CallContext): Promise<AgentReply> {
+  private async run(system: string, blocks: string[], level: string | undefined, entry: ModelEntry, ctx: CallContext): Promise<{ reply: AgentReply; error?: SwarmAdapterError }> {
     await this.slots.acquire(ctx.abort);
     let dir: string | undefined;
     try {
@@ -248,16 +300,15 @@ export class LocalAgentAdapter implements ProviderAdapter {
       const systemFile = path.join(dir, "system.txt"), cwd = path.join(dir, "empty");
       fs.mkdirSync(cwd);
       fs.writeFileSync(systemFile, system, { mode: 0o600 });
-      const level = req.params?.thinking_level ?? entry.params?.thinking_level;
       const args = this.program.args({
         systemFile, webSearch: this.config.web_search ?? false,
         ...(entry.model !== "default" ? { model: entry.model } : {}), ...(level ? { effort: level === "minimal" ? "low" : level } : {}),
       });
       const { stdout, stderr, code } = await this.spawn(this.find()!, args, this.program.stdin(blocks), cwd, ctx);
       const reply = this.program.parse(stdout);
-      if (reply.refused) throw new SwarmAdapterError({ code: "content_filtered", message: "The model declined this request.", retryable: false });
-      if (reply.error || code !== 0) throw failure(this.program, [reply.error, reply.error && stdout.trim() ? "" : stderr.trim().slice(-300)].filter(Boolean).join(" ") || `${this.program.name} exited with code ${code}.`);
-      return reply;
+      if (reply.refused) return { reply, error: new SwarmAdapterError({ code: "content_filtered", message: "The model declined this request.", retryable: false }) };
+      if (reply.error || code !== 0) return { reply, error: failure(this.program, [reply.error, reply.error && stdout.trim() ? "" : stderr.trim().slice(-300)].filter(Boolean).join(" ") || `${this.program.name} exited with code ${code}.`) };
+      return { reply };
     } finally {
       this.slots.release();
       // Windows can hold the folder for a moment after the program ends.
@@ -268,8 +319,13 @@ export class LocalAgentAdapter implements ProviderAdapter {
   private spawn(file: string, args: string[], input: string, cwd: string, ctx: CallContext): Promise<{ stdout: string; stderr: string; code: number | null }> {
     const timeout = Number.isFinite(ctx.timeout_ms) && ctx.timeout_ms > 0 ? ctx.timeout_ms : 120_000;
     return new Promise((resolve, reject) => {
+      if (ctx.abort.aborted) return reject(new SwarmAdapterError({ code: "timeout", message: "Request aborted by caller", retryable: false }));
+      const notStarted = (e: NodeJS.ErrnoException) => new SwarmAdapterError({ code: "capability_missing", message: `${this.program.name} could not start: ${e.code ?? "unknown error"}`, retryable: false });
       const env = { ...baseEnv(SIGN_IN_ENV), DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
-      const child = spawn(file, args, { cwd, env, shell: false, windowsHide: true, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"] });
+      const start = () => spawn(file, args, { cwd, env, shell: false, windowsHide: true, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"] });
+      let child: ReturnType<typeof start>;
+      // Some failures are thrown, others arrive as an event.
+      try { child = start(); } catch (e) { return reject(notStarted(e as NodeJS.ErrnoException)); }
       const out: Buffer[] = [], err: Buffer[] = [];
       let bytes = 0, settled = false;
       const settle = (finish: () => void) => {
@@ -283,7 +339,6 @@ export class LocalAgentAdapter implements ProviderAdapter {
       const onAbort = () => stop(new SwarmAdapterError({ code: "timeout", message: "Request aborted by caller", retryable: false }));
       const timer = setTimeout(() => stop(new SwarmAdapterError({ code: "timeout", message: `${this.program.name} timed out after ${timeout}ms`, retryable: true })), timeout);
       ctx.abort.addEventListener("abort", onAbort, { once: true });
-      if (ctx.abort.aborted) onAbort();
       const collect = (into: Buffer[]) => (chunk: Buffer) => {
         bytes += chunk.length;
         if (bytes > MAX_OUTPUT_BYTES) stop(new SwarmAdapterError({ code: "server_error", message: `${this.program.name} sent too much output.`, retryable: false }));
@@ -293,7 +348,7 @@ export class LocalAgentAdapter implements ProviderAdapter {
       child.stderr.on("data", collect(err));
       // It can exit before it has read everything. Its own error says why.
       child.stdin.on("error", () => undefined);
-      child.once("error", (e: NodeJS.ErrnoException) => settle(() => reject(new SwarmAdapterError({ code: "capability_missing", message: `${this.program.name} could not start: ${e.code ?? "unknown error"}`, retryable: false }))));
+      child.once("error", (e: NodeJS.ErrnoException) => settle(() => reject(notStarted(e))));
       child.once("close", code => settle(() => resolve({ stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8"), code })));
       child.stdin.end(input);
     });

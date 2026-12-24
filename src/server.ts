@@ -740,7 +740,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
             context_window: z.number().int().positive().optional(),
           })
           .optional()
-          .describe("Shorthand: one model for the swarm. Leads and planner use the host's model if the host runs model calls for servers, else this one. Leave models out entirely to use the server's defaults."),
+          .describe("Shorthand: one model for the swarm. Leads and planner use the host's model if the host runs model calls for servers, else this one. {\"provider\":\"claude_code\",\"model\":\"sonnet\"} uses the Claude Code on this computer without an API key. Leave models out entirely to use the server's defaults."),
         models: z.record(z.string(), ModelEntrySchema).optional(),
         model_bindings: z
           .object({

@@ -4,8 +4,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
 import { CLAUDE_CODE, LocalAgentAdapter, localAgentConfig, parseReply, renderRequest } from "../src/adapters/local-agent.js";
-import { createDefaultAdapterRegistry } from "../src/adapters/index.js";
+import { AdapterRegistry, createDefaultAdapterRegistry } from "../src/adapters/index.js";
 import { createBuildingBlocksServer } from "../src/server.js";
+import { BudgetTracker, CallPipeline } from "../src/routing/pipeline.js";
+import { DEFAULT_LIMITS, ModelRouter, normalizeSwarmConfig } from "../src/routing/router.js";
+import { redactSecrets } from "../src/security.js";
 import type { CallContext, ModelEntry, NormalizedRequest } from "../src/types.js";
 
 const dir = fs.mkdtempSync(path.join(tmpdir(), "bb-local-agent-"));
@@ -78,6 +81,67 @@ test("replies are read with fences, prose and code inside strings", () => {
   assert.deepEqual(parseReply(call, false, id)?.calls, []);
 });
 
+test("only real calls run when a reply holds more than one JSON object", () => {
+  const id = () => "x", call = (name: string) => JSON.stringify({ tool_calls: [{ name, input: { a: "}" } }] });
+  const names = (raw: string) => parseReply(raw, true, id)?.calls.map(c => c.name);
+  assert.deepEqual(names(call("a") + "\nThen I will check {foo}."), ["a"]);
+  assert.deepEqual(names(call("a") + "\n" + call("b")), ["a", "b"]);
+  // The second call follows a result the model made up.
+  assert.deepEqual(names(call("a") + "\nIt returned {}.\n" + call("b")), ["a"]);
+  assert.equal(names(call("a") + '\n{"tool_calls":[{"name":'), undefined);
+  assert.equal(names(call(" ")), undefined);
+  const answer = 'I updated parseReply to handle {"tool_calls": [...]} properly.';
+  assert.deepEqual(parseReply(answer, true, id), { text: answer, calls: [] });
+  for (const bad of ['Reading.\n{"tool_calls": [...]}\nDone.', 'Reading. {"tool_calls": [...]}', 'Reading. {"tool_calls":[{"name":"a"']) assert.equal(parseReply(bad, true, id), undefined, bad);
+});
+
+test("a forced report may have its own tool_calls field", async () => {
+  const report = { tool_calls: [], summary: "none" };
+  const r = await fake(`reply(${JSON.stringify(JSON.stringify(report))})`).complete(request({ tools: [{ name: "submit", description: "", input_schema: { type: "object" } }], tool_choice: { name: "submit" } }), entry(), ctx());
+  assert.deepEqual([r.json, r.tool_calls, r.usage.output_tokens], [report, [], 5]);
+});
+
+test("tokens used by a failed call count toward the budget", async () => {
+  const run = async (body: string) => {
+    const adapters = new AdapterRegistry(), budget = new BudgetTracker();
+    adapters.register(fake(body));
+    const config = normalizeSwarmConfig({ models: { main: { provider: "claude_code", model: "sonnet" } }, model_bindings: { tiers: { specialist: "main" } } });
+    await assert.rejects(new CallPipeline(adapters, new ModelRouter(adapters)).execute({ swarm_id: "s", config, limits: DEFAULT_LIMITS, budget, agent: { agent_id: "a", tier: "specialist" }, request: request({ tools, tool_choice: "auto" }), callbacks: { toolExecutor: async () => ({ content: "" }) as any } }));
+    assert.equal(budget.getReserved().tokens, 0);
+    return budget.snapshot(config).total_tokens;
+  };
+  assert.deepEqual(await Promise.all([run(`reply('{"tool_calls":[')`), run(`reply("", { stop_reason: "refusal" })`)]), [210, 105]);
+});
+
+test("characters split between chunks survive, and endless output is stopped", async () => {
+  const split = fake(`const b = Buffer.from(JSON.stringify({ type: "result", subtype: "success", result: "naïve 🙂" }) + "\\n"), at = b.indexOf(0xf0) + 2;
+process.stdout.write(b.subarray(0, at)); await new Promise(r => setTimeout(r, 100)); process.stdout.write(b.subarray(at));`);
+  assert.equal((await split.complete(request(), entry(), ctx())).text, "naïve 🙂");
+  const endless = fake(`const b = Buffer.alloc(1 << 20, 97); const more = () => process.stdout.write(b, more); more();`);
+  await assert.rejects(endless.complete(request(), entry(), ctx()), { code: "server_error", message: /too much output/ });
+});
+
+test("a configured program that can't be started is reported once and not retried", async () => {
+  const script = path.join(dir, "claude.cmd"), notProgram = path.join(dir, "broken.exe");
+  fs.writeFileSync(script, "@echo off\n");
+  fs.writeFileSync(notProgram, "not a program", { mode: 0o755 });
+  for (const file of [path.join(dir, "missing"), dir, ...(process.platform === "win32" ? [script] : [])]) {
+    const adapter = new LocalAgentAdapter(CLAUDE_CODE, { paths: { claude_code: file } });
+    assert.match((await adapter.validate(entry())).error!, /local_agents\.paths\.claude_code/, file);
+    await assert.rejects(adapter.complete(request(), entry(), ctx()), { code: "capability_missing", retryable: false }, file);
+  }
+  if (process.platform === "win32") await assert.rejects(new LocalAgentAdapter(CLAUDE_CODE, { paths: { claude_code: notProgram } }).complete(request(), entry(), ctx()), { code: "capability_missing", retryable: false });
+});
+
+test("the sign-in token is hidden wherever text is redacted", () => {
+  const saved = process.env.CLAUDE_CODE_OAUTH_TOKEN;
+  process.env.CLAUDE_CODE_OAUTH_TOKEN = "made-up-token-value";
+  try {
+    new LocalAgentAdapter(CLAUDE_CODE);
+    assert.doesNotMatch(redactSecrets("It said made-up-token-value"), /made-up/);
+  } finally { if (saved === undefined) delete process.env.CLAUDE_CODE_OAUTH_TOKEN; else process.env.CLAUDE_CODE_OAUTH_TOKEN = saved; }
+});
+
 test("unreadable tool calls are asked for once more, and both calls are counted", async () => {
   const retry = fake(`reply(input.includes("could not be read") ? '{"tool_calls":[{"name":"fs_read","input":{}}]}' : '{"tool_calls":[{"name":')`);
   const r = await retry.complete(request({ tools, tool_choice: "auto" }), entry(), ctx());
@@ -132,10 +196,11 @@ test("max_processes limits how many run at once", async () => {
 
 test("callers can't pass options, keys or addresses", async () => {
   const { registry } = createDefaultAdapterRegistry();
-  for (const bad of [{ model: "--dangerously-skip-permissions" }, { model: "a b" }, { model: undefined }, { api_key_env: "OPENAI_API_KEY" }, { base_url: "https://example.com" }]) {
+  for (const bad of [{ model: "--dangerously-skip-permissions" }, { model: "a b" }, { model: undefined }, { api_key_env: "OPENAI_API_KEY" }, { base_url: "https://example.com" }, ...["--dangerously-skip-permissions", "max", {}, ""].map(thinking_level => ({ params: { thinking_level } as any }))]) {
     assert.equal((await registry.get("claude_code")!.validate(entry(bad))).ok, false, JSON.stringify(bad));
     await assert.rejects(registry.get("claude_code")!.complete(request(), entry(bad), ctx()), { code: "invalid_request" });
   }
+  await assert.rejects(registry.get("claude_code")!.complete(request({ params: { thinking_level: "--verbose" } as any }), entry(), ctx()), { code: "invalid_request" });
 });
 
 test("Claude Code starts without tools, saved sessions or the user's settings", () => {

@@ -95,6 +95,8 @@ export interface NormalizedError {
 }
 
 export class SwarmAdapterError extends Error implements NormalizedError {
+  /** Tokens the failed call used, if the provider said. */
+  usage?: Usage;
   code: ErrorCode;
   retryable: boolean;
   retry_after_ms?: number;
