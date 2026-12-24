@@ -25,6 +25,7 @@ import type {
 import { SwarmAdapterError } from "../types.js";
 import type { AdapterRegistry } from "../adapters/base.js";
 import { CACHE_WRITE_RATE, cachesPrompt, estimateOutputTokens, estimateRequestTokens, stripCodeFencesAndExtractJson, tokenCount } from "../adapters/base.js";
+import { abortedError, Semaphore } from "../adapters/semaphore.js";
 import { applyPromptAdapter } from "../prompts/assembler.js";
 import { DEFAULT_LIMITS, ModelRouter, NoCapableModelError, type AgentTarget, type ResolutionRequirements } from "./router.js";
 
@@ -88,65 +89,6 @@ export const DEFAULT_RETRY_POLICY: RetryPolicy = {
   retry_on: ["timeout", "rate_limit", "server_error", "unknown"],
   switch_on: ["auth_error", "model_not_found", "context_exceeded", "capability_missing"],
 };
-
-function abortedError(message = "Call aborted."): SwarmAdapterError {
-  return new SwarmAdapterError({ code: "timeout", message, retryable: false });
-}
-
-interface SemaphoreWaiter {
-  resolve: () => void;
-  reject: (err: Error) => void;
-  cleanup: () => void;
-}
-
-/**
- * Counting semaphore with direct slot handoff: release() transfers the slot to
- * the next waiter synchronously, so a concurrent acquire() can never steal a
- * slot that was already promised (the old decrement-then-wake pattern allowed
- * active > max under burst). Waiters can be cancelled via AbortSignal.
- */
-class Semaphore {
-  private active = 0;
-  private queue: SemaphoreWaiter[] = [];
-
-  constructor(private readonly max: number) {}
-
-  acquire(signal?: AbortSignal): Promise<void> {
-    if (signal?.aborted) {
-      return Promise.reject(abortedError("Aborted before acquiring a concurrency slot."));
-    }
-    if (this.active < this.max) {
-      this.active += 1;
-      return Promise.resolve();
-    }
-    return new Promise<void>((resolve, reject) => {
-      const waiter: SemaphoreWaiter = { resolve, reject, cleanup: () => {} };
-      if (signal) {
-        const onAbort = () => {
-          const idx = this.queue.indexOf(waiter);
-          if (idx >= 0) this.queue.splice(idx, 1);
-          reject(abortedError("Aborted while waiting for a concurrency slot."));
-        };
-        signal.addEventListener("abort", onAbort, { once: true });
-        waiter.cleanup = () => signal.removeEventListener("abort", onAbort);
-      }
-      this.queue.push(waiter);
-    });
-  }
-
-  get idle(): boolean { return this.active === 0; }
-
-  release(): void {
-    const next = this.queue.shift();
-    if (next) {
-      // Slot transfers directly to the waiter; active stays unchanged.
-      next.cleanup();
-      next.resolve();
-    } else {
-      this.active = Math.max(0, this.active - 1);
-    }
-  }
-}
 
 export class ConcurrencyScheduler {
   private locks = new Map<string, Semaphore>();
@@ -1295,11 +1237,36 @@ export class CallPipeline {
         ...req,
         params: { ...(req.params ?? {}), max_tokens: Math.min(estOut, allowedOut) },
       };
+      const settle = (usage: Usage) => {
+        const recorded = acct.budget.settle(acct.config, reservation, usage, false, acct.isFallback);
+        if (recorded.overshoot_tokens > 0 || recorded.overshoot_cost > 0) {
+          callbacks?.onEvent?.("budget_overspend", {
+            trace_id: acct.traceId,
+            agent_id: ctx.agent_id,
+            task_id: ctx.task_id,
+            alias: acct.alias,
+            reserved_tokens: reservation.tokens,
+            actual_tokens: usage.input_tokens + usage.output_tokens,
+            overshoot_tokens: recorded.overshoot_tokens,
+            overshoot_cost: recorded.overshoot_cost,
+          });
+        }
+        if (recorded.crossed80) callbacks?.onBudgetThreshold?.(80, acct.budget.snapshot(acct.config));
+        if (recorded.crossed95) callbacks?.onBudgetThreshold?.(95, acct.budget.snapshot(acct.config));
+        totals.input_tokens += usage.input_tokens;
+        totals.output_tokens += usage.output_tokens;
+        totals.cached += usage.cached_input_tokens ?? 0;
+        totals.written += usage.cache_write_tokens ?? 0;
+        totals.cost = Number((totals.cost + recorded.cost).toFixed(4));
+        totals.calls += 1;
+        if (usage.estimated) totals.estimated = true;
+      };
       let resp: NormalizedResponse;
       try {
         resp = await completeFn(cappedReq, entry, ctx);
       } catch (e) {
-        acct.budget.release(reservation);
+        if (e instanceof SwarmAdapterError && e.usage) settle(e.usage);
+        else acct.budget.release(reservation);
         throw e;
       }
       const { usage, substituted } = normalizeUsage(resp.usage, cappedReq, resp.text, resp.tool_calls);
@@ -1312,28 +1279,7 @@ export class CallPipeline {
           alias: acct.alias,
         });
       }
-      const recorded = acct.budget.settle(acct.config, reservation, usage, false, acct.isFallback);
-      if (recorded.overshoot_tokens > 0 || recorded.overshoot_cost > 0) {
-        callbacks?.onEvent?.("budget_overspend", {
-          trace_id: acct.traceId,
-          agent_id: ctx.agent_id,
-          task_id: ctx.task_id,
-          alias: acct.alias,
-          reserved_tokens: reservation.tokens,
-          actual_tokens: usage.input_tokens + usage.output_tokens,
-          overshoot_tokens: recorded.overshoot_tokens,
-          overshoot_cost: recorded.overshoot_cost,
-        });
-      }
-      if (recorded.crossed80) callbacks?.onBudgetThreshold?.(80, acct.budget.snapshot(acct.config));
-      if (recorded.crossed95) callbacks?.onBudgetThreshold?.(95, acct.budget.snapshot(acct.config));
-      totals.input_tokens += usage.input_tokens;
-      totals.output_tokens += usage.output_tokens;
-      totals.cached += usage.cached_input_tokens ?? 0;
-      totals.written += usage.cache_write_tokens ?? 0;
-      totals.cost = Number((totals.cost + recorded.cost).toFixed(4));
-      totals.calls += 1;
-      if (usage.estimated) totals.estimated = true;
+      settle(usage);
       return resp;
     };
 

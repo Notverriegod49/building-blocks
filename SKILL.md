@@ -146,7 +146,7 @@ Call `swarm_spawn_team({ swarm_id })` (omit `team_id` to spawn all planned teams
 
 ## Autonomous Mode (`swarm_run_autonomous`)
 
-Prefer this mode when the user wants a hands-off run and the orchestrator/lead tiers can reason on a real model. That requires one of: a sampling-capable MCP client (`host`), `model_bindings.tiers.orchestrator` / `team_lead` bound to registered provider aliases, or `host_model_fallback` set to a registered alias. Otherwise tier reasoning calls fail — fall back to the host-driven workflow.
+Prefer this mode when the user wants a hands-off run and the orchestrator/lead tiers can reason on a real model. That requires one of: a sampling-capable MCP client (`host`), `model_bindings.tiers.orchestrator` / `team_lead` bound to registered provider aliases, `specialist_model` alone (it then also plans and leads), or `host_model_fallback` set to a registered alias. Without an API key, `{ "provider": "claude_code", "model": "sonnet" }` uses the Claude Code installed on the computer. It counts against the user's plan limits, so say so before a large run. Otherwise tier reasoning calls fail — fall back to the host-driven workflow.
 
 ### Start a run
 

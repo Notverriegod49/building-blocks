@@ -20,6 +20,7 @@ export function family(config: SwarmConfig, alias: string): string | null {
   if (overrides.size) return overrides.size === 1 ? [...overrides][0] || null : null;
   if (["inherit", "openai_compatible"].includes(entry.provider)) return null;
   // One vendor is one family, whatever its models are called.
+  if (entry.provider === "claude_code") return "anthropic";
   if (["openai", "anthropic", "google"].includes(entry.provider)) return entry.provider;
   const stem = entry.model?.trim().toLowerCase().match(/^[a-z]+/)?.[0];
   return stem && stem !== "unknown" ? `${entry.provider}:${stem}` : null;

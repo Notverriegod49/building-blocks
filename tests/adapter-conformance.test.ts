@@ -287,7 +287,7 @@ describe("Adapter conformance: tool-call block parsing (stubbed transport)", () 
     ] }, entry, makeCtx());
     assert.deepEqual(captured[1].body.generationConfig.thinkingConfig, { thinkingLevel: "medium" });
     assert.equal(captured[1].body.contents[0].parts[0].thoughtSignature, "sig-1");
-    assert.match(fakePolicy().validate({ ...entry, provider: "openai" }).error!, /only with the google provider/);
+    assert.match(fakePolicy().validate({ ...entry, provider: "openai" }).error!, /only with the google and claude_code providers/);
   });
 
   it("google maps tool results by function NAME recovered from history, not the synthesized call id", async () => {

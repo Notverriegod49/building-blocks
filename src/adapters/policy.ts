@@ -109,7 +109,7 @@ export class ProviderPolicy {
     const error = this.check(entry);
     if (error) return { ok: false, error };
     if (entry.params?.thinking_level && entry.provider !== "google") {
-      return { ok: false, error: "params.thinking_level works only with the google provider." };
+      return { ok: false, error: "params.thinking_level works only with the google and claude_code providers." };
     }
     const { env } = endpoint(entry);
     return env && !readApiKey(env) ? { ok: false, error: missing(env) } : { ok: true };

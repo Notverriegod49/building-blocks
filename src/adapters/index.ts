@@ -3,10 +3,12 @@ import { AdapterRegistry } from "./base.js";
 import { AnthropicAdapter } from "./anthropic.js";
 import { GoogleAdapter } from "./google.js";
 import { InheritAdapter, type McpSamplingBridge } from "./inherit.js";
+import { CLAUDE_CODE, LocalAgentAdapter, type LocalAgentConfig } from "./local-agent.js";
 import { OpenAiAdapter } from "./openai.js";
 import { OpenAiCompatibleAdapter } from "./openai-compatible.js";
 
-export function createDefaultAdapterRegistry(samplingBridge?: McpSamplingBridge, policy = new ProviderPolicy()): {
+export function createDefaultAdapterRegistry(samplingBridge?: McpSamplingBridge, policy = new ProviderPolicy(),
+    local: { config?: LocalAgentConfig; agentFolders?: string[] } = {}): {
   registry: AdapterRegistry;
   inheritAdapter: InheritAdapter;
 } {
@@ -17,6 +19,7 @@ export function createDefaultAdapterRegistry(samplingBridge?: McpSamplingBridge,
   registry.register(new OpenAiAdapter(policy));
   registry.register(new GoogleAdapter(policy));
   registry.register(new OpenAiCompatibleAdapter(policy));
+  registry.register(new LocalAgentAdapter(CLAUDE_CODE, local.config, local.agentFolders));
   return { registry, inheritAdapter };
 }
 
@@ -39,4 +42,5 @@ export * from "./anthropic.js";
 export * from "./openai.js";
 export * from "./google.js";
 export * from "./openai-compatible.js";
+export * from "./local-agent.js";
 export * from "./mock.js";

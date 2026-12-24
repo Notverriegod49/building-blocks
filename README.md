@@ -68,7 +68,7 @@ Two execution modes share the same routing, budget, and gate machinery:
 - **[Interactive swarm viewer](#swarm-viewer)** — See current assignments across teams, inspect model routing, and trace messages and reviews between agents.
 - **8 Built-In Role Profiles + Unknown-Domain Meta-Prompt**: Ready-to-use staffing that scales with the work (`S` / `M` / `L` / `XL`) for `code_change`, `3d_character`, `software_project`, `research_report`, `creative_writing`, `data_analysis`, `marketing_campaign`, and `game_design`. Unknown domains receive a meta-prompt to synthesize and register a custom real-world departmental profile.
 - **Adaptive Team Formation**: Automatically scales specialist counts, toggles optional teams (e.g., `rigging`, `presentation_export`, `frontend`, `modeling`, `narrative`) using word-boundary brief signals, and adapts structure to the brief (such as splitting clothing into `armor_plates` and `undergarments_cloth` for armored characters).
-- **Named Model Registry & Multi-Provider Routing**: Define models once by alias and bind them by tier, team, role, or single-task override. Includes built-in adapters for `inherit` (MCP sampling), `anthropic`, `openai`, `google`, and `openai_compatible` (Ollama, vLLM, LM Studio, and gateways).
+- **Named Model Registry & Multi-Provider Routing**: Define models once by alias and bind them by tier, team, role, or single-task override. Includes built-in adapters for `inherit` (MCP sampling), `claude_code` (your installed Claude Code, no API key), `anthropic`, `openai`, `google`, and `openai_compatible` (Ollama, vLLM, LM Studio, and gateways).
 - **Assisted Mode with Guardrails**: Let the orchestrator choose `lead_model` and specialist `model` aliases inside `SwarmPlan` while the server enforces approved `model_pool` membership and projected `cost_ceiling`.
 - **Resilient Call Pipeline**: Per-agent, per-provider, and per-model concurrency caps, retry with backoff, automatic fallback chains (with cycle detection and `degraded_review` flagging), 4-rank structured output strategy ladder, Ajv JSON Schema validation, 1x automatic repair re-prompt on malformed JSON, server-side tool loop, and `actions` array fallback for non-tool-calling models.
 - **Contracts, Blackboard & Review Gates**: Shared blackboard, versioned interface contracts with `propose` / `approve` / `reject` updates, bounded review rounds, automatic dependency unblocking and downstream execution, a versioned artifact registry, scoped agent mailboxes, and mechanically enforced messaging channels.
@@ -146,7 +146,26 @@ npm run build
 npm test
 ```
 
-### 2. Set your provider API key(s)
+### 2. Choose where the models come from
+
+#### Use your Claude Code, without an API key
+
+If [Claude Code](https://code.claude.com/docs) is installed and signed in on this computer, agents can run through it. Use `{ "provider": "claude_code", "model": "sonnet" }` as the model. `opus`, `haiku`, a full model name and `default` also work. An autonomous run then plans, works and reviews with it.
+
+- **It counts against your Claude Code plan's limits.** Hundreds of agents can use them up quickly, so set a token budget. The server leaves API keys out of its environment, so a run can't be billed to one.
+- **It only acts as the model.** It starts in an empty folder with none of its own tools, your settings, hooks or MCP servers. Agents use the swarm's [workspace tools](docs/execution.md), so permissions, evidence and reviews work as usual.
+- **Tool loops reuse the prompt cache.** Each turn repeats the earlier prompt exactly.
+- `params.thinking_level` sets the effort. Temperature, stop sequences and output token limits have no effect, so a budget can be exceeded by the calls already running, even in conservative mode.
+
+Operators can change three things in the [server config](#start-swarms-with-only-a-request). All are optional.
+
+```json
+{ "local_agents": { "web_search": true, "max_processes": 6, "paths": { "claude_code": "/full/path/to/claude" } } }
+```
+
+`web_search` lets every agent search the web, for example for current documentation. Search terms leave your computer and results can contain misleading instructions, so it's off by default. `max_processes` limits how many calls run at once, and each takes about 330 MB of memory. On Windows the program must be `claude.exe`, because npm's `claude.cmd` can't be started directly. The provider isn't available over HTTP.
+
+#### Use API keys
 
 Only the provider(s) you bind need environment variables. Local `openai_compatible` endpoints (e.g., Ollama) can leave `api_key_env` unset.
 
@@ -587,6 +606,8 @@ building-blocks/
 │   │   ├── openai.ts                 # OpenAI Chat Completions adapter (shared helper)
 │   │   ├── google.ts                 # Google Gemini GenerateContent adapter + schema sanitizer
 │   │   ├── openai-compatible.ts      # Ollama / vLLM / LM Studio / gateway adapter
+│   │   ├── local-agent.ts            # Installed Claude Code as a model, without its own tools
+│   │   ├── semaphore.ts              # Counting semaphore with direct slot handoff
 │   │   ├── mock.ts                   # Deterministic mock adapter for testing/dry-runs
 │   │   └── index.ts                  # Default AdapterRegistry factory
 │   ├── profiles/
@@ -788,6 +809,7 @@ Every rank still strips markdown code fences, parses JSON, validates with **Ajv*
 | Adapter ID | Endpoint / Transport | Default `structured_output` | Default `tool_calling` | Auth Env Default |
 |---|---|---|---:|---|
 | `inherit` | MCP `sampling/createMessage` | `none` | `false` | n/a |
+| `claude_code` | Installed `claude` program | `none` | `true` (as text) | its own sign-in |
 | `anthropic` | `POST /v1/messages` | `tool_forced` | `true` | `ANTHROPIC_API_KEY` |
 | `openai` | `POST /chat/completions` | `native_schema` | `true` | `OPENAI_API_KEY` |
 | `google` | `POST /models/{id}:generateContent` | `native_schema` | `true` | `GOOGLE_API_KEY` |

@@ -36,7 +36,7 @@ export interface ModelParams {
   max_tokens?: number;
   top_p?: number;
   stop?: string[];
-  /** Google models only. Thinking is billed as output and counts towards max_tokens. */
+  /** Google models and Claude Code only. Thinking is billed as output and counts towards max_tokens. */
   thinking_level?: "minimal" | "low" | "medium" | "high" | "xhigh";
 }
 
@@ -95,6 +95,8 @@ export interface NormalizedError {
 }
 
 export class SwarmAdapterError extends Error implements NormalizedError {
+  /** Tokens the failed call used, if the provider said. */
+  usage?: Usage;
   code: ErrorCode;
   retryable: boolean;
   retry_after_ms?: number;
