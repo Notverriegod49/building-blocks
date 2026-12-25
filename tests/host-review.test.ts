@@ -9,6 +9,7 @@ import { createDefaultAdapterRegistry } from "../src/adapters/index.js";
 import { MockAdapter } from "../src/adapters/mock.js";
 import { createBuildingBlocksServer } from "../src/server.js";
 import { runAutonomousSwarm } from "../src/swarm/autonomy.js";
+import { describe as pullRequest } from "../src/swarm/pull-request.js";
 import { processView } from "../src/viewer/process.js";
 
 const BUG = "export const add = (a, b) => a - b;";
@@ -57,7 +58,10 @@ async function start(t: TestContext, opts: { orchestrator?: string; init?: objec
     const task = await call("swarm_dispatch", { swarm_id, team_id: team.team_id, specialist_role: team.specialists[0].role_id, ...extra,
       task: { objective: "Build " + name, output_spec: "path and source", acceptance: ["works"] } });
     assert.equal(task.status, "awaiting_review", JSON.stringify(task.error));
-    return { id: task.task_id as string, message: (await call("swarm_review", { swarm_id, task_id: task.task_id, verdict: "accept" })).message as string };
+    assert.deepEqual([Boolean(task.envelope), "raw_text" in task, "prompt_used" in task], [true, false, false], "the work is sent once");
+    const accepted = await call("swarm_review", { swarm_id, task_id: task.task_id, verdict: "accept" });
+    assert.ok(JSON.stringify(accepted).length < 2000, "accepting doesn't send the work back");
+    return { id: task.task_id as string, message: accepted.message as string };
   };
   const review = (args: object = {}) => call("swarm_review_change", { swarm_id, ...args });
   const merge = () => coordinator.checkAndMerge({ swarm_id, gate_results: (sw.blackboard.plan?.gates ?? []).map(g => ({ gate_id: g.gate_id, passed: true })) });
@@ -122,6 +126,7 @@ describe("Combined review called by the orchestrator", () => {
     assert.deepEqual([still.open_count, still.open_reviews[0].taken_by], [2, "one"]);
     const saved = await env.review({ review_id: id, findings: [defect("a.mjs")] });
     assert.deepEqual([saved.saved, saved.open_count], [true, 2]);
+    assert.doesNotMatch(saved.next, /subagent/, "a reviewer isn't told to hand out reviews");
     await assert.rejects(env.review({ review_id: id, findings: [] }), /is not open/);
     const second = (await env.review()).open_reviews.find((r: any) => r.kind === "second_opinion");
     await env.review({ review_id: second.review_id, confirmed: [] });
@@ -213,6 +218,18 @@ describe("Combined review called by the orchestrator", () => {
     env.sw.config.models.m.tags = ["private"];
     const fix = await env.make("a", { replaces: a.id });
     assert.equal(env.sw.tasks[fix.id].spec.private, true);
+  });
+
+  it("lists minor findings and coverage gaps as known issues at delivery", async t => {
+    const env = await start(t);
+    await env.make("a");
+    await env.answerAll(c => c.context.pass === "tests" ? [{ ...defect("a.mjs"), severity: "minor", claim: "add has no test" }] : []);
+    env.sw.change_review!.omitted = 2;
+    const final = await env.merge();
+    assert.deepEqual(final.known_issues.map(i => i.split(".")[0]), ["[minor] combined review: a", "[warning] combined review: 2 coverage gaps"]);
+    assert.match(final.known_issues[0], /a\.mjs line 1: add has no test$/);
+    const { body } = pullRequest(env.sw, final);
+    assert.equal(body.split("add has no test").length, 2, "a pull request names it once");
   });
 
   it("drops findings about a deleted file", async t => {

@@ -80,6 +80,8 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ### Changed
 
+- `swarm_dispatch` and `swarm_review` results are shorter. They leave out the specialist's prompt and the unparsed copy of its answer, and accepting work no longer sends it back. The checkpoint keeps everything.
+- Delivery lists the minor findings and coverage gaps of a review by `swarm_review_change` under `known_issues`. A gate that passed only because no serious issue is open now says that nobody checked it.
 - **Smaller swarms by default.** Small and medium software projects leave out departments the request doesn't mention, and their staffing floors are lower. A team no longer expects work from a team that isn't in the plan. Planners and leads are asked for the fewest teams and tasks that fit. Set `complexity`, `staffing` or `must_include_teams` for more.
 - Requests to change existing code now use `code_change` instead of `software_project`. Set `profile_hint` to keep the old choice. An `S` or `M` change by one team skips the planning call when nothing needs deciding.
 - Tool results are compact JSON without indentation. A `swarm_init` result with a software plan fell from about 3,980 to 2,750 estimated tokens.

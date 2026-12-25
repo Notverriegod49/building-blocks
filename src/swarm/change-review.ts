@@ -69,6 +69,9 @@ export interface ChangeReview {
 /** Changes when work is accepted, so a merge can tell that a review is out of date. */
 export const reviewBasis = (sw: SwarmRecord) =>
   sha256(JSON.stringify(Object.values(sw.tasks).filter(t => t.status === "accepted").map(t => [t.task_id, t.artifact_version]).sort()));
+/** Starts the known issues that come from the combined review, after their severity. */
+export const REVIEW_ISSUE = "combined review: ";
+
 export function report(state: ChangeReview) {
   const blocking = state.findings.filter(f => f.severity !== "minor");
   return { trust: state.outside ? "host_asserted" : "model_asserted", complete: state.complete, omitted: state.omitted, skipped: state.skipped,
@@ -117,7 +120,7 @@ export const FINDINGS: JSONSchema = {
   } } },
 };
 const FOCUS: Record<Scope, string> = {
-  team: "team naming, patterns, error handling, duplication and contract fidelity",
+  team: "team naming, patterns, error handling, duplication, and whether the code keeps the listed contracts",
   correctness: "correctness: code that gives wrong results or fails, alone or together with the other files",
   security: "security: ways an untrusted user or value can do harm",
   tests: "tests: tests that cannot fail or check the wrong thing, and risky behaviour without a test. Report a missing test on the untested code",
@@ -361,7 +364,7 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
       try {
         const answer = await call(FINDINGS, "Review combined work for " + FOCUS[pass] +
           ". Report concrete defects only, the most serious first. Give exact file, one-based line and verbatim evidence starting on that line. " +
-          "Blocker and major must be fixed before merging. declared_elsewhere lists declarations in other files that share a name with this code. Only report on files." +
+          "Blocker and major must be fixed before merging. declared_elsewhere lists declarations in other files that share a name with this code. They are there for reference: report defects only in the code under files." +
           (known ? " already_reported lists defects found so far. Report only different ones, or none." : ""),
           known && { already_reported: known.map(({ file, line, claim }) => ({ file, line, claim })) });
         const rows = unique([...known ?? [], ...verify(pass, batch, redactData(answer.findings) as Finding[])]);

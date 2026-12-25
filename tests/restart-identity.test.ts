@@ -692,7 +692,7 @@ describe("Partial termination: failed or missing gates never appear passed (G2)"
       const gA = final.gate_results.find((g) => g.gate_id === "gA")!;
       const gB = final.gate_results.find((g) => g.gate_id === "gB")!;
       assert.equal(gA.passed, false, "the gate that failed the run must NOT appear passed in the partial");
-      assert.ok(!/Auto-evaluated/.test(gA.notes ?? ""), "failed gate must not be auto-passed");
+      assert.ok(!/Nobody checked/.test(gA.notes ?? ""), "failed gate must not be auto-passed");
       assert.equal(gB.passed, true, "explicit passing evidence is carried through");
       const resultGates = data.gate_results as Array<{ gate_id: string; passed: boolean }>;
       assert.equal(resultGates.find((g) => g.gate_id === "gA")?.passed, false);
