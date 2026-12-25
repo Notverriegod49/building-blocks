@@ -49,7 +49,6 @@ import {
   envelopeSchema,
   SPECIALIST_ENVELOPE_SCHEMA,
   assembleOrchestratorPrompt,
-  assembleReviewerPrompt,
   assembleSpecialistPrompt,
   assembleTeamLeadPrompt,
   buildModelCatalogText,
@@ -70,7 +69,7 @@ import { checkProblem, describeEvidence, freshEvidence, runChecks } from "./gate
 import { isDeepStrictEqual } from "node:util";
 import { getAutonomyState } from "./autonomy-runtime.js";
 import { changeReviewOf, reviewProblem } from "./host-review.js";
-import { fileOwners, report as reviewReport, reviewBasis } from "./change-review.js";
+import { fileOwners, report as reviewReport, REVIEW_ISSUE, reviewBasis } from "./change-review.js";
 import { readCheckpoint, saveCheckpoint } from "./checkpoint-journal.js";
 import { abandonCheckpointLock, acquireCheckpointLock, heldCheckpointLock, cleanupOrphanCheckpointTemps, readCheckpointLock, releaseCheckpointLock } from "./checkpoint-store.js";
 
@@ -2078,7 +2077,6 @@ export class SwarmCoordinator {
     escalated: boolean;
     message: string;
     unblocked_tasks: string[];
-    reviewer_prompt_hint?: string;
   }> {
     const sw = this.getSwarm(params.swarm_id);
     this.assertOpen(sw);
@@ -2249,14 +2247,6 @@ export class SwarmCoordinator {
       escalated,
       message,
       unblocked_tasks: unblocked,
-      reviewer_prompt_hint:
-        task.envelope
-          ? assembleReviewerPrompt({
-              qaTitle: team.lead_title,
-              criteria: task.spec.acceptance,
-              deliverable: task.envelope.deliverable,
-            })
-          : undefined,
     };
   }
 
@@ -2913,6 +2903,13 @@ export class SwarmCoordinator {
     const knownIssues: string[] = sw.blackboard.issues
       .filter((i) => i.status === "open")
       .map((i) => `[${i.severity}] ${i.source}: ${i.summary}`);
+    // Autonomous runs return their combined review separately.
+    if (sw.change_review) {
+      const { minor, minor_count, omitted } = reviewReport(sw.change_review);
+      knownIssues.push(...minor.map(f => `[minor] ${REVIEW_ISSUE}${f.file} line ${f.line}: ${f.claim}`));
+      if (minor_count > minor.length) knownIssues.push(`[minor] ${REVIEW_ISSUE}${minor_count - minor.length} more minor findings.`);
+      if (omitted) knownIssues.push(`[warning] ${REVIEW_ISSUE}${omitted} coverage gaps. See change_review in swarm_status.`);
+    }
 
     let totalAccepted = 0;
     const incompleteRequired: string[] = [];
@@ -3092,7 +3089,8 @@ export class SwarmCoordinator {
       } else if (autoPassAbsent) {
         passed = !hasBlockingIssues;
         trust = "issue_scan";
-        notes = "Auto-evaluated against open issues.";
+        notes = passed ? "Nobody checked this gate. It passed because no serious issue is open. Send gate_results to record a real check."
+          : "Nobody checked this gate, and a serious issue is open. Resolve it, or send gate_results to record a real check.";
       } else {
         passed = false;
         notes = "No gate evidence recorded before termination; gate is not passed.";

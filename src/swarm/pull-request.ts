@@ -7,7 +7,7 @@ import type { FinalDeliverable, SwarmRecord } from "../types.js";
 import { cut } from "../prompts/assembler.js";
 import { redactSecrets } from "../security.js";
 import { inside, isProtected, type ExecutionRuntime } from "../tools/workspace.js";
-import { fileOwners, report } from "./change-review.js";
+import { fileOwners, report, REVIEW_ISSUE } from "./change-review.js";
 import { changeReviewOf } from "./host-review.js";
 
 class Problem extends Error {}
@@ -95,7 +95,7 @@ const TRUST: Record<string, string> = {
 };
 
 export type Draft = { title?: string; summary?: string };
-function describe(sw: SwarmRecord, final: FinalDeliverable, draft?: Draft) {
+export function describe(sw: SwarmRecord, final: FinalDeliverable, draft?: Draft) {
   const review = changeReviewOf(sw);
   const r = review && report(review);
   const list = (items: string[], fallback: string) => items.length
@@ -120,7 +120,7 @@ function describe(sw: SwarmRecord, final: FinalDeliverable, draft?: Draft) {
       + list([...r.minor.map(f => code(f.file) + " line " + f.line + ": " + prose(f.claim)),
         ...r.skipped.map(reason => "Not reviewed: " + prose(reason))], "").replace(/^(?=-)/, "\n\n") : "No combined review ran.",
     "## Known limits", list(["The checks ran on the final result only. Earlier commits may not build alone.",
-      ...final.known_issues.map(i => prose(i))], "")].join("\n\n");
+      ...final.known_issues.filter(i => !i.replace(/^\[\w+\] /, "").startsWith(REVIEW_ISSUE)).map(i => prose(i))], "")].join("\n\n");
   return { title, body: redactSecrets(body) };
 }
 

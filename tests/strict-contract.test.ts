@@ -699,7 +699,7 @@ describe("Manual merge gate contract: mandatory gates protected, compatible work
     assert.equal(final.status, "delivered");
     const gate = final.gate_results.find((g) => g.gate_id === "gate_auto");
     assert.equal(gate?.passed, true);
-    assert.equal(gate?.notes, "Auto-evaluated against open issues.");
+    assert.match(gate?.notes ?? "", /Nobody checked this gate/);
   });
 
   it("an open blocking issue turns the missing-evidence auto-pass into a refusal", async () => {

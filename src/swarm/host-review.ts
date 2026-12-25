@@ -121,7 +121,7 @@ async function run(coordinator: SwarmCoordinator, params: ReviewChangeParams): P
     save();
   }
   // A reviewer that hands in an answer doesn't need everyone else's findings.
-  if (used) return { saved: true, open_count: open.length, blocking_count: summary.blocking_count, next: next(open, summary.blocking_count) };
+  if (used) return { saved: true, open_count: open.length, blocking_count: summary.blocking_count, next: "Your review is done. The orchestrator continues with swarm_review_change." };
   return {
     swarm_id: sw.swarm_id, status: open.length ? "waiting_for_reviewers" : "done", reviewers: calls ? "server" : "yours",
     ...summary, open_count: open.length,

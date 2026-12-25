@@ -18,7 +18,7 @@ import type { ExecutionConfig } from "./tools/workspace.js";
 import { findArtifact } from "./tools/specialist-tools.js";
 import { reviewAcceptedWork } from "./swarm/host-review.js";
 import { withoutBody } from "./swarm/pull-request.js";
-import type { FinalDeliverable, BudgetConfig, ModelEntry, RoleProfile, SwarmPlan } from "./types.js";
+import type { FinalDeliverable, BudgetConfig, ModelEntry, RoleProfile, SwarmPlan, TaskRecord } from "./types.js";
 
 const resultMode = z.enum(["full", "summary"]).optional().describe("Default full. Summary omits inline delivery and reports has_final and final_uri.");
 
@@ -36,6 +36,18 @@ function deliveryResult(final: FinalDeliverable, mode: "full" | "summary" | unde
 /** Models read these results, so there is no indentation to pay for. */
 function jsonText(data: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(data) }] };
+}
+
+/** Leaves out the prompt, and the raw text when the parsed answer says the same. The record keeps both. */
+function taskResult({ prompt_used: _prompt, raw_text, ...task }: TaskRecord) {
+  return task.envelope ? task : { ...task, raw_text };
+}
+
+/** After a review the caller knows the task and the work. Only a new attempt can await a review or be blocked. */
+function reviewedTask(record: TaskRecord) {
+  if (record.status === "awaiting_review" || record.status === "blocked") return taskResult(record);
+  const { envelope: _envelope, spec: _spec, raw_text: _raw, prompt_used: _prompt, ...task } = record;
+  return task;
 }
 
 function errorResult(err: unknown) {
@@ -464,7 +476,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
       try {
         coordinator.assertManualMutation(args.swarm_id);
         const record = await coordinator.dispatchTask(args as Parameters<SwarmCoordinator["dispatchTask"]>[0]);
-        return jsonText(record);
+        return jsonText(args.execute === false ? record : taskResult(record));
       } catch (e) {
         return errorResult(e);
       }
@@ -503,7 +515,8 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     async (args) => {
       try {
         coordinator.assertManualMutation(args.swarm_id);
-        return jsonText(await coordinator.reviewTask(args));
+        const result = await coordinator.reviewTask(args);
+        return jsonText({ ...result, task: reviewedTask(result.task) });
       } catch (e) {
         return errorResult(e);
       }
