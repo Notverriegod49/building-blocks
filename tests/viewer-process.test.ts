@@ -167,6 +167,19 @@ describe("What the viewer says is happening", () => {
     assert.deepEqual(edges, ["maker_a", "maker_b"]);
   });
 
+  it("keeps found problems visible when a run is stopped from outside", async () => {
+    const { asStopped } = await import("../viewer/process.js" as string);
+    const states = (blocked: boolean) => {
+      const sw = record();
+      if (blocked) sw.blackboard.kv.autonomy.change_review.findings = [{ pass: "security", task_id: "a", file: "a.ts", line: 1, severity: "major", claim: "big" }];
+      const view = processView(sw), after = asStopped(view);
+      assert.deepEqual([view.stages[3].state, view.parts[1].status, after.parts[1].status, after.working.length], ["active", "reading", "waiting", 0]);
+      return [after.stages[3].state, after.reviewers.find((r: any) => r.pass === "security").state, after.stages.at(-1).detail];
+    };
+    assert.deepEqual(states(true), ["bad", "bad", "Stopped"]);
+    assert.deepEqual(states(false), ["waiting", "waiting", "Stopped"]);
+  });
+
   it("records each part of the combined review as it runs", async () => {
     const sw = { blackboard: { contracts: {} }, tasks: { t: { task_id: "t", status: "accepted", team_id: "a",
       envelope: { deliverable: { path: "a.ts", source: "wrong()" } } } } } as unknown as SwarmRecord;
@@ -213,6 +226,8 @@ describe("Watching a swarm that another process runs", () => {
       assert.deepEqual([watched.ids(), watched.get("sw_test").phase], [["sw_test"], "FINAL_GATE"]);
       fs.writeFileSync(file, JSON.stringify(sw));
       await until(() => !processView(watched.get("sw_test")).not_running);
+      // The process dies in the middle of a write.
+      fs.writeFileSync(file, '{"swarm_id":');
       other.kill();
       await until(() => processView(watched.get("sw_test")).not_running === true);
       assert.deepEqual(fs.readdirSync(folder), before);

@@ -69,7 +69,8 @@ export class WatchedRuns {
           continue;
         }
         try {
-          const next = await read(file, entry.seen), running = checkpointOwned(file);
+          // Being written, or gone. The last state stays, but its process can still have ended.
+          const next = await read(file, entry.seen).catch(() => undefined), running = checkpointOwned(file);
           if ((!next && running === entry.running) || this.files.get(file) !== entry) continue;
           entry.running = running;
           if (next) {
@@ -80,7 +81,7 @@ export class WatchedRuns {
           const run = next && !entry.replaced ? next.run : this.runs.get(entry.id)!;
           this.runs.set(entry.id, { ...run, not_running: !running || entry.replaced } as SwarmRecord);
           this.onChange(entry.id);
-        } catch { /* Being written, or gone. The last state stays. */ }
+        } catch { /* The next poll tries again. */ }
       }
     } finally { this.busy = false; }
   }

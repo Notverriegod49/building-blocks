@@ -125,7 +125,10 @@ try {
   await panel.locator("#note", { hasText: "no longer in this session" }).waitFor();
 
   // Switching tabs during a slow read starts no second one.
-  const start0 = { phase: "EXECUTE", request: "Fake", swarm_id: "sw_fake", teams: {}, tasks: {}, blackboard: {}, events: [], config: {} };
+  const reading = { id: "review:security", title: "Security review", pass: "security", state: "active", done: 0, total: 1, working: 1, blocking: 0, minor: 0 };
+  const process0 = { stages: [{ id: "change", label: "Combined review", state: "active", done: 0, total: 1 }, { id: "deliver", label: "Delivery", state: "waiting", done: 0, total: 1 }],
+    reviewers: [reading], parts: [], findings: [], nodes: {}, working: [{ id: reading.id, title: reading.title, doing: "Reading a.ts" }], working_total: 1 };
+  const start0 = { process: process0, phase: "EXECUTE", request: "Fake", swarm_id: "sw_fake", teams: {}, tasks: {}, blackboard: {}, events: [], config: {} };
   const fake = (value) => page.evaluate((v) => { window.fake = v && { contents: [{ text: JSON.stringify(v) }] }; }, value);
   await fake({ version: 5, run: start0 });
   await page.evaluate(() => Object.assign(window, { delay: 500, most: 0, reads: 0, log: [] }));
@@ -135,6 +138,7 @@ try {
   await inner.evaluate(() => { for (let i = 0; i < 3; i++) document.dispatchEvent(new Event("visibilitychange")); });
   await panel.locator(".phase", { hasText: "Working" }).waitFor();
   await page.waitForFunction(() => window.reads >= 3);
+  await panel.locator('[data-agent="review:security"][title$="Working"]').waitFor();
   assert.equal(await page.evaluate(() => window.most), 1);
   const log = await page.evaluate(() => window.log);
   assert.ok(log.indexOf("ui/notifications/size-changed") > log.indexOf("ui/notifications/initialized"));
@@ -142,6 +146,9 @@ try {
   await fake({ version: 5, job: "cancelled" });
   await panel.locator("#note", { hasText: "cancelled" }).waitFor();
   await panel.locator(".phase", { hasText: "Stopped" }).waitFor();
+  await panel.locator('[data-agent="review:security"][title$="Waiting"]').waitFor();
+  assert.equal(await panel.locator(".is-active, .now").count(), 0);
+  await panel.locator(".is-bad", { hasText: "Stopped" }).waitFor();
   // Nothing happens after teardown, even when an answer is still on its way.
   await fake({ version: 6, run: start0 });
   await page.evaluate(() => { window.reads = 0; });

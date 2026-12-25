@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { demo } from "./demo.js";
+import { processView } from "../dist/viewer/process.js";
 const here = dirname(fileURLToPath(import.meta.url));
 const fixture = (name) => JSON.parse(readFileSync(resolve(here, "fixtures", name), "utf8"));
 const browser = await chromium.launch({
@@ -21,8 +22,8 @@ try {
     ];
   });
   await page.goto(pathToFileURL("index.html").href);
-  assert.equal(await page.locator(".node").count(), 51);
-  assert.equal(await page.locator(".assignment").count(), 40);
+  assert.equal(await page.locator(".node").count(), 52); // 51 agents and the task reviews
+  assert.equal(await page.locator(".assignment").count(), 41);
   // XL demo Run view is explicitly simulated and records no tier calls.
   await page.click("#obs");
   await page.locator("#runview .banner").waitFor();
@@ -41,9 +42,10 @@ try {
   await page.click("#work");
   await page.click("#run");
   await page.click("#sample");
-  assert.equal(await page.locator(".node").count(), 10);
+  assert.equal(await page.locator(".node").count(), 11);
   await page.locator(".event").first().click();
   assert.equal(await page.locator("#state").textContent(), "Paused");
+  await page.click("#fit");
   await page.locator(".node").first().click();
   await page.locator("#clear").click();
   await page.click("#plus");
@@ -58,7 +60,7 @@ try {
   );
   assert.equal(
     await page.locator(".node").count(),
-    1 +
+    1 + processView(run).reviewers.length +
       Object.values(run.teams).reduce(
         (n, t) => n + 1 + t.specialists.length,
         0,
@@ -68,6 +70,11 @@ try {
   await page.fill("#find", Object.values(run.teams)[0].specialists[0].title);
   await page.locator("#results button").first().click();
   await page.locator(".chosen").waitFor();
+  await page.click("#stats");
+  await page.fill("#find", "Task reviews");
+  assert.match(await page.locator("#results button").first().textContent(), /Task reviews.*Reviews and checks/);
+  await page.locator("#results button").first().click();
+  await page.locator(".chosen", { hasText: "Task reviews" }).waitFor();
   await page.evaluate(() => {
     const r = JSON.parse(window.source);
     r.swarm_id = "changed";
