@@ -12,10 +12,12 @@ import { createBuildingBlocksServer } from "../dist/server.js";
 
 const checkpoints = mkdtempSync(join(tmpdir(), "building-blocks-viewer-"));
 process.env.BUILDING_BLOCKS_CHECKPOINT_DIR = checkpoints;
+// The combined review asks for one fix, then finds the work clean.
+let fixed = false;
 const { registry } = createDefaultAdapterRegistry();
 registry.register(
   new MockAdapter("mock", async (req, _, ctx) => {
-    await wait(300 + Math.random() * 1200);
+    await wait((300 + Math.random() * 1200) * Number(process.env.MOCK_PACE || 1));
     const text = req.messages.at(-1).content[0].text;
     const kind =
       ctx.tier === "specialist"
@@ -40,6 +42,9 @@ registry.register(
         })),
       }),
       REVIEW: () => ({ verdict: "accept", feedback: [], rationale: "Meets the criteria" }),
+      REVIEW_BATCH: () => ({
+        reviews: context.tasks.map(({ task_id, attempt }) => ({ task_id, attempt, verdict: "accept", feedback: [], rationale: "Meets the criteria" })),
+      }),
       FOLLOW_UP: () => ({ action: "team_complete", rationale: "Done" }),
       INTEGRATE: () => ({
         action: "deliver",
@@ -48,12 +53,23 @@ registry.register(
       }),
       SPECIALIST: () => ({
         status: "complete",
-        deliverable: { summary: "Finished" },
+        deliverable: { summary: fixed ? "Fixed" : "Finished" },
         updates: [{ kind: "interface_change", body: "The parser now returns null for blank rows." }],
         assumptions: [],
         needs: [],
         self_check: { passed: true, notes: "" },
       }),
+      CHANGE_REVIEW: () => {
+        // The second step asks which findings hold up.
+        if (context.candidates) {
+          fixed = true;
+          return { confirmed: context.candidates.map((_, i) => i) };
+        }
+        const { files, pass } = context.context;
+        const line = files[0].text.split("\n")[0];
+        return { findings: pass === "security" && !fixed ? [{ file: files[0].file, line: 1, severity: "major", claim: "Input reaches the parser unchecked", evidence: line, suggested_fix: "Check it first" }]
+          : pass === "tests" ? [{ file: files[0].file, line: 1, severity: "minor", claim: "No test for blank rows", evidence: line, suggested_fix: "Add one" }] : [] };
+      },
     }[kind]();
     return { text: JSON.stringify(json), json };
   }),
@@ -75,11 +91,12 @@ export const call = async (name, args) => {
   assert(!res.isError, res.content[0].text);
   return JSON.parse(res.content[0].text);
 };
-export const start = (request) =>
+export const start = (request, extra = {}) =>
   call("swarm_run_autonomous", {
     request,
     background: true,
     profile_hint: "software_project",
+    ...extra,
     models: { mock: { provider: "mock", model: "mock-fast" } },
     model_bindings: {
       tiers: { orchestrator: "mock", team_lead: "mock", specialist: "mock" },

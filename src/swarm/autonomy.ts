@@ -1,6 +1,6 @@
 import { planIssues } from "./plan-schema.js";
 import { mayMap, projectMap, seesCode, seesFiles } from "./project-map.js";
-import { FINDINGS, REFUTE, passes, report, reviewChange, type Pass, type Finding } from "./change-review.js";
+import { FINDINGS, REFUTE, passes, report, reviewChange, reviewerId, type Pass, type Finding } from "./change-review.js";
 import { digest, openQuestions, publish, unanswered, visible } from "./communication.js";
 import { estimateRequestTokens } from "../adapters/base.js";
 import { NoCapableModelError } from "../routing/router.js";
@@ -2243,16 +2243,19 @@ async function integrationLoop(ctx: RunContext): Promise<void> {
   while (state.integration_rounds < ctx.opts.max_integration_rounds) {
     await answerQuestions(ctx);
     if (state.change_review) {
+      internals.emit(sw, "change_review_started", { passes: state.change_review.passes });
       const findings = await reviewChange(sw, state.change_review, coordinator.reviewWorkspace(sw),
         async (prompt, schema, key, tasks) => {
           // Calls are serialized per agent ID, so give each group its own reviewer.
-          const judge = { ...orchestrator, agent_id: "change_reviewer_" + key.slice(0, 12), system_prompt: "You are an independent code reviewer. Return only the requested JSON." };
+          const judge = { ...orchestrator, agent_id: reviewerId(key), system_prompt: "You are an independent code reviewer. Return only the requested JSON." };
           for (const task of tasks) checkReviewer(task, judge.agent_id);
           const aliases = sw.config.review_policy === "different_family"
             ? tasks.map(t => reviewAliases(sw.config, coordinator.router, t)).reduce((a, b) => a.filter(x => b.includes(x))) : undefined;
           return reasoningCall(ctx, judge, prompt, schema, () => {}, key,
             { task: tasks.find(t => t.spec.private) ?? tasks[0], aliases });
         }, () => saveAutonomyState(sw, state, internals));
+      internals.emit(sw, "change_review_finished", { parts: state.change_review.parts?.length ?? 0, blocking: findings.length,
+        minor: state.change_review.findings.length - findings.length, omitted: state.change_review.omitted });
       if (findings.length) {
         if (!await fixFindings(ctx, findings)) return;
         continue;

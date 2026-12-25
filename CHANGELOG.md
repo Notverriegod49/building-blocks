@@ -6,12 +6,14 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ### Added
 
+- The viewer and the chat panel show the [whole run](README.md#swarm-viewer): every stage, who is working now, and the combined review and final checks, with what each reviewer reads and finds. Before, the graph looked idle during those reviews.
+- `swarm_watch` shows a swarm that [another process runs](README.md#watch-a-swarm-live). The stdio server also sends instructions that ask agents to let the user watch.
 - `claude_code` provider: agents can [run through your installed Claude Code](README.md#use-your-claude-code-without-an-api-key) with its own sign-in instead of an API key. It works as a plain model inside the swarm's own tools and limits. Operators can allow web search with `local_agents`.
 - A `code_change` profile for work on existing code, staffed with engineers who each own one part. Requests such as "refactor the parser" used to match no profile. `npm run bench:sizes` measures the [suggested staffing](README.md#how-big-should-a-swarm-be).
 - `swarm_plan` accepts `swarm_id` with optional `teams` to use or resize the suggested plan. The autonomous planner can do the same with `adjust_suggested`.
 - `defaults` in the server config for models, budgets and limits, so a swarm can [start with only a request](README.md#start-swarms-with-only-a-request).
 - `data_disclosure` includes fallbacks, the models that profile hints pick and possible reviewers. It follows later model registrations, bindings and task overrides, with a `disclosure_changed` event.
-- `BUILDING_BLOCKS_TOOLS=autonomous` lists only the 10 tools that autonomous runs need.
+- `BUILDING_BLOCKS_TOOLS=autonomous` lists only the 11 tools that autonomous runs need.
 - Teams that split the same kind of work [share decisions and warnings](docs/communication.md#routing-and-timing), and peers in different teams see when they touch the same file.
 - Leads see what the other teams own, and the code map puts a team's own files and their imports first.
 - Authors' assumptions and notes reach their reviewer and the orchestrator, which now sees what each accepted task did when it judges the gates.

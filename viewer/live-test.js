@@ -28,7 +28,7 @@ try {
       { timeout },
     );
 
-  const first = await start("Build a CSV import tool");
+  const first = await start("Build a CSV import tool", { change_review: "full" });
   while (!opened.length) await wait(20);
   assert.equal(opened[0], first.viewer_url);
   await page.goto(opened[0]);
@@ -63,7 +63,19 @@ try {
   await page.click("#pause");
   await until("#state", "Live");
   await page.waitForFunction((old) => document.querySelector("#stats").textContent !== old, calls);
+  // The combined review has its own stage, worker line and nodes.
+  await page.waitForFunction(() => [...document.querySelectorAll(".now b")].some((el) => / review$/.test(el.textContent)), null, { timeout: 60000 });
+  await shot("live-review");
+  await until("#process", "to fix", 60000);
+  await page.click("#map");
+  await page.locator(".node", { has: page.getByText("Security review", { exact: true }) }).click();
+  await page.locator("#detail", { hasText: "Input reaches the parser unchecked" }).waitFor();
+  await shot("live-review-finding");
+  await page.click("#clear");
+  await page.click("#work");
   await until("#run small", "DELIVER", 60000);
+  assert.equal(await page.locator(".stages .is-done").count(), 6);
+  assert.equal(await page.locator(".now").count(), 0);
   await shot("live-done");
   // One record per change, even when it is newer than the list, and a swarm
   // picked while another loads still appears.

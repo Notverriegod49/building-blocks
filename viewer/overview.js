@@ -19,6 +19,11 @@ export function overview(data, esc, provider, status, icon, Workflow, Network) {
   const queued = specialists.filter(waiting).length;
   const summary = `<article class="mission"><div class="owner">${icon(Workflow, 20)} ${esc(root.title)} ${provider(root)}</div>
  <h2>${esc(root.work)}</h2><div class="counts"><strong>${working} executing</strong><span>${review} in review</span>${queued ? `<span class="queued">${queued} queued</span>` : ""}${stuck ? `<span class="stuck">${stuck} blocked or failed</span>` : ""}<span>${accepted} of ${specialists.length} specialists done</span></div></article>`;
+  const reviews = (group) =>
+    group.length
+      ? `<article style="--c:${group[0].color}"><button class="jump" data-jump="${data.nodes.indexOf(group[0])}" title="Focus the reviews in the graph">${icon(Network, 16)} Reviews and checks</button>
+ ${group.map((n) => `<button class="assignment" data-agent="${data.nodes.indexOf(n)}"><span><b>${esc(n.title)}</b><span>${esc(n.work)}</span></span>${status(n)}</button>`).join("")}</article>`
+      : "";
   return (
     summary +
     '<div class="teams">' +
@@ -33,6 +38,7 @@ export function overview(data, esc, provider, status, icon, Workflow, Network) {
  ${group.map((n) => `<button class="assignment" data-agent="${data.nodes.indexOf(n)}"><span><b>${esc(n.title)}</b><span>${esc(n.work)}</span></span>${status(n)}</button>`).join("")}</article>`;
       })
       .join("") +
+    reviews(all.filter((n) => n.tier === 3)) +
     "</div>"
   );
 }

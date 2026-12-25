@@ -210,7 +210,7 @@ describe("Live viewer", () => {
     try {
       const { tools } = await s.client.listTools();
       const withPanel = tools.filter(tool => (tool._meta?.ui as { resourceUri?: string } | undefined)?.resourceUri);
-      assert.deepEqual(withPanel.map(tool => tool.name).sort(), ["swarm_init", "swarm_resume", "swarm_run_autonomous"]);
+      assert.deepEqual(withPanel.map(tool => tool.name).sort(), ["swarm_init", "swarm_resume", "swarm_run_autonomous", "swarm_watch"]);
       const uri = (withPanel[0]._meta!.ui as { resourceUri: string }).resourceUri;
       const [page] = (await s.client.readResource({ uri })).contents as { mimeType: string; text: string }[];
       assert.equal(page.mimeType, "text/html;profile=mcp-app");

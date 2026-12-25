@@ -1,5 +1,7 @@
 import { lifecycle, timeline } from "./observability.js";
-export function graph(run) {
+import { partFiles, partResult } from "./process.js";
+/** `process` comes from src/viewer/process.ts. Without it the graph shows only teams. */
+export function graph(run, process = run?.process) {
   if (!run?.swarm_id || !run.teams || !run.blackboard)
     throw Error("Choose a Building Blocks swarm checkpoint.");
   const nodes = [],
@@ -80,6 +82,39 @@ export function graph(run) {
     y += Math.max(1, members.length) * 158 + 28;
   });
   root.y = nodes.at(-1).y / 2;
+  const REVIEW = "#c9b6ff";
+  (process?.reviewers || []).forEach((r, i) => {
+    const working = process.working.filter((w) => w.id === r.id);
+    const label = r.blocking ? `${r.blocking} ${r.pass === "checks" ? "failed" : "to fix"}` : { active: "Working", done: "Done", bad: "Needs attention", waiting: "Waiting" }[r.state];
+    const unit = { tasks: "tasks accepted", checks: "checks passed" }[r.pass] || "parts read";
+    nodes.push({
+      id: r.id,
+      title: r.title,
+      work: [`${r.done} of ${r.total} ${unit}`, ...working.map((w) => w.doing)].join(" · "),
+      tier: 3,
+      color: REVIEW,
+      x: 3 * 398,
+      y: i * 158,
+      status: r.state,
+      state: { label, tone: r.state === "active" ? "review" : r.state === "waiting" ? "idle" : r.state },
+      provider: r.provider,
+      model: r.model,
+      alias: r.alias,
+      detail: `${r.done} of ${r.total} ${unit}`,
+      jobs: [],
+      parts: process.parts.filter((p) => p.node === r.id),
+      findings: process.findings.filter((f) => f.node === r.id),
+    });
+    // Lines only to the work being read now, or that has something to fix.
+    const linked = new Set();
+    const link = (id, color) => id && !linked.has(id) && linked.add(id) && edges.push({ from: id, to: r.id, color });
+    for (const f of process.findings)
+      if (f.node === r.id && f.severity !== "minor") link(run.tasks?.[f.task_id]?.agent_id, "#ff8590");
+    for (const p of process.parts)
+      if (p.node === r.id && ["reading", "checking"].includes(p.status))
+        for (const t of p.task_ids || []) link(run.tasks?.[t]?.agent_id, REVIEW);
+    if (r.pass === "tasks") for (const w of working) link(w.agent_id, REVIEW);
+  });
   const resolve = (id) =>
     id === "orchestrator"
       ? root.id
@@ -91,5 +126,22 @@ export function graph(run) {
     leadOf: (teamId) => leads.get(teamId),
     resolve,
   });
-  return { nodes, edges, events };
+  // Reviewers of the combined work have no place in a team, so their node stands in for them.
+  const stand = process?.nodes || {};
+  for (const e of events) {
+    if (Object.hasOwn(stand, e.from ?? "")) e.from = stand[e.from];
+  }
+  for (const p of process?.parts || [])
+    if (p.finished_at)
+      events.push({
+        from: p.node,
+        to: null,
+        text: `${partFiles(p)} · ${partResult(p)}`,
+        time: p.finished_at,
+        type: "Combined review",
+        kind: "review",
+        evidence: { reviewer: p.reviewer, files: p.files, findings: p.findings, blocking: p.blocking },
+      });
+  events.sort((a, b) => Date.parse(b.time) - Date.parse(a.time));
+  return { nodes, edges, events, process };
 }

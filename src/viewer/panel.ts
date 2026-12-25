@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { redactData } from "../security.js";
 import type { AgentInstance, SwarmRecord } from "../types.js";
+import { processView } from "./process.js";
 
 /** MCP Apps: a host that declares this extension can show the page inside the chat. */
 export const UI_EXTENSION = "io.modelcontextprotocol/ui";
@@ -25,6 +26,13 @@ export function panelRecord(sw: SwarmRecord): unknown {
   const agent = (a: AgentInstance | undefined) => a && {
     agent_id: a.agent_id, title: a.title, status: a.status, resolved_alias: a.resolved_alias, assigned_model: a.assigned_model,
   };
+  const process = processView(sw);
+  // The newest results are enough here. Findings and earlier pieces stay in the full viewer.
+  const parts = process.parts.filter(part => part.finished_at).sort((a, b) => a.finished_at! < b.finished_at! ? -1 : 1).slice(-10)
+    .map(({ files, task_ids: _, ...part }) => ({ ...part, files: files.slice(0, 1), more: files.length - 1 }));
+  // Reviews and checks first, so that a large team can't push them out.
+  const review = (id: string) => Number(id.startsWith("review:"));
+  const working = [...process.working].sort((a, b) => review(b.id) - review(a.id)).slice(0, RECENT);
   // Cut after redaction, so that half a secret can't slip through.
   return trim(redactData({
     swarm_id: sw.swarm_id,
@@ -52,6 +60,7 @@ export function panelRecord(sw: SwarmRecord): unknown {
     events: sw.events.filter(event => SHOWN_EVENTS.has(event.type)).slice(-RECENT)
       .map(({ type, timestamp }) => ({ type, timestamp, payload: {} })),
     calls: sw.call_logs.length,
+    process: { ...process, parts, findings: [], nodes: {}, working, working_total: process.working.length },
   }));
 }
 
