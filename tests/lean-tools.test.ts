@@ -169,7 +169,7 @@ describe("starting a swarm without naming models", () => {
     try {
       const run = await s.call("swarm_run_autonomous", quiet);
       assert.equal(run.status, "delivered", JSON.stringify(run));
-      assert.deepEqual([s.callers, s.sampled.length > 3], [[], true]);
+      assert.deepEqual([s.callers, s.sampled.length], [[], 3]);
       assert.match((await s.call("swarm_init", { ...quiet, models: { host: LOCAL() } })).error, /"host.{0,3} is reserved/);
       // Someone who binds models still gets the profile's hints, and sees where they lead.
       const hinted = await s.call("swarm_init", { ...quiet, models: { plain: LOCAL() }, model_bindings: { tiers: { specialist: "plain" } } });

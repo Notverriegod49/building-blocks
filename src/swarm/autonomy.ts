@@ -1,3 +1,4 @@
+import { distinct } from "./defects.js";
 import { planIssues } from "./plan-schema.js";
 import { mayMap, projectMap, seesCode, seesFiles } from "./project-map.js";
 import { reviewProblem } from "./host-review.js";
@@ -1165,6 +1166,38 @@ function recordLeadBatch(ctx: RunContext, teamId: string, decision: LeadTasksDec
   }
 }
 
+/** A longer request probably holds several parts, so a lead reads it first. */
+const DIRECT_REQUEST = 4_000;
+
+/** Files of the project that a text names, by path or by a name that only one file has. The specialist starts with their contents. */
+function filesNamed(text: string, project: PlannerMap): string[] {
+  const words = new Set((text.match(/[\w@.\/\\-]+/g) ?? []).map((word) => word.replaceAll("\\", "/").replace(/^\.\//, "").replace(/\.+$/, "")));
+  const files = Object.entries(project?.files ?? {}).flatMap(([at, names]) => names.map((name) => ({ name, path: at === "." ? name : `${at}/${name}` })));
+  return files.filter((f) => words.has(f.path) || (words.has(f.name) && files.filter((other) => other.name === f.name).length === 1)).map((f) => f.path);
+}
+
+/** The task for a team of one with nothing to split, order or pass on. Undefined when its lead has something to decide. */
+function directTask({ sw, state }: RunContext, teamId: string, mail: MailWindow, project: PlannerMap): LeadTask | undefined {
+  const team = sw.teams[teamId], plan = sw.blackboard.plan;
+  const [only, ...rest] = team.specialists;
+  if (!only || rest.length || !plan || (plan.complexity !== "S" && plan.complexity !== "M") || sw.request.length > DIRECT_REQUEST) return undefined;
+  if (team.tasks.length || mail.messages.length || sw.reference_material?.length || unassignedRework(state, teamId)) return undefined;
+  if (plan.teams.find((t) => t.team_id === teamId)?.after?.length ||
+    Object.values(sw.blackboard.contracts).some((c) => c.from_team !== c.to_team && (c.from_team === teamId || c.to_team === teamId))) return undefined;
+  const alone = Object.keys(sw.teams).length === 1;
+  const files = filesNamed(sw.request, project);
+  return {
+    ...(files.length ? { files } : {}),
+    specialist_role: only.role_id,
+    objective: `${alone ? "Do this request in full" : "Do your team's part of this request, and leave the rest to the other teams"}:\n${sw.request}\n\nYour team's part: ${team.mandate}`,
+    output_spec: `What you made or changed, by file if there are files${team.produces.length ? `, covering: ${team.produces.join(", ")}` : ""}.`,
+    acceptance: [
+      alone ? "Everything the request asks for is done, and nothing else is changed." : "The team's part of the request is done, and nothing else is changed.",
+      ...plan.gates.filter((g) => !g.requires_human && g.teams?.includes(teamId)).flatMap((g) => g.criteria),
+    ],
+  };
+}
+
 function matchesEntry(task: TaskRecord, entry: LeadTask, teamId: string): boolean {
   return task.team_id === teamId && task.specialist_role === entry.specialist_role &&
     task.spec.objective === entry.objective && (entry.agent_id === undefined || entry.agent_id === task.agent_id);
@@ -1351,9 +1384,18 @@ async function leadLoop(ctx: RunContext, teamId: string, forceFollowUp: boolean)
     // a resumed re-decompose (crash before the plan was persisted) on round 1
     // instead of consuming another round.
     state.lead_rounds[teamId] ??= 1;
-    const project = await mapFor(ctx, teamId);
-    const seen = acceptedUpstream(sw, teamId);
     const mail = collectMailWindow(sw, lead.agent_id, state.mailbox_cursors);
+    const project = await mapFor(ctx, teamId);
+    const direct = directTask(ctx, teamId, mail, project);
+    if (direct) {
+      const planned: LeadTasksDecision = { action: "dispatch_tasks", tasks: [direct], rationale: "One specialist does all of it." };
+      validateLeadBatch(ctx, teamId, planned);
+      recordLeadBatch(ctx, teamId, planned);
+      internals.emit(sw, "autonomy_lead_skipped", { team_id: teamId, tasks: 1 });
+      saveAutonomyState(sw, state, internals);
+      break;
+    }
+    const seen = acceptedUpstream(sw, teamId);
     const context = leadContext(ctx, teamId, mail, project);
     const decision = await reasoningCall<LeadTasksDecision>(
       ctx,
@@ -2230,7 +2272,7 @@ async function fixFindings(ctx: RunContext, findings: Finding[]) {
       (state.lead_rounds[id] ?? 1) > ctx.opts.max_lead_rounds);
   if (exhausted) {
     state.status = "terminated";
-    const reason = findings.length + " blocking change findings remain. See change_review.blocking. " +
+    const reason = distinct(findings).length + " blocking change findings remain. See change_review.blocking. " +
       "Rework capacity exhausted.";
     terminateWithEvidence(ctx, reason, reason);
     return false;
@@ -2251,7 +2293,7 @@ async function fixFindings(ctx: RunContext, findings: Finding[]) {
         specialist_role: t.specialist_role, agent_id: t.agent_id, depends_on: [t.task_id],
         objective: "Return a corrected replacement for " + t.task_id + ". " + request.instruction,
         output_spec: t.spec.output_spec, acceptance: t.spec.acceptance, constraints: t.spec.constraints,
-        inputs: { untrusted_findings: findings.filter(f => f.task_id === t.task_id).slice(0, 12) },
+        inputs: { untrusted_findings: distinct(findings.filter(f => f.task_id === t.task_id)).slice(0, 12) },
       })) };
     validateLeadBatch(ctx, team_id, decision);
     recordLeadBatch(ctx, team_id, decision);
@@ -2281,8 +2323,9 @@ async function integrationLoop(ctx: RunContext): Promise<void> {
           return reasoningCall(ctx, judge, prompt, schema, () => {}, key,
             { task: tasks.find(t => t.spec.private) ?? tasks[0], aliases });
         }, () => saveAutonomyState(sw, state, internals));
-      internals.emit(sw, "change_review_finished", { parts: state.change_review.parts?.length ?? 0, blocking: findings.length,
-        minor: state.change_review.findings.length - findings.length, omitted: state.change_review.omitted });
+      const summary = report(state.change_review);
+      internals.emit(sw, "change_review_finished", { parts: state.change_review.parts?.length ?? 0, blocking: summary.blocking_count,
+        minor: summary.minor_count, omitted: state.change_review.omitted });
       if (findings.length) {
         if (!await fixFindings(ctx, findings)) return;
         continue;

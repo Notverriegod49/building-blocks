@@ -87,6 +87,22 @@ export function withoutHostTools(prompt: string): string {
     }, prompt);
 }
 
+/** One line per artifact. Whoever reads this has no use for contract IDs. */
+function contractLines(contracts: InterfaceContract[]): string {
+  const lines = new Map<string, Set<string>>();
+  for (const c of contracts) {
+    const extra = [
+      c.fields?.length ? "fields " + JSON.stringify(c.fields) : "",
+      Object.keys(c.conventions ?? {}).length ? "conventions " + JSON.stringify(c.conventions) : "",
+      (c.version ?? 1) > 1 ? "version " + c.version : "",
+    ].filter(Boolean).map((part) => "; " + part).join("");
+    // JSON keeps the parts apart whatever the names contain.
+    const key = JSON.stringify([`- ${c.artifact} (${c.format}): ${c.from_team} to `, extra]);
+    lines.set(key, (lines.get(key) ?? new Set()).add(c.to_team));
+  }
+  return [...lines].map(([key, to]) => (JSON.parse(key) as string[]).join([...to].join(", "))).join("\n");
+}
+
 /** Shorten between words, or between characters when there are no spaces. */
 export function cut(text: string, max: number): string {
   return text.length <= max ? text : text.slice(0, max - 1).replace(/\s+\S*$/, "").replace(/[\uD800-\uDBFF]$/, "") + "…";
@@ -214,7 +230,7 @@ export function assembleTeamLeadPrompt(opts: {
 
   const contractText =
     opts.contracts.length > 0
-      ? JSON.stringify(opts.contracts)
+      ? opts.reviewOnly ? contractLines(opts.contracts) : JSON.stringify(opts.contracts)
       : "No cross-team contracts yet. Coordinate through the orchestrator if you need inputs.";
 
   return [
@@ -290,6 +306,8 @@ export function assembleSpecialistPrompt(opts: {
   conventions: Record<string, unknown>;
   outOfScope: string[];
   relevantContracts?: InterfaceContract[];
+  /** The request carries the answer schema, so the prompt needn't show the envelope. */
+  schemaSent?: boolean;
   priorFeedback?: string[];
   includeActionsConvention?: boolean;
   upstreamArtifacts?: UpstreamArtifactView[];
@@ -320,16 +338,8 @@ export function assembleSpecialistPrompt(opts: {
 
   if (opts.relevantContracts && opts.relevantContracts.length > 0) {
     systemLines.push(
-      "Relevant contract slice:",
-      JSON.stringify(
-        opts.relevantContracts.map((c) => ({
-          contract_id: c.contract_id,
-          artifact: c.artifact,
-          format: c.format,
-          conventions: c.conventions,
-          fields: c.fields,
-        }))
-      )
+      "Relevant contracts:",
+      contractLines(opts.relevantContracts)
     );
   }
 
@@ -341,8 +351,9 @@ export function assembleSpecialistPrompt(opts: {
     ...(opts.task.output_schema ? [] : ['That describes "deliverable", which is always a JSON object. Put a list or plain text in a named field.']),
     // With tools, the final result goes through a submit tool instead of a plain reply.
     opts.task.output_schema ? "Your final result must be JSON that matches the schema for this task. Where it leaves you a choice, use this shape:"
+      : opts.schemaSent ? "Your final result must match the schema you were given. Set status to complete, blocked or partial."
       : opts.tools?.length ? "Your final result must match:" : "Return ONLY valid JSON matching:",
-    '{"status":"complete|blocked|partial","deliverable":{},"assumptions":[],"needs":[],"self_check":{"passed":true,"notes":""}}'
+    ...(opts.schemaSent && !opts.task.output_schema ? [] : ['{"status":"complete|blocked|partial","deliverable":{},"assumptions":[],"needs":[],"self_check":{"passed":true,"notes":""}}'])
   );
 
   if (opts.tools?.length) {

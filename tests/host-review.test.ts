@@ -8,6 +8,9 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createDefaultAdapterRegistry } from "../src/adapters/index.js";
 import { MockAdapter } from "../src/adapters/mock.js";
 import { createBuildingBlocksServer } from "../src/server.js";
+import { reviewChange } from "../src/swarm/change-review.js";
+import { distinct } from "../src/swarm/defects.js";
+import { InvalidDecision } from "../src/decision-errors.js";
 import { runAutonomousSwarm } from "../src/swarm/autonomy.js";
 import { describe as pullRequest } from "../src/swarm/pull-request.js";
 import { processView } from "../src/viewer/process.js";
@@ -80,7 +83,7 @@ async function start(t: TestContext, opts: { orchestrator?: string; init?: objec
   };
   return { coordinator, sw, swarm_id, team, call, make, review, merge, answerAll, asked, root };
 }
-const buggy = (context: any) => context.context.pass === "correctness" && context.context.files.some((f: any) => f.text.includes("a - b")) ? [defect("a.mjs")] : [];
+const buggy = (context: any) => ["all", "correctness"].includes(context.context.pass) && context.context.files.some((f: any) => f.text.includes("a - b")) ? [defect("a.mjs")] : [];
 
 describe("Combined review called by the orchestrator", () => {
   it("lets the orchestrator's subagents review, blocks the merge, and reviews only the fix again", async t => {
@@ -89,10 +92,10 @@ describe("Combined review called by the orchestrator", () => {
     assert.match(a.message, /swarm_review_change/);
     await env.make("b");
     const first = await env.review();
-    assert.deepEqual([first.status, first.reviewers, first.open_count], ["waiting_for_reviewers", "yours", 5]);
-    assert.deepEqual(first.open_reviews.map((r: any) => r.pass), ["team", "correctness", "security", "tests", "consistency"]);
+    assert.deepEqual([first.status, first.reviewers, first.open_count], ["waiting_for_reviewers", "yours", 1]);
+    assert.deepEqual(first.open_reviews.map((r: any) => r.pass), ["all"]);
     assert.ok(JSON.stringify(first).length < 3000, "briefs stay out of the orchestrator's context");
-    await assert.rejects(env.merge(), /5 still open/);
+    await assert.rejects(env.merge(), /1 still open/);
 
     const found = await env.answerAll(buggy);
     assert.deepEqual([found.status, found.blocking_count, found.blocking[0].task_id, found.complete], ["done", 1, a.id, true]);
@@ -143,9 +146,9 @@ describe("Combined review called by the orchestrator", () => {
     const own = await start(t, { orchestrator: "m", review: answer });
     await own.make("a");
     const done = await own.review();
-    assert.deepEqual([done.status, done.reviewers, done.blocking_count, own.asked.length], ["done", "server", 1, 6]);
+    assert.deepEqual([done.status, done.reviewers, done.blocking_count, own.asked.length], ["done", "server", 1, 2]);
     await own.review();
-    assert.equal(own.asked.length, 6, "unchanged work is not reviewed twice");
+    assert.equal(own.asked.length, 2, "unchanged work is not reviewed twice");
 
     const named = await start(t, { init: { review_policy: "different_agent" } });
     await named.make("a");
@@ -202,8 +205,8 @@ describe("Combined review called by the orchestrator", () => {
     const second = await env.make("a", { replaces: a.id });
     assert.deepEqual([env.sw.tasks[bad].spec.optional, env.sw.change_review!.replacements[a.id]], [true, second.id]);
     // The first correction has a defect of its own, so a third task replaces it.
-    const again = await env.answerAll(c => c.context.pass === "tests" ? [{ ...defect("sum.mjs"), evidence: "a + b" }] : []);
-    assert.deepEqual(again.blocking.map((f: any) => [f.pass, f.task_id]), [["tests", second.id]]);
+    const again = await env.answerAll(() => [{ ...defect("sum.mjs"), evidence: "a + b" }]);
+    assert.deepEqual(again.blocking.map((f: any) => [f.pass, f.task_id]), [["all", second.id]]);
     await env.make("a", { replaces: second.id });
     env.sw.change_review!.cache = {};
     assert.equal((await env.answerAll(() => [])).blocking_count, 0);
@@ -251,7 +254,7 @@ describe("Combined review called by the orchestrator", () => {
   it("lists minor findings and coverage gaps as known issues at delivery", async t => {
     const env = await start(t);
     await env.make("a");
-    await env.answerAll(c => c.context.pass === "tests" ? [{ ...defect("a.mjs"), severity: "minor", claim: "add has no test" }] : []);
+    await env.answerAll(() => [{ ...defect("a.mjs"), severity: "minor", claim: "add has no test" }]);
     env.sw.change_review!.omitted = 2;
     const final = await env.merge();
     assert.deepEqual(final.known_issues.map(i => i.split(".")[0]), ["[minor] combined review: a", "[warning] combined review: 2 coverage gaps"]);
@@ -272,6 +275,7 @@ describe("Combined review called by the orchestrator", () => {
   it("keeps a pass with unresolved findings when the passes or the reviewer change", async t => {
     const env = await start(t, { review: () => ({ findings: [] }) });
     const a = await env.make("a");
+    await env.review({ passes: ["correctness", "security", "tests"] });
     await env.answerAll(buggy);
     await env.review({ passes: ["security"] });
     assert.deepEqual(env.sw.change_review!.passes, ["correctness", "security"]);
@@ -282,10 +286,109 @@ describe("Combined review called by the orchestrator", () => {
     await env.merge();
   });
 
+  it("gives a small change one reviewer, sensitive code a second one, and a large change all of them", async t => {
+    const env = await start(t);
+    const a = await env.make("a"), b = await env.make("b"), passes = async (args = {}) => (await env.review(args)).open_reviews.map((r: any) => r.pass);
+    const source = (text: string, task = a) => { env.sw.tasks[task.id].envelope!.deliverable = { path: task === a ? "a.mjs" : "b.mjs", source: text }; };
+    const long = "\n// line".repeat(1_500);
+    assert.deepEqual(await passes(), ["all"]);
+    const { review_id } = (await env.review()).open_reviews[0];
+    const { brief } = await env.review({ review_id, reviewer: "one" });
+    for (const focus of ["the listed contracts", "- correctness:", "- security:", "- tests:", "- consistency:"]) assert.ok(brief.includes(focus), focus);
+    source("export const login = (password) => check(password);");
+    assert.deepEqual(await passes(), ["all", "security"]);
+    source(long);
+    source(long, b);
+    assert.deepEqual([...new Set(await passes())], ["team", "correctness", "security", "tests", "consistency"]);
+    source(BUG);
+    source("export const one = 1;", b);
+    await env.answerAll(buggy);
+    await assert.rejects(env.review({ passes: ["tests"] }), /Fix the blocking findings/);
+    // A change that has outgrown one reviewer is checked by all of them, and only together do they clear the finding.
+    source(BUG.replace("-", "+") + long);
+    source(long, b);
+    const { open_reviews } = await env.review();
+    assert.equal(new Set(open_reviews.map((r: any) => r.pass)).size, 5);
+    await env.review({ review_id: open_reviews[0].review_id, findings: [] });
+    assert.equal((await env.review()).blocking_count, 1);
+    assert.equal((await env.answerAll(() => [])).blocking_count, 0);
+    assert.deepEqual([...new Set(await passes({ passes: ["tests"] }))], []);
+  });
+
+  it("keeps a security finding when its own reviewer fails, whatever the other one says", async t => {
+    const env = await start(t);
+    const a = await env.make("a"), login = (code: string) => `export const login = (password) => password === "${code}";`;
+    const source = (text: string) => { env.sw.tasks[a.id].envelope!.deliverable = { path: "a.mjs", source: text }; };
+    source(login("1"));
+    await env.answerAll(c => c.context.pass === "security" ? [{ ...defect("a.mjs"), claim: "Hardcoded password comparison", evidence: "password ===" }] : []);
+    source(login("2"));
+    const blocking = await reviewChange(env.sw, env.sw.change_review!, undefined, async prompt => {
+      if (JSON.parse(prompt.split("# CONTEXT (JSON)\n")[1]).context.pass === "security") throw new InvalidDecision("No JSON");
+      return { findings: [], confirmed: [] };
+    }, () => {});
+    assert.deepEqual(blocking.map(f => f.pass), ["security"]);
+    // The fix no longer looks sensitive, but the pass that found the defect still has to check it.
+    source('export const enter = (word) => word === "3";');
+    assert.deepEqual((await env.review()).open_reviews.map((r: any) => r.pass), ["all", "security"]);
+    assert.equal((await env.answerAll(() => [])).blocking_count, 0);
+    source('export const enter = (word) => word === "4";');
+    assert.deepEqual((await env.review()).open_reviews.map((r: any) => r.pass), ["all"]);
+  });
+
+  it("keeps the same reviewers for a whole round, whatever order they answer in", async t => {
+    const env = await start(t);
+    const a = await env.make("a"), b = await env.make("b");
+    const source = (task: { id: string }, path: string, text: string) => { env.sw.tasks[task.id].envelope!.deliverable = { path, source: text }; };
+    const long = "\n// line".repeat(1_500);
+    source(a, "a.mjs", BUG + long);
+    source(b, "b.mjs", "export const one = 1;" + long);
+    await env.answerAll(c => c.context.pass === "correctness" ? buggy(c) : []);
+    // Both files shrink, but they stay in separate groups.
+    source(a, "a.mjs", BUG.replace("-", "+"));
+    source(b, "b.mjs", "export const one = 2;");
+    const { open_reviews: open } = await env.review();
+    assert.deepEqual(open.map((r: any) => r.pass + " " + r.files), ["all a.mjs", "all b.mjs", "correctness a.mjs", "correctness b.mjs"]);
+    await env.review({ review_id: open[3].review_id, findings: [{ ...defect("b.mjs"), claim: "one is two", evidence: "one = 2" }] });
+    // This clears the finding that kept the pass, while the new one still waits for its second opinion.
+    await env.review({ review_id: open[2].review_id, findings: [{ ...defect("a.mjs"), severity: "minor", claim: "add has no test", evidence: "a + b" }] });
+    const done = await env.answerAll(() => []);
+    assert.deepEqual(done.blocking.map((f: any) => [f.pass, f.file]), [["correctness", "b.mjs"]]);
+    assert.equal(done.minor_count, 1, "another reviewer's answer doesn't remove it");
+    assert.equal(env.sw.change_review!.parts!.length, 4);
+    // The next round needs one reviewer again, once the fix is checked.
+    source(b, "b.mjs", "export const one = 1;");
+    assert.equal((await env.answerAll(() => [])).blocking_count, 0);
+    source(b, "b.mjs", "export const one = 1; // fixed");
+    assert.ok((await env.review()).open_reviews.every((r: any) => r.pass === "all"));
+  });
+
+  it("doesn't take two defects for one because their claims share common words", () => {
+    const claims = ["This call does not handle errors from fetch", "This call does not validate URLs from user input", "The function returns the wrong value when the list is empty", "The function returns the value from another account"];
+    assert.equal(distinct(claims.map(claim => ({ ...defect("a.mjs"), claim, pass: "tests", task_id: "t" }) as never)).length, 4);
+  });
+
+  it("counts and checks a defect once when several reviewers report it", async t => {
+    const env = await start(t);
+    const a = await env.make("a");
+    await env.review({ passes: ["correctness", "tests"] });
+    let opinions = 0;
+    const same = (c: any) => [{ ...defect("a.mjs"), claim: c.context.pass === "tests" ? "Function add subtracts the second value instead of adding" : "add subtracts the second value" }];
+    const { open_reviews } = await env.review();
+    for (const { review_id } of open_reviews) {
+      const context = JSON.parse((await env.review({ review_id, reviewer: "x" })).brief.split("# CONTEXT (JSON)\n")[1]);
+      await env.review({ review_id, findings: same(context) });
+    }
+    for (let open; (open = (await env.review()).open_reviews).length;) for (const { review_id } of open) { opinions++; await env.review({ review_id, confirmed: [0] }); }
+    const done = await env.review();
+    assert.deepEqual([opinions, done.blocking_count, env.sw.change_review!.findings.length], [1, 1, 2]);
+    const fix = await env.make("a", { replaces: a.id });
+    assert.equal((env.sw.tasks[fix.id].spec.inputs!.untrusted_findings as object[]).length, 1);
+  });
+
   it("shows outside reviewers in the viewer, by name", async t => {
     const env = await start(t);
     await env.make("a");
-    const { open_reviews: [, open] } = await env.review();
+    const { open_reviews: [, open] } = await env.review({ passes: ["correctness"] });
     assert.equal(processView(env.sw).working.length, 0);
     await env.review({ review_id: open.review_id, reviewer: "Gemini Neon" });
     const view = processView(env.sw);

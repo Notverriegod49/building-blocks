@@ -1,3 +1,4 @@
+import { distinct, sameDefect } from "./defects.js";
 import { InvalidDecision } from "../decision-errors.js";
 import type { JSONSchema, SwarmRecord, TaskRecord } from "../types.js";
 import { redactData, redactSecrets, redactSource } from "../security.js";
@@ -5,7 +6,8 @@ import { sha256, type Workspace } from "../tools/workspace.js";
 
 export const passes = ["correctness", "security", "tests", "consistency"] as const;
 export type Pass = typeof passes[number];
-type Scope = Pass | "team";
+/** `all` is one reviewer that covers the team review and every pass. */
+type Scope = Pass | "team" | "all";
 interface Source { file: string; task_id: string; team: string; text: string }
 export interface Finding {
   pass: Scope;
@@ -65,6 +67,12 @@ export interface ChangeReview {
   model?: string;
   /** The host reported answers. The server can't tell who gave them. */
   outside?: boolean;
+  /** Nobody named the passes, so a small change gets one reviewer. */
+  auto?: boolean;
+  /** One reviewer covers everything in this round. */
+  single?: boolean;
+  /** The code that `single` and `passes` were chosen for. Answers arrive one by one, and the choice must not change between them. */
+  round?: { code: string; done: boolean };
 }
 /** Changes when work is accepted, so a merge can tell that a review is out of date. */
 export const reviewBasis = (sw: SwarmRecord) =>
@@ -73,11 +81,11 @@ export const reviewBasis = (sw: SwarmRecord) =>
 export const REVIEW_ISSUE = "combined review: ";
 
 export function report(state: ChangeReview) {
-  const blocking = state.findings.filter(f => f.severity !== "minor");
+  const findings = distinct(state.findings), blocking = findings.filter(f => f.severity !== "minor");
   return { trust: state.outside ? "host_asserted" : "model_asserted", complete: state.complete, omitted: state.omitted, skipped: state.skipped,
     blocking_count: blocking.length, blocking: blocking.slice(0, 12),
-    minor_count: state.findings.length - blocking.length,
-    minor: state.findings.filter(f => f.severity === "minor").slice(0, 6) };
+    minor_count: findings.length - blocking.length,
+    minor: findings.filter(f => f.severity === "minor").slice(0, 6) };
 }
 
 export function fileOwners(sw: SwarmRecord, skip: (reason: string) => void = () => {}) {
@@ -119,13 +127,16 @@ export const FINDINGS: JSONSchema = {
     type: "object", additionalProperties: false, required: Object.keys(fields), properties: fields,
   } } },
 };
-const FOCUS: Record<Scope, string> = {
+/** Code where a missed hole costs the most, so it always gets a security reviewer of its own. */
+const SENSITIVE = /passw(?:or)?d|credential|secret|oauth|\bjwt|api_?key|access_?token|encrypt|decrypt|crypto|csrf|session|cookie|permission|authori[sz]|authenticat|payment|child_process|\beval\(|innerHTML|\bsql\b|\b(?:SELECT|INSERT|UPDATE|DELETE)\s.*\b(?:FROM|INTO|SET|WHERE)\b/i;
+const FOCUS: Record<Exclude<Scope, "all">, string> = {
   team: "team naming, patterns, error handling, duplication, and whether the code keeps the listed contracts",
   correctness: "correctness: code that gives wrong results or fails, alone or together with the other files",
   security: "security: ways an untrusted user or value can do harm",
   tests: "tests: tests that cannot fail or check the wrong thing, and risky behaviour without a test. Report a missing test on the untested code",
   consistency: "consistency: files that disagree with each other or with stated conventions, and repeated logic",
 };
+const focus = (pass: Scope) => pass === "all" ? "each of these in turn:\n- " + Object.values(FOCUS).join("\n- ") + "\n\n" : FOCUS[pass] + ". ";
 export const REFUTE: JSONSchema = {
   type: "object", additionalProperties: false, required: ["confirmed"],
   properties: { confirmed: { type: "array", items: { type: "integer", minimum: 0, maximum: MAX_FINDINGS - 1 } } },
@@ -291,13 +302,24 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
   // Interleave teams so whole-change groups compare work across them.
   const mixed = [...groups.values()].flatMap(list => list.map((file, i) => ({ file, i })))
     .sort((a, b) => a.i - b.i).map(x => x.file);
-  const perTeam = [...groups].map(([team, list]) => arrange("team:" + team, list));
+  const code = sha256(JSON.stringify(files));
+  if (!state.auto) state.single = false;
+  else if (state.round?.code !== code) {
+    state.single = files.length > 0 && files.reduce((sum, f) => sum + size(f), 0) <= FILE_BUDGET;
+    // A pass that found something serious checks the fix itself. One that was interrupted may have something serious in its cache.
+    const open = new Set<Scope>(state.findings.filter(f => !gone.has(f.file) && f.severity !== "minor").map(f => f.pass));
+    if (state.round && !state.round.done) for (const p of state.passes) open.add(p);
+    const sensitive = files.some(f => SENSITIVE.test(f.file + "\n" + f.text));
+    state.passes = passes.filter(p => !state.single || open.has(p) || (p === "security" && sensitive));
+    state.round = { code, done: false };
+  }
+  const perTeam = state.single ? [] : [...groups].map(([team, list]) => arrange("team:" + team, list));
   // One group per team at a time, so no team uses up the shared allowance first.
   const teamWork: Source[][] = [];
   for (let i = 0; perTeam.some(list => list[i]); i++) for (const list of perTeam) if (list[i]) teamWork.push(list[i]);
-  const shared = state.passes.length ? arrange("change", mixed) : [];
+  const shared = state.single || state.passes.length ? arrange("change", mixed) : [];
   const work: Array<{ pass: Scope; batch: Source[] }> = [];
-  for (const [pass, list] of [["team", teamWork], ...state.passes.map(p => [p, shared])] as Array<[Scope, Source[][]]>) {
+  for (const [pass, list] of [state.single ? ["all", shared] : ["team", teamWork], ...state.passes.map(p => [p, shared])] as Array<[Scope, Source[][]]>) {
     for (const batch of list.slice(0, MAX_GROUPS)) work.push({ pass, batch });
     for (const f of list.slice(MAX_GROUPS).flat()) skip(pass + " capacity " + f.file);
   }
@@ -311,6 +333,8 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
   const covered = new Set<string>();
   // Nothing is left to fix in a deleted file.
   const prior = state.findings = state.findings.filter(f => !gone.has(f.file));
+  /** Defects that a second opinion is checking, and the ones it confirmed. Others who report the same wait for that verdict. */
+  const checking: Array<{ finding: Finding; verdict: Promise<unknown> }> = [], confirmed: Finding[] = [];
   const active = new Set<string>();
   async function review({ pass, batch }: typeof work[number], index: number) {
     const teams = new Set(batch.map(f => f.team));
@@ -362,8 +386,8 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
       const known = state.cache[open];
       part.status = "reading";
       try {
-        const answer = await call(FINDINGS, "Review combined work for " + FOCUS[pass] +
-          ". Report concrete defects only, the most serious first. Give exact file, one-based line and verbatim evidence starting on that line. " +
+        const answer = await call(FINDINGS, "Review combined work for " + focus(pass) +
+          "Report concrete defects only, the most serious first. Give exact file, one-based line and verbatim evidence starting on that line. " +
           "Blocker and major must be fixed before merging. declared_elsewhere lists declarations in other files that share a name with this code. They are there for reference: report defects only in the code under files." +
           (known ? " already_reported lists defects found so far. Report only different ones, or none." : ""),
           known && { already_reported: known.map(({ file, line, claim }) => ({ file, line, claim })) });
@@ -394,15 +418,32 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
     part.findings = rows.length;
     if (candidates.length && !state.cache[checked]) {
       part.status = "checking";
-      try {
-        const answer = await call(REFUTE, "Try to refute every candidate against the code. Return zero-based indices only for defects the code proves and that must be fixed before merging.", { candidates });
-        state.cache[checked] = candidates.filter((_, i) => answer.confirmed.includes(i));
-      } catch (error) {
-        // Nothing refuted them, so they still block.
-        if (!(error instanceof InvalidDecision)) throw error;
-        state.cache[checked] = candidates;
+      // Wait before claiming anything, so two groups can never wait for each other.
+      for (let other; (other = checking.find(c => candidates.some(f => sameDefect(f, c.finding))));) await other.verdict;
+      const known = candidates.filter(f => confirmed.some(c => sameDefect(c, f)));
+      const own = candidates.filter(f => !known.includes(f));
+      let kept: Finding[] = [];
+      if (own.length) {
+        const ask = async () => {
+          try {
+            const answer = await call(REFUTE, "Try to refute every candidate against the code. Return zero-based indices only for defects the code proves and that must be fixed before merging.", { candidates: own });
+            return own.filter((_, i) => answer.confirmed.includes(i));
+          } catch (error) {
+            // Nothing refuted them, so they still block.
+            if (!(error instanceof InvalidDecision)) throw error;
+            return own;
+          }
+        };
+        const verdict = ask().then(rows => { confirmed.push(...rows); return rows; });
+        const claims = own.map(finding => ({ finding, verdict }));
+        checking.push(...claims);
+        // An answer that comes later keeps its claim, so nobody else is asked the same.
+        kept = await verdict;
+        for (const claim of claims) checking.splice(checking.indexOf(claim), 1);
       }
+      state.cache[checked] = candidates.filter(f => known.includes(f) || kept.includes(f));
     }
+    confirmed.push(...(state.cache[checked] ?? []).filter(f => !confirmed.includes(f)));
     results.set(index, [...rows.filter(f => f.severity === "minor"), ...(state.cache[checked] ?? [])]
       .map(row => ({ ...row, task_id: byName.get(row.file)!.task_id })));
     const kept = results.get(index)!;
@@ -410,14 +451,20 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
     const same = earlier.get(part.reviewer);
     Object.assign(part, { status: "done", findings: kept.length, blocking: blocking(kept).length,
       finished_at: same?.finished_at ?? new Date().toISOString() }, same?.by && { by: same.by });
-    for (const f of batch) {
-      covered.add(JSON.stringify([pass, f.file]));
+    // A pass with a reviewer of its own clears its findings itself.
+    const scopes: Scope[] = pass === "all" ? ["all", "team", ...passes.filter(p => !state.passes.includes(p))] : [pass];
+    for (const f of batch) for (const scope of scopes) {
+      covered.add(JSON.stringify([scope, f.file]));
       // Without a workspace, a correction can name its file differently.
-      for (const author of history.get(f.task_id) ?? []) covered.add(JSON.stringify([pass, "task", author.task_id]));
+      for (const author of history.get(f.task_id) ?? []) covered.add(JSON.stringify([scope, "task", author.task_id]));
     }
     // Keep unresolved defects until their file is reviewed again. Order by group, not by arrival.
     state.findings = unique([...[...results].sort(([a], [b]) => a - b).flatMap(([, found]) => found),
-      ...prior.filter(f => !covered.has(JSON.stringify([f.pass, f.file])) && !covered.has(JSON.stringify([f.pass, "task", f.task_id])))]);
+      ...prior.filter(f => {
+        const done = (scope: Scope) => covered.has(JSON.stringify([scope, f.file])) || covered.has(JSON.stringify([scope, "task", f.task_id]));
+        // When the change has outgrown one reviewer, the separate ones clear its findings together.
+        return !(done(f.pass) || f.pass === "all" && (["team", ...state.passes] as Scope[]).every(done));
+      })]);
     save();
   }
   let next = 0, pending = false, failure: { error: unknown } | undefined;
@@ -434,6 +481,7 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
   for (const key of Object.keys(state.cache)) if (!active.has(key)) delete state.cache[key];
   for (const key of Object.keys(state.answers ?? {})) if (!active.has(key)) delete state.answers![key];
   state.complete = !state.omitted && !pending;
+  if (state.round) state.round.done = !pending;
   save();
   return state.findings.filter(f => f.severity !== "minor");
 }

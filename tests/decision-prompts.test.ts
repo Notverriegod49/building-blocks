@@ -1,3 +1,5 @@
+import { assembleSpecialistPrompt } from "../src/prompts/assembler.js";
+import type { InterfaceContract } from "../src/types.js";
 import { describe, it, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
@@ -195,4 +197,25 @@ it("tells leads, specialists and reviewers that a deliverable is an object", asy
   assert.match(text("REVIEW").user, /Never ask for a bare list/);
   // The lead asked for an array, and the specialist still learns where a list goes.
   assert.match(text("SPECIALIST").system, /Return only a JSON array\n.*always a JSON object\. Put a list/);
+});
+
+describe("specialist prompt", () => {
+  const contract = (to_team: string, extra: object = {}) => ({ contract_id: `c_${to_team}`, from_team: "design", to_team, artifact: "api", format: "json", ...extra });
+  const prompt = (relevantContracts: InterfaceContract[], extra: object = {}) => assembleSpecialistPrompt({
+    agent: { title: "Engineer", role_id: "engineer", persona: "" } as never, teamName: "Web", missionOneLiner: "Build it", conventions: {}, outOfScope: [],
+    task: { objective: "Do it", output_spec: "Files", acceptance: [] } as never, relevantContracts, ...extra,
+  }).system;
+
+  it("lists contracts on one line per artifact and keeps their details", () => {
+    const text = prompt([contract("web"), contract("app"), contract("db", { fields: [{ name: "id", type: "string" }], version: 2 })]);
+    assert.ok(text.includes('- api (json): design to web, app\n- api (json): design to db; fields [{"name":"id","type":"string"}]; version 2'), text);
+    assert.doesNotMatch(text, /c_web/);
+  });
+
+  it("shows the envelope only when the request has no schema or a custom one refers to it", () => {
+    assert.match(prompt([]), /"self_check"/);
+    assert.doesNotMatch(prompt([], { schemaSent: true }), /"self_check"/);
+    assert.match(prompt([], { schemaSent: true }), /complete, blocked or partial/);
+    assert.match(prompt([], { schemaSent: true, task: { objective: "Do it", output_spec: "Files", acceptance: [], output_schema: {} } }), /"self_check"/);
+  });
 });

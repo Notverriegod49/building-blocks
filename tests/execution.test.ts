@@ -159,6 +159,26 @@ describe("autonomous work with executable gates", () => {
     assert.ok(Object.values(sw.tasks).every((task) => !task.untrusted_diff), "accepted work doesn't keep its diff");
   });
 
+  it("gives a team of one its task without asking the lead, with the files the request names", async (t) => {
+    let first = "";
+    const solo = profile();
+    solo.team_templates[0].specialists[0].default_count = 1;
+    const env = setup(t, (req, turn) => {
+      if (turn > 1) return submit();
+      first = req.messages[0].content.map((c) => (c as { text: string }).text).join("");
+      const [{ sha256 }] = JSON.parse(first.split("# FILES\n")[1].split("<data>\n")[1].split("\n</data>")[0]);
+      return { tool_calls: [use("fs_write", { path: "src/deep.mjs", content: "export const deep = 2;", expected_sha256: sha256 }), use("fs_write", { path: "add.mjs", content: FIXED })] };
+    }, { claim: true, profile: solo });
+    for (const [name, text] of [["src/deep.mjs", "export const deep = 1;"], ["src/twin.mjs", "left"], ["lib/twin.mjs", "right"], ["src/other.mjs", "unnamed"]]) {
+      fs.mkdirSync(path.dirname(env.file(name)), { recursive: true });
+      fs.writeFileSync(env.file(name), text);
+    }
+    await env.auto({ request: "coding: fix deep.mjs, twin.mjs and ../outside.txt." });
+    assert.ok(!env.contexts.some((c) => c.text.includes("REQUEST: DECOMPOSE")));
+    assert.match(first, /deep = 1/);
+    assert.doesNotMatch(first.split("# FILES\n")[1], /left|right|unnamed|outside/, "an ambiguous name or an outside path is left to the specialist");
+  });
+
   it("starts a task with the files its lead names, and leaves out what it can't show whole", async (t) => {
     const seen: string[] = [], offered: string[][] = [];
     const given = (text: string) => JSON.parse(text.split("# FILES\n")[1].split("<data>\n")[1].split("\n</data>")[0]);

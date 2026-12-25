@@ -176,11 +176,29 @@ async function withServer(planner: () => object, use: Use, verdict: (task: strin
 }
 
 describe("autonomous runs", () => {
-  it("make a small change in four calls", () => withServer(() => assert.fail("No planning call is needed"), async (call, seen) => {
+  it("make a small change in three calls", () => withServer(() => assert.fail("No planning call is needed"), async (call, seen) => {
     const run = await call("swarm_run_autonomous", { request: "Fix the typo in the login error message", ...MODELS });
     assert.equal(run.status, "delivered", JSON.stringify(run));
-    assert.deepEqual(seen.map((s) => s.kind), ["DECOMPOSE", "WORK", "REVIEW", "INTEGRATE"]);
+    assert.deepEqual(seen.map((s) => s.kind), ["WORK", "REVIEW", "INTEGRATE"]);
+    assert.match(seen[0].text, /Do this request in full:\nFix the typo in the login error message/);
+    assert.doesNotMatch(seen[0].system, /"self_check"/, "The schema comes with the request, so the prompt doesn't repeat it.");
   }));
+
+  it("ask the lead first when it has something to decide", async () => {
+    const small = { request: "Fix the typo in the login error message", ...MODELS };
+    const more: object[] = [{ request: `${small.request}. ${"More details. ".repeat(400)}`, complexity: "S" }, { reference_material: ["The style guide"] }, { complexity: "L" }];
+    for (const extra of more) await withServer(TWO, async (call, seen) => {
+      const run = await call("swarm_run_autonomous", { ...small, ...extra });
+      assert.equal(run.status, "delivered", JSON.stringify(run));
+      assert.ok(seen.some((s) => s.kind === "DECOMPOSE"), JSON.stringify(extra).slice(0, 80));
+    });
+  });
+
+  it("plan with the lead when a direct task needs rework", () => withServer(() => assert.fail("No planning call is needed"), async (call, seen) => {
+    const run = await call("swarm_run_autonomous", { request: "Fix the typo in the login error message", ...MODELS });
+    assert.equal(run.status, "delivered", JSON.stringify(run));
+    assert.deepEqual(seen.map((s) => s.kind), ["WORK", "REVIEW", "INTEGRATE", "DECOMPOSE", "WORK", "REVIEW", "INTEGRATE"]);
+  }, () => "accept", reworkOnce("changes")));
 
   it("let the planner split a wide change by area, in a few words", () => withServer(
     () => ({ action: "adjust_suggested", rationale: "Two areas", teams: [{ team_id: "ui", specialists: 4 }, { team_id: "core", after: ["ui"] }] }),

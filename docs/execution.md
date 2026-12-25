@@ -233,6 +233,13 @@ In a host-driven swarm the orchestrator calls the same review with `swarm_review
 - **The server calls them** when the orchestrator's tier is bound to a model it can reach. `reviewer_model` picks another registered model, and then no other one steps in.
 - **Your subagents review** when the orchestrator is the connected app itself. The result lists `open_reviews` without their briefs, so your own context stays small.
 
+How many reviewers you get depends on the change:
+
+- **A small change gets one**, up to about 24,000 characters of code in total. It checks team conventions, correctness, security, tests and consistency in one brief. Code that looks security-sensitive, such as sign-in, secrets, payments or SQL, also gets a separate security reviewer.
+- **A larger change gets a separate reviewer for each of the five.** When two reviewers report the same defect on the same line, you see it once, and a confirmed one isn't checked again. In December 2026, three live runs each way with Claude Sonnet on four small files found all three planted defects every time. One reviewer used 69% fewer input and 76% fewer output tokens than five.
+
+Name `passes` to choose separate reviewers yourself. Every blocking finding still gets a second opinion.
+
 Each subagent makes two calls:
 
 ```json
@@ -242,7 +249,7 @@ Each subagent makes two calls:
 
 The first returns the brief. A `second_opinion` is answered with `confirmed`, the positions of the candidates that are real. Give it to another reviewer than the one who reported the defect. The server can't check who answers, so these results are marked `host_asserted`. Briefs contain code, so a swarm with private work needs a `reviewer_model` tagged `private` instead. Subagents need to use the same server connection. Otherwise fetch the brief yourself and pass it on.
 
-Call `swarm_review_change` with only `swarm_id` until nothing is open. To fix a finding, dispatch a task to the same team with `replaces` set to its `task_id`. The specialist gets the findings, and the correction takes the old work's place at delivery. Then review again. Unchanged groups keep their verdicts. If a correction is rejected or fails, dispatch another one with the same `replaces`. A pass with unresolved findings stays selected when you change `passes`. While any task is private, every correction is too, because findings can quote private work.
+Call `swarm_review_change` with only `swarm_id` until nothing is open. To fix a finding, dispatch a task to the same team with `replaces` set to its `task_id`. The specialist gets the findings, and the correction takes the old work's place at delivery. Then review again. Unchanged groups keep their verdicts. If a correction is rejected or fails, dispatch another one with the same `replaces`. A pass with unresolved findings stays selected when you change `passes`. After a review by one reviewer, fix its blocking findings before you name `passes`. While any task is private, every correction is too, because findings can quote private work.
 
 `swarm_merge` refuses while a finding blocks, a review is open, work was accepted after the review or the swarm was resumed since. A swarm that never called `swarm_review_change` merges as before. With `different_family`, only reviewers the server calls count.
 

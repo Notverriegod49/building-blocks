@@ -363,6 +363,7 @@ const RECEIPTS_PROFILE: RoleProfile = {
           typical_tasks: ["produce artifact"],
           outputs: ["artifact"],
           default_count: 2,
+          counts: { L: 1 },
         },
       ],
       produces: ["artifact"],
@@ -472,7 +473,7 @@ async function runReceiptsSwarm() {
     arguments: {
       request: "receipts_regression produce artifacts and report status",
       profile_hint: "receipts_regression",
-      complexity: "S",
+      complexity: "L",
       models: { "mock-fast": { provider: "mock", model: "mock-fast", cost_tier: 1, tags: ["general"] } },
       model_bindings: { tiers: { orchestrator: "mock-fast", team_lead: "mock-fast", specialist: "mock-fast" } },
       skip_validation_pings: true,

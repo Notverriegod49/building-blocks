@@ -530,7 +530,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
         "Have independent reviewers check all accepted code together before swarm_merge. swarm_id alone starts or continues the review. The server calls the reviewers if it can reach a model. Otherwise it returns open_reviews for your subagents: each gets its brief with review_id, then sends findings or confirmed. Blocking findings stop the merge.",
       inputSchema: {
         swarm_id: z.string(),
-        passes: z.array(z.enum(["correctness", "security", "tests", "consistency"])).max(4).optional().describe("Default all. [] reviews each team only"),
+        passes: z.array(z.enum(["correctness", "security", "tests", "consistency"])).max(4).optional().describe("Default: one reviewer for a small change, else all. List them for separate reviewers. [] reviews each team only"),
         reviewer_model: z.string().optional().describe("Model alias that reviews. Default: the orchestrator's"),
         review_id: z.string().optional().describe("Alone: get the brief. With findings or confirmed: answer it"),
         reviewer: z.string().max(200).optional().describe("Your model name, shown to the user"),
