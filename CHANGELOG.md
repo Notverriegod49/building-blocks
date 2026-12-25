@@ -82,7 +82,7 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ### Changed
 
-- Messages between agents are limited to 240 characters instead of 512 and refused when they aren't readable English text. Each arrives as one line with a short ID. In a mock run with 400 tasks, messaging costs 32% less input. `limits.message_chars` raises the limit.
+- Messages between agents can have 2,000 characters instead of 512, and peers see them whole instead of a 200-character preview. Answers to questions can have 500 tokens instead of 100. Messages that aren't readable English text are refused. Each arrives as one line with a short ID. In a mock run with 400 tasks, messaging costs 27% less input.
 - `swarm_dispatch` and `swarm_review` results are shorter. They leave out the specialist's prompt and the unparsed copy of its answer, and accepting work no longer sends it back. The checkpoint keeps everything.
 - Delivery lists the minor findings and coverage gaps of a review by `swarm_review_change` under `known_issues`. A gate that passed only because no serious issue is open now says that nobody checked it.
 - **Smaller swarms by default.** Small and medium software projects leave out departments the request doesn't mention, and their staffing floors are lower. A team no longer expects work from a team that isn't in the plan. Planners and leads are asked for the fewest teams and tasks that fit. Set `complexity`, `staffing` or `must_include_teams` for more.

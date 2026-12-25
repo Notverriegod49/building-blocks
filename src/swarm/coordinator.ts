@@ -1823,7 +1823,7 @@ export class SwarmCoordinator {
       for (const [team, ids] of affected) {
         const more = ids.length > 10 ? ` and ${ids.length - 10} more` : "";
         this.addIssue(sw, "warning", team, `Check accepted work against interface update ${result.id} from ${task.task_id}: ${ids.slice(0, 10).join(", ")}${more}.` +
-          (secret ? "" : ` The specialist wrote: ${JSON.stringify(sw.updates.at(-1)!.body.slice(0, 200))}`));
+          (secret ? "" : ` The specialist wrote: ${JSON.stringify(sw.updates.at(-1)!.body.slice(0, 1000))}`));
       }
     }
     if ("id" in result && sw.updates?.at(-1)?.kind === "question") this.questionHandlers.get(sw)?.(task);

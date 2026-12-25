@@ -22,18 +22,18 @@ Send updates for decisions others depend on, changed interfaces, hazards, duplic
 
 Every recipient pays for a message, so the runtime keeps them short.
 
-- **Limit.** A message is plain English and at most 240 characters. Peers see all of it.
+- **Limit.** A message is plain English. One sentence is usually enough, but it can take up to 2,000 characters when peers need the detail. Peers see all of it, unless their digest is full.
 - **Checks.** The runtime refuses messages that are too long, mostly in a non-Latin script, mostly symbols or encoded data, or that repeat themselves. It tells the author why. This costs no model call.
-- **Reward.** Each specialist has an allowance of 12 messages. One of at most 120 characters costs half, so an agent that stays short can send twice as many.
+- **Reward.** Each specialist has an allowance of 12 messages. One of at most 240 characters costs half, so an agent that stays short can send twice as many.
 - **Penalty.** A refused message costs one message of the allowance and never arrives.
 - **Judge.** In autonomous runs the team lead also judges the messages while it reviews the author's task. A vague, wrong or needless one costs two more and goes to nobody else. This needs no extra call. In swarms that you drive yourself, only the automatic checks apply.
 - **Safety.** An interface change, blocker or answer still gets through when the allowance is used up, to at most twice the number. A bad mark doesn't hold it back. From a specialist without tools, which can't try again, a long message is cut, and a flawed one of these three kinds is delivered. Both cost extra.
 
-Two alternatives cost more than they save. A separate judge for each message needs a call of several hundred tokens for a message of at most about 60. Agents also can't exchange internal model states ("neuralese"): provider APIs only accept text, and different models don't share an internal format. An invented shorthand would need translation calls for the user and make mistakes harder to notice.
+Two alternatives cost more than they save. A separate judge for each message needs a call of several hundred tokens for a message that is usually under 60. Agents also can't exchange internal model states ("neuralese"): provider APIs only accept text, and different models don't share an internal format. An invented shorthand would need translation calls for the user and make mistakes harder to notice.
 
 ## Fields
 
-The other kinds are `decision`, `blocker` and `answer`. When a specialist already has tools, `peer_update` accepts one such object during execution. To answer, send `{"kind":"answer","reply_to":"<question id>","body":"Use item_id."}`. If you raise `message_chars`, peers see the first 240 characters and use `{"read":"<received id>"}` with the same tool for the rest. Tool-free specialists get previews only. The coordinator supplies sender, task, timestamp and ID. Invalid updates return tool feedback or record an `update_dropped` event. Updates cannot approve contracts, change permissions, modify limits or count as review evidence. Use the usual contract proposal and approval process.
+The other kinds are `decision`, `blocker` and `answer`. When a specialist already has tools, `peer_update` accepts one such object during execution. To answer, send `{"kind":"answer","reply_to":"<question id>","body":"Use item_id."}`. When a digest is too full for a long message, peers see its first 240 characters, marked `(cut)`, and use `{"read":"<received id>"}` with the same tool for the rest. Tool-free specialists get previews only. The coordinator supplies sender, task, timestamp and ID. Invalid updates return tool feedback or record an `update_dropped` event. Updates cannot approve contracts, change permissions, modify limits or count as review evidence. Use the usual contract proposal and approval process.
 
 ## Routing and timing
 
@@ -42,7 +42,7 @@ The other kinds are `decision`, `blocker` and `answer`. When a specialist alread
 - Intents go to teammates with overlapping resources. Untargeted updates also go to direct dependents and contract neighbors. Direct `to` requires a different specialist on the same team, in its crew or on a contract-linked team. For other destinations contact the lead through `swarm_message`. The host tool still checks sender provenance and `message_policy`.
 - The coordinator indexes recent updates by resource, dependency, specialist and contract team. Each topic holds 64 references. Overflow evicts the oldest entry at the lowest priority. A task gets a digest at execution and between tool turns, ordered by severity, direct relevance and recency. Exact repeats from a task are dropped. A revised or retried task gets earlier updates again, because each attempt starts a new conversation. A crowded digest can defer lower priority entries. A single provider call already underway cannot receive new input.
 - Reviewers see pending interface changes and replies as untrusted data. An acceptance based on an outdated digest returns to review. An interface change affecting accepted work creates one open issue per affected team for integration. It never automatically reruns the author.
-- Questions require a recipient. A running specialist can answer in its loop. Autonomous runs can ask a finished specialist once using its own bounded deliverable, the shared call guard and budget, no tools, no retry and at most 100 output tokens. The runtime checks when the question is asked, when either side finishes a task, before a review and before integration. The asker keeps working and sees the answer on its next tool turn. It records an unanswered reply on expiry, failed admission, exhaustion or final sweep. Replies are addressed to the original task. A finished asker may have only a review or checkpoint left to receive the reply. Host-driven runs have no automatic answer calls.
+- Questions require a recipient. A running specialist can answer in its loop. Autonomous runs can ask a finished specialist once using its own bounded deliverable, the shared call guard and budget, no tools, no retry and at most 500 output tokens. The runtime checks when the question is asked, when either side finishes a task, before a review and before integration. The asker keeps working and sees the answer on its next tool turn. It records an unanswered reply on expiry, failed admission, exhaustion or final sweep. Replies are addressed to the original task. A finished asker may have only a review or checkpoint left to receive the reply. Host-driven runs have no automatic answer calls.
 - Private updates and deliverables reach only private tasks. A public task that depends on private work is told what was withheld. Questions and answers require matching privacy. Messages are redacted and treated as data. Checkpoints store `updates`, task `update_receipts`, question deadlines and pre-call claims. Resume rebuilds indexes and never retries a claimed answer. An interrupted claim can end unanswered. The viewer shows counts by kind separately from host mailbox receipts.
 
 ## Limits
@@ -52,8 +52,8 @@ Use `limits.communication: false` to disable intents, peer updates and answer ca
 | Setting | Default | Maximum |
 |---|---:|---:|
 | messages_per_agent | 12 | 64 |
-| message_chars | 240 | 4,096 |
-| digest_chars | 1,200 | 8,192 |
+| message_chars | 2,000 | 4,096 |
+| digest_chars | 6,000 | 8,192 |
 | question_seconds | 30 | 300 |
 | answer_calls | 8 | 128 |
 
@@ -72,10 +72,10 @@ Run `npm run bench:efficiency -- --change` for a different workload. Each of eig
 
 | Tasks | Dependents stale off / on | Input off | Input on | Extra input | Extra output | Calls each |
 |---:|---:|---:|---:|---:|---:|---:|
-| 46 | 38 / 0 | 110,090 | 122,638 | 12,548 | 132 | 102 |
-| 400 | 392 / 0 | 766,467 | 859,916 | 93,449 | 132 | 810 |
+| 46 | 38 / 0 | 110,090 | 123,455 | 13,365 | 132 | 102 |
+| 400 | 392 / 0 | 766,467 | 867,016 | 100,549 | 132 | 810 |
 
-Before messages got short IDs, one-line rows and shorter instructions, the extra input at 400 tasks was 137,198 tokens. It is now 32% lower, and the whole run uses 4% less.
+Before messages got short IDs, one-line rows and shorter instructions, the extra input at 400 tasks was 137,198 tokens. It is now 27% lower, and the whole run uses 3% less.
 
 ## Live runs
 
@@ -103,4 +103,4 @@ Add `--scenario same-file` for a smaller run. Two agents fix different functions
 
 Two more runs that day used the same model through a coding agent instead of the API, so their times aren't comparable. The first repeated the same-file scenario. The second gave both teams private copies. Both delivered with tests passing and produced a [pull request branch](execution.md#pull-request-output), with one commit per team. In the second, the store specialist again announced the new field and error unprompted, and both client specialists received it before editing.
 
-On December 24, 2026, Claude Sonnet ran the two-team scenario through Claude Code three times before and three times after messages got a 240-character limit. All six runs delivered with tests passing. The store specialist announced its new interface in two of three runs each time. The announcements were 235 and 261 characters before, and 140 and 188 after, with the same field, error and removal named. Six runs are too few to compare total token use.
+On December 24, 2026, Claude Sonnet ran the two-team scenario through Claude Code three times before and three times after agents were asked for short messages, with a limit of 240 characters at the time. All six runs delivered with tests passing. The store specialist announced its new interface in two of three runs each time. The announcements were 235 and 261 characters before, and 140 and 188 after, with the same field, error and removal named. Six runs are too few to compare total token use.
