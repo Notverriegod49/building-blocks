@@ -9,10 +9,11 @@ export function elapsed(since, now = Date.now()) {
 const counts = (s) => (s.total > 1 || s.id === "checks" || (s.total && s.id !== "plan" && s.id !== "deliver") ? `${s.done}/${s.total}` : "");
 /** The same run after it was stopped from outside, which its own record may not say. */
 export function asStopped(process) {
-  const idle = (item) => (item.state === "active" ? { ...item, state: "waiting" } : item);
-  return { ...process, working: [], working_total: 0, reviewers: process.reviewers.map((r) => ({ ...idle(r), working: 0 })),
+  // As in process.ts: problems that were found stay visible, and all else that isn't finished waits.
+  const settle = (item, bad) => (item.state === "active" ? { ...item, state: bad ? "bad" : item.total > 0 && item.done >= item.total ? "done" : "waiting" } : item);
+  return { ...process, working: [], working_total: 0, reviewers: process.reviewers.map((r) => ({ ...settle(r, r.blocking > 0), working: 0 })),
     parts: process.parts.map((p) => (p.status === "reading" || p.status === "checking" ? { ...p, status: "waiting" } : p)),
-    stages: process.stages.map((s) => (s.id === "deliver" ? { ...s, state: "bad", detail: "Stopped" } : idle(s))) };
+    stages: process.stages.map((s) => (s.id === "deliver" ? { ...s, state: "bad", detail: "Stopped" } : settle(s, s.id === "plan" || /\b(stuck|to fix|failed)\b/.test(s.detail ?? "")))) };
 }
 /** The strip as [tag, attributes, ...children]. Text stays text: nothing here becomes HTML. */
 export function strip(process, limit = 3) {
