@@ -43,9 +43,8 @@ function taskResult({ prompt_used: _prompt, raw_text, ...task }: TaskRecord) {
   return task.envelope ? task : { ...task, raw_text };
 }
 
-/** After a review the caller knows the task and the work, unless a new attempt has just finished. */
+/** After a review the caller knows the task and the work. */
 function reviewedTask(record: TaskRecord) {
-  if (record.status === "awaiting_review") return taskResult(record);
   const { envelope: _envelope, spec: _spec, raw_text: _raw, prompt_used: _prompt, ...task } = record;
   return task;
 }
@@ -476,7 +475,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
       try {
         coordinator.assertManualMutation(args.swarm_id);
         const record = await coordinator.dispatchTask(args as Parameters<SwarmCoordinator["dispatchTask"]>[0]);
-        return jsonText(taskResult(record));
+        return jsonText(args.execute === false ? record : taskResult(record));
       } catch (e) {
         return errorResult(e);
       }
@@ -516,7 +515,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
       try {
         coordinator.assertManualMutation(args.swarm_id);
         const result = await coordinator.reviewTask(args);
-        return jsonText({ ...result, task: reviewedTask(result.task) });
+        return jsonText({ ...result, task: args.verdict === "revise" && args.auto_redispatch ? taskResult(result.task) : reviewedTask(result.task) });
       } catch (e) {
         return errorResult(e);
       }

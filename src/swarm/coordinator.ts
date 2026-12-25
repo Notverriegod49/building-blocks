@@ -3089,7 +3089,8 @@ export class SwarmCoordinator {
       } else if (autoPassAbsent) {
         passed = !hasBlockingIssues;
         trust = "issue_scan";
-        notes = "Nobody checked this gate. It passed because no serious issue is open. Send gate_results to record a real check.";
+        notes = passed ? "Nobody checked this gate. It passed because no serious issue is open. Send gate_results to record a real check."
+          : "Nobody checked this gate, and a serious issue is open. Resolve it, or send gate_results to record a real check.";
       } else {
         passed = false;
         notes = "No gate evidence recorded before termination; gate is not passed.";

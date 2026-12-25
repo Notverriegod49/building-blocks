@@ -16,7 +16,7 @@ const BUG = "export const add = (a, b) => a - b;";
 const defect = (file: string) => ({ file, line: 1, severity: "major", claim: "add subtracts", evidence: "a - b", suggested_fix: "Use a + b" });
 
 /** Two accepted tasks, one with a bug. `orchestrator: "m"` gives the server a model it can call for reviews. */
-async function start(t: TestContext, opts: { orchestrator?: string; init?: object; fixedFile?: string; review?: (text: string, model: string) => object; workspace?: boolean } = {}) {
+async function start(t: TestContext, opts: { orchestrator?: string; init?: object; fixedFile?: string; submit?: () => object; review?: (text: string, model: string) => object; workspace?: boolean } = {}) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(tmpdir(), "host-review-")));
   fs.mkdirSync(path.join(root, "app"));
   const asked: string[] = [];
@@ -28,7 +28,7 @@ async function start(t: TestContext, opts: { orchestrator?: string; init?: objec
     }
     const fixed = JSON.stringify(req).includes("untrusted_findings"), second = JSON.stringify(req).includes("Build b");
     const file = second ? "b.mjs" : fixed && opts.fixedFile || "a.mjs", source = fixed ? BUG.replace("-", "+") : second ? "export const one = 1;" : BUG;
-    const submit = { status: "complete", deliverable: { path: file, source }, assumptions: [], needs: [], self_check: { passed: true, notes: "" } };
+    const submit = { status: "complete", deliverable: { path: file, source }, assumptions: [], needs: [], self_check: { passed: true, notes: "" }, ...opts.submit?.() };
     if (!opts.workspace) return { json: submit };
     if (req.messages.length < 2 && !fs.existsSync(path.join(root, "app", file))) return { stop_reason: "tool_use", tool_calls: [{ id: "w", name: "fs_write", input: { path: file, content: source } }] };
     return { stop_reason: "tool_use", tool_calls: [{ id: "s", name: "__submit_structured_output", input: submit }] };
@@ -218,6 +218,28 @@ describe("Combined review called by the orchestrator", () => {
     env.sw.config.models.m.tags = ["private"];
     const fix = await env.make("a", { replaces: a.id });
     assert.equal(env.sw.tasks[fix.id].spec.private, true);
+  });
+
+  it("returns the prompt when asked for it, and the new attempt after a revision", async t => {
+    let blocked = false;
+    const env = await start(t, { submit: () => blocked ? { status: "blocked", needs: ["The input format"] } : {} });
+    const args = { swarm_id: env.swarm_id, team_id: env.team.team_id, specialist_role: env.team.specialists[0].role_id, task: { objective: "Build a", output_spec: "path and source", acceptance: ["works"] } };
+    assert.match((await env.call("swarm_dispatch", { ...args, execute: false })).prompt_used, /Build a/);
+    const { task_id } = await env.call("swarm_dispatch", args);
+    blocked = true;
+    const { task } = await env.call("swarm_review", { swarm_id: env.swarm_id, task_id, verdict: "revise", feedback: ["Handle zero"], auto_redispatch: true });
+    assert.deepEqual([task.status, task.envelope.needs], ["blocked", ["The input format"]]);
+  });
+
+  it("says nobody checked a gate, whether it passes or not", async t => {
+    const env = await start(t);
+    await env.make("a");
+    env.sw.blackboard.plan!.gates = [{ gate_id: "g", owner: "orchestrator", criteria: ["Tests pass"] }];
+    const issue = { issue_id: "i", severity: "error", source: "lead", summary: "It crashes", status: "open" };
+    env.sw.blackboard.issues.push(issue as never);
+    assert.throws(() => env.coordinator.mergeSwarm({ swarm_id: env.swarm_id }), (e: Error) => /Nobody checked this gate, and a serious issue is open/.test(e.message) && !/It passed/.test(e.message));
+    env.sw.blackboard.issues = [];
+    assert.match(env.coordinator.mergeSwarm({ swarm_id: env.swarm_id }).gate_results[0].notes!, /It passed because no serious issue is open/);
   });
 
   it("lists minor findings and coverage gaps as known issues at delivery", async t => {
