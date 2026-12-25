@@ -213,6 +213,8 @@ describe("Watching a swarm that another process runs", () => {
       assert.deepEqual([watched.ids(), watched.get("sw_test").phase], [["sw_test"], "FINAL_GATE"]);
       fs.writeFileSync(file, JSON.stringify(sw));
       await until(() => !processView(watched.get("sw_test")).not_running);
+      // The process dies in the middle of a write.
+      fs.writeFileSync(file, '{"swarm_id":');
       other.kill();
       await until(() => processView(watched.get("sw_test")).not_running === true);
       assert.deepEqual(fs.readdirSync(folder), before);

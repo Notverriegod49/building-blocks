@@ -50,7 +50,7 @@ import { runView, evidenceLine } from "./render.js";
 // A file can't say whether its server still runs, so half an hour without a change counts as stopped.
 const STALE = 30 * 60 * 1000;
 const graph = (run) =>
-  draw(run, run?.process ?? (run?.blackboard && processView({ ...run, not_running: Date.now() - Date.parse(run.updated_at) > STALE })));
+  draw(run, run?.process ?? (run?.blackboard && processView({ ...run, not_running: run !== demo && run !== xl && !(Date.now() - Date.parse(run.updated_at) <= STALE) })));
 const icon = (i, size = 17) =>
   createElement(i, { width: size, height: size, "stroke-width": 1.8 })
     .outerHTML;
@@ -213,7 +213,7 @@ function listing() {
           .join(" ")
           .toLowerCase()
           .includes(q)
-          ? `<button data-index="${i}"><b style="color:${n.color}">${name(n.id)}</b><span>${esc(n.team || "Orchestrator")} · ${esc(n.provider)} / ${esc(n.model)}</span></button>`
+          ? `<button data-index="${i}"><b style="color:${n.color}">${name(n.id)}</b><span>${esc(n.tier === 3 ? "Reviews and checks" : n.team || "Orchestrator")}${n.model ? ` · ${esc(n.provider)} / ${esc(n.model)}` : ""}</span></button>`
           : "",
       )
       .join("") || "<p>No matching agents</p>";
@@ -247,7 +247,7 @@ $("#results").onclick = (e) => {
   showBoard(false);
   $("#finder").hidden = true;
   select(n.id);
-  const team = data.nodes.filter((a) => a.team === n.team);
+  const team = data.nodes.filter((a) => a.tier === 3 || n.tier === 3 ? a.tier === n.tier : a.team === n.team);
   center(team.length <= 6 && innerWidth > 800 ? team : [n]);
   if (innerWidth <= 800) document.body.classList.remove("show");
 };
@@ -717,6 +717,7 @@ if (live) {
     phase: "",
     teams: {},
     blackboard: {},
+    process: { stages: [], reviewers: [], parts: [], findings: [], working: [], nodes: {} },
   });
   $("#menu").onclick = (e) => {
     const item = e.target.closest("[data-swarm]");
