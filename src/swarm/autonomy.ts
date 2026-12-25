@@ -1168,8 +1168,15 @@ function recordLeadBatch(ctx: RunContext, teamId: string, decision: LeadTasksDec
 /** A longer request probably holds several parts, so a lead reads it first. */
 const DIRECT_REQUEST = 4_000;
 
+/** Files of the project that a text names, by path or by a name that only one file has. The specialist starts with their contents. */
+function filesNamed(text: string, project: PlannerMap): string[] {
+  const words = new Set((text.match(/[\w@.\/\\-]+/g) ?? []).map((word) => word.replaceAll("\\", "/").replace(/^\.\//, "").replace(/\.+$/, "")));
+  const files = Object.entries(project?.files ?? {}).flatMap(([at, names]) => names.map((name) => ({ name, path: at === "." ? name : `${at}/${name}` })));
+  return files.filter((f) => words.has(f.path) || (words.has(f.name) && files.filter((other) => other.name === f.name).length === 1)).map((f) => f.path);
+}
+
 /** The task for a team of one with nothing to split, order or pass on. Undefined when its lead has something to decide. */
-function directTask({ sw, state }: RunContext, teamId: string, mail: MailWindow): LeadTask | undefined {
+function directTask({ sw, state }: RunContext, teamId: string, mail: MailWindow, project: PlannerMap): LeadTask | undefined {
   const team = sw.teams[teamId], plan = sw.blackboard.plan;
   const [only, ...rest] = team.specialists;
   if (!only || rest.length || !plan || (plan.complexity !== "S" && plan.complexity !== "M") || sw.request.length > DIRECT_REQUEST) return undefined;
@@ -1177,7 +1184,9 @@ function directTask({ sw, state }: RunContext, teamId: string, mail: MailWindow)
   if (plan.teams.find((t) => t.team_id === teamId)?.after?.length ||
     Object.values(sw.blackboard.contracts).some((c) => c.from_team !== c.to_team && (c.from_team === teamId || c.to_team === teamId))) return undefined;
   const alone = Object.keys(sw.teams).length === 1;
+  const files = filesNamed(sw.request, project);
   return {
+    ...(files.length ? { files } : {}),
     specialist_role: only.role_id,
     objective: `${alone ? "Do this request in full" : "Do your team's part of this request, and leave the rest to the other teams"}:\n${sw.request}\n\nYour team's part: ${team.mandate}`,
     output_spec: `What you made or changed, by file if there are files${team.produces.length ? `, covering: ${team.produces.join(", ")}` : ""}.`,
@@ -1375,7 +1384,8 @@ async function leadLoop(ctx: RunContext, teamId: string, forceFollowUp: boolean)
     // instead of consuming another round.
     state.lead_rounds[teamId] ??= 1;
     const mail = collectMailWindow(sw, lead.agent_id, state.mailbox_cursors);
-    const direct = directTask(ctx, teamId, mail);
+    const project = await mapFor(ctx, teamId);
+    const direct = directTask(ctx, teamId, mail, project);
     if (direct) {
       const planned: LeadTasksDecision = { action: "dispatch_tasks", tasks: [direct], rationale: "One specialist does all of it." };
       validateLeadBatch(ctx, teamId, planned);
@@ -1384,7 +1394,6 @@ async function leadLoop(ctx: RunContext, teamId: string, forceFollowUp: boolean)
       saveAutonomyState(sw, state, internals);
       break;
     }
-    const project = await mapFor(ctx, teamId);
     const seen = acceptedUpstream(sw, teamId);
     const context = leadContext(ctx, teamId, mail, project);
     const decision = await reasoningCall<LeadTasksDecision>(
