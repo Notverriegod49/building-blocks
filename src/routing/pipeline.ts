@@ -574,7 +574,8 @@ export class BudgetTracker {
     const rate = config.budgets?.cost_units?.[reservation.alias];
     const outPer1k = rate ? rate.out : (config.models[reservation.alias]?.cost_tier ?? 1) * 0.2;
     const costHeadroom = outPer1k > 0 ? (outputBudget / outPer1k) * 1000 : Number.POSITIVE_INFINITY;
-    return Math.max(0, Math.floor(Math.min(tokenHeadroom, costHeadroom)));
+    // Without the margin, rounding in the cost can take away a token that was reserved.
+    return Math.max(0, Math.floor(Math.min(tokenHeadroom, costHeadroom) + 1e-6));
   }
 
   /**

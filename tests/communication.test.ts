@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   announce,
   digest,
+  markPoor,
+  messageCost,
   publish,
   receive,
   unanswered,
@@ -66,13 +68,13 @@ it("shares news within a crew, in small amounts, and files across teams in one w
   assert.match(receive(sw, b), /time zones/);
   const news = receive(sw, c);
   assert.match(news, /time zones/, "A team copied from the same one does the same kind of work.");
-  assert.doesNotMatch(news, /Stuck|Edit a\.ts/);
+  assert.doesNotMatch(news, /Stuck|a\.ts/);
   assert.equal(receive(sw, d), "", "Other teams aren't interrupted.");
   assert(publish(sw, c, { kind: "question", to: "a", body: "Which parser?" }).ok);
 
   assert.equal(digest(sw, c, true).text, "", "News alone never reopens a review.");
   for (let i = 0; i < 12; i++) publish(sw, i % 2 ? a : b, { kind: "decision", body: "Decision " + i });
-  const rows = () => receive(sw, c).split("\n").filter((line) => line.startsWith("{")).length;
+  const rows = () => receive(sw, c).split("\n").filter((line) => /^\w+ \w+ from /.test(line)).length;
   assert.deepEqual([rows(), rows(), rows(), rows()], [3, 3, 1, 0]);
   sw.limits.messages_per_agent = 100;
   sw.updates!.push(...Array.from({ length: 70 }, (_, i) => ({ ...sw.updates!.at(-1)!, id: "late" + i, body: "Late " + i })));
@@ -108,14 +110,15 @@ it("private intents, updates, questions, references and answers stay private", (
 it("limits and deadlines fail closed without invalidating the task", () => {
   const { sw, a, b } = fixture();
   assert.equal(limitErrors({ digest_chars: -1, communication: 1, answer_calls: 999 }).length, 3);
-  sw.limits.messages_per_agent = 1;
-  for (const bad of [null, { kind: "approve", body: "pass" }, { kind: "warning", body: "x".repeat(513) }])
+  sw.limits.messages_per_agent = 2;
+  for (const bad of [null, { kind: "approve", body: "pass" }, { kind: "warning", body: "Too long. ".repeat(60) }])
     assert(!publish(sw, a, bad).ok);
   assert(publish(sw, a, { kind: "question", to: "b", body: "v2?" }).ok);
-  assert(!publish(sw, a, { kind: "warning", body: "more" }).ok);
+  assert(publish(sw, a, { kind: "warning", body: "Short messages cost half" }).ok);
+  assert(!publish(sw, a, { kind: "warning", body: "more" }).ok, "The refused one used up the rest.");
   const q = [...openQuestions(sw)][0];
   q.deadline = 1;
-  assert.equal(receive(sw, b), "");
+  assert.doesNotMatch(receive(sw, b), /v2/);
   unanswered(sw, q);
   assert.match(receive(sw, a), /unanswered/);
   sw.limits.communication = false;
@@ -128,7 +131,8 @@ it("protects direct dependencies in a crowded digest and scopes full reads", () 
   const { sw, a, b, c } = fixture();
   b.spec.depends_on = ["a"];
   sw.limits.digest_chars = 385;
-  const text = "v2 " + "x".repeat(220) + " Bearer fakepassword";
+  sw.limits.message_chars = 512;
+  const text = "v2 " + "x".repeat(50) + Array.from({ length: 20 }, (_, i) => " field" + i + " moved").join("") + " Bearer fakepassword";
   publish(sw, a, { kind: "interface_change", body: text });
   for (let i = 0; i < 8; i++) publish(sw, c, { kind: "interface_change", body: "other change " + i });
   const preview = digest(sw, b);
@@ -160,4 +164,48 @@ it("accepts one direct answer across a contract and preserves a paid claim", () 
   assert(!publish(sw, a, { kind: "question", reply_to: q.id, to: "c", body: "Again?" }).ok);
   assert.equal(openQuestions(sw).size, 0);
   validateUpdates(sw);
+});
+
+it("refuses long, foreign, coded and repetitive messages, and rewards short ones", () => {
+  const { sw, a, b } = fixture();
+  const send = (body: string, kind = "warning") => publish(sw, a, { kind, body }) as { ok: boolean; error?: string; left?: number };
+  assert.match(send(Array.from({ length: 60 }, (_, i) => "word" + i).join(" ")).error!, /409 characters, the limit is 240/);
+  for (const [body, reason] of [
+    ["Парсер теряет часовые пояса", /English/], ["解析器会丢失时区", /English/], ["?! >> !!", /words/],
+    ["{[(=>)]}&&||!!{[(px)]}==>{{}}", /symbols/], ["A".repeat(80), /encoded/], ["fix it fix it fix it fix it", /repeats/],
+  ] as const) assert.match(send(body).error!, reason);
+  assert.equal(receive(sw, b), "", "nothing refused arrives");
+  assert.equal(messageCost(sw, "a"), 7);
+  assert.equal(send("add() now returns {sum, carry} in src/math.ts").left, 4.5);
+  assert.equal(send("The import row in shared.ts now uses item_id instead of sku, and every reader has to skip rows where item_id is missing or empty.").left, 3.5);
+  const restored = structuredClone(sw);
+  validateUpdates(restored);
+  assert.equal(messageCost(restored, "a"), 8.5);
+  restored.message_refusals = { a: -1 };
+  assert.throws(() => validateUpdates(restored), /communication state/);
+});
+it("punishes messages the lead finds useless, but lets vital ones through", () => {
+  const { sw, a, b, d } = fixture();
+  sw.limits.messages_per_agent = 3;
+  const useless = publish(sw, a, { kind: "decision", body: "I am making progress" }) as unknown as { id: string };
+  const change = publish(sw, a, { kind: "interface_change", body: "Use v2" }) as unknown as { id: string };
+  assert.deepEqual(markPoor(sw, d, [useless.id]), [], "only the author's own task");
+  assert.deepEqual(markPoor(sw, a, [useless.id, change.id, "x"]), [useless.id, change.id]);
+  const news = receive(sw, b);
+  assert.match(news, /Use v2/);
+  assert.doesNotMatch(news, /progress/);
+  assert(!publish(sw, a, { kind: "decision", body: "Another one" }).ok);
+  for (const n of [1, 2, 3, 4]) assert(publish(sw, a, { kind: "interface_change", body: "Use v3." + n }).ok);
+  assert(!publish(sw, a, { kind: "interface_change", body: "Use v4" }).ok, "Nobody can flood the others.");
+  validateUpdates(structuredClone(sw));
+});
+it("cuts a message whose author can't try again", () => {
+  const { sw, a, b } = fixture();
+  const body = Array.from({ length: 40 }, (_, i) => "field" + i).join(" ");
+  assert(publish(sw, a, { kind: "interface_change", body }, false).ok);
+  assert(sw.updates![0].body.length <= 240);
+  assert.match(receive(sw, b), /field0/);
+  assert.equal(messageCost(sw, "a"), 2);
+  assert(publish(sw, a, { kind: "interface_change", body: "{[(=>)]}&&||!!{[(px)]}==>{{}}" }, false).ok);
+  assert(!publish(sw, a, { kind: "decision", body: "{[(=>)]}&&||!!{[(px)]}==>{{}}" }, false).ok);
 });

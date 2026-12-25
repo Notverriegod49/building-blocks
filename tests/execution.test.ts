@@ -647,7 +647,7 @@ describe("tool grants", () => {
     const work = { specialist_role: "coder", output_spec: "JSON", acceptance: ["ok"] };
     let turns = 0, answered = false;
     const env = setup(t, (req, turn) => {
-      if (req.system!.startsWith("Answer briefly")) return { stop_reason: "end_turn", text: "Use item_id" } as never;
+      if (req.system!.startsWith("Answer in one short")) return { stop_reason: "end_turn", text: "Use item_id" } as never;
       if (!JSON.stringify(req.messages[0]).includes("Ask about ids")) return submit({ field: "item_id" });
       if (turn === 1) return { tool_calls: [use("peer_update", { kind: "question", to: "dev_coder_1", body: "Which field?" })] };
       turns = turn;

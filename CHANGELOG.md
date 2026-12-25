@@ -6,6 +6,8 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ### Added
 
+- A [stop-before-merge](skills/stop-before-merge/SKILL.md) skill makes agents check what really ran, report it and wait for the user's yes right before any merge.
+- Agents are [rewarded for short messages](docs/communication.md#short-messages) with a larger allowance. Refused messages, and ones the team lead finds useless while reviewing, cost extra.
 - `swarm_review_change` lets the orchestrator of a host-driven swarm [call independent reviewers](docs/execution.md#review-a-swarm-you-drive-yourself) for the combined code. They can be any model of the swarm, or the orchestrator's own subagents. `swarm_dispatch` accepts `replaces` for corrections, and the viewer shows each reviewer. Before, only autonomous runs had this review.
 - The viewer and the chat panel show the [whole run](README.md#swarm-viewer): every stage, who is working now, and the combined review and final checks, with what each reviewer reads and finds. Before, the graph looked idle during those reviews.
 - `swarm_watch` shows a swarm that [another process runs](README.md#watch-a-swarm-live). The stdio server also sends instructions that ask agents to let the user watch.
@@ -80,6 +82,7 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ### Changed
 
+- Messages between agents are limited to 240 characters instead of 512 and refused when they aren't readable English text. Each arrives as one line with a short ID. In a mock run with 400 tasks, messaging costs 32% less input. `limits.message_chars` raises the limit.
 - `swarm_dispatch` and `swarm_review` results are shorter. They leave out the specialist's prompt and the unparsed copy of its answer, and accepting work no longer sends it back. The checkpoint keeps everything.
 - Delivery lists the minor findings and coverage gaps of a review by `swarm_review_change` under `known_issues`. A gate that passed only because no serious issue is open now says that nobody checked it.
 - **Smaller swarms by default.** Small and medium software projects leave out departments the request doesn't mention, and their staffing floors are lower. A team no longer expects work from a team that isn't in the plan. Planners and leads are asked for the fewest teams and tasks that fit. Set `complexity`, `staffing` or `must_include_teams` for more.

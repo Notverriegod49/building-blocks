@@ -1651,7 +1651,7 @@ export class SwarmCoordinator {
       // Every attempt starts a new conversation, so it needs earlier updates again.
       record.update_receipts = [];
       delete record.crew_updates;
-      assembled.system += "\n" + instructions(tools.defs.length > 0);
+      assembled.system += "\n" + instructions(tools.defs.length > 0, sw.limits.message_chars);
       assembled.user += receive(sw, record);
     }
     record.prompt_used = `${assembled.system}\n\n---\n\n${assembled.user}`;
@@ -1767,7 +1767,7 @@ export class SwarmCoordinator {
       if (updates !== undefined && sw.limits.communication !== false) {
         if (!Array.isArray(updates)) this.emit(sw, "update_dropped", { task_id: record.task_id, error: "Expected array" });
         else {
-          for (const update of updates.slice(0, 64)) this.sendUpdate(sw, record, update);
+          for (const update of updates.slice(0, 64)) this.sendUpdate(sw, record, update, false);
           if (updates.length > 64) this.emit(sw, "update_dropped", { task_id: record.task_id, error: "Update overflow" });
         }
       }
@@ -1809,8 +1809,8 @@ export class SwarmCoordinator {
     this.checkpoint(sw);
   }
 
-  private sendUpdate(sw: SwarmRecord, task: TaskRecord, raw: unknown) {
-    const result = publish(sw, task, raw);
+  private sendUpdate(sw: SwarmRecord, task: TaskRecord, raw: unknown, retry = true) {
+    const result = publish(sw, task, raw, retry);
     if ("error" in result) this.emit(sw, "update_dropped", { task_id: task.task_id, error: result.error });
     if ("id" in result && sw.updates?.at(-1)?.kind === "interface_change") {
       // One issue per team. A change can affect every task of a linked team.
