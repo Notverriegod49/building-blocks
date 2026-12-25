@@ -40,7 +40,7 @@ const cost = (u: Pick<Update, "body" | "poor">) => (u.body.length <= SHORT ? 0.5
 
 /** Why a message can't be understood at a glance. Meaning is left to the lead. */
 function flaw(body: string): string | undefined {
-  const letters = body.match(/\p{L}/gu) ?? [], words = body.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [];
+  const letters = body.match(/\p{L}/gu) ?? [], words = body.toLowerCase().match(/[\p{L}\p{N}_]+(?:[./-]+[\p{L}\p{N}_]+)*/gu) ?? [];
   if (!letters.length) return "Say it in words.";
   if (letters.filter((l) => !/[a-z]/i.test(l)).length > letters.length * 0.3) return "Write in English.";
   const symbols = body.match(/[^\p{L}\p{N}\s_./-]/gu) ?? [];
@@ -108,6 +108,8 @@ type Index = {
   byAgent: Map<string, Update[]>;
   topics: Map<string, Update[]>;
   questions: Set<Update>;
+  /** Highest number used, by the letter that IDs start with. */
+  last: Record<string, number>;
   agents: Map<string, string>;
 };
 // Rebuild from the append-only checkpoint once. No per-recipient copies of
@@ -129,7 +131,10 @@ function add(map: Map<string, Update[]>, key: string, u: Update) {
 function indexUpdate(sw: SwarmRecord, idx: Index, u: Update) {
   const source = sw.tasks[u.task];
   idx.byId.set(u.id, u);
-  if (u.kind !== "intent" && u.kind !== "unanswered") add(idx.byAgent, u.from, u);
+  const [, letter, number] = /^([up])(\d+)$/.exec(u.id) ?? [];
+  if (letter) idx.last[letter] = Math.max(idx.last[letter], Number(number));
+  // Never evicted, because the allowance counts all of them. It also bounds them.
+  if (u.kind !== "intent" && u.kind !== "unanswered") idx.byAgent.set(u.from, [...(idx.byAgent.get(u.from) ?? []), u]);
   if (u.kind === "question" && !u.closed) idx.questions.add(u);
   if (u.to) return add(idx.topics, "agent:" + u.to, u);
   for (const file of resources(source)) add(idx.topics, fileTopic(sw, source, file), u);
@@ -141,7 +146,7 @@ function indexUpdate(sw: SwarmRecord, idx: Index, u: Update) {
 function index(sw: SwarmRecord) {
   let idx = cache.get(sw);
   if (!idx) {
-    idx = { byId: new Map(), byAgent: new Map(), topics: new Map(), questions: new Set(), agents: new Map() };
+    idx = { byId: new Map(), byAgent: new Map(), topics: new Map(), questions: new Set(), last: { u: 0, p: 0 }, agents: new Map() };
     for (const team of Object.values(sw.teams))
       for (const a of team.specialists) idx.agents.set(a.agent_id, team.team_id);
     for (const u of sw.updates ?? []) indexUpdate(sw, idx, u);
@@ -149,12 +154,10 @@ function index(sw: SwarmRecord) {
   }
   return idx;
 }
-/** Every recipient reads the ID, so it is short. */
-function nextId(sw: SwarmRecord) {
-  const { byId } = index(sw);
-  let n = byId.size + 1;
-  while (byId.has("u" + n)) n++;
-  return "u" + n;
+/** Every recipient reads the ID, so it is short. Private messages count separately, so public IDs don't reveal them. */
+function nextId(sw: SwarmRecord, t: TaskRecord) {
+  const letter = privateTask(sw, t) ? "p" : "u";
+  return letter + (index(sw).last[letter] + 1);
 }
 function save(sw: SwarmRecord, u: Update) {
   const idx = index(sw);
@@ -163,7 +166,7 @@ function save(sw: SwarmRecord, u: Update) {
 }
 export function announce(sw: SwarmRecord, t: TaskRecord) {
   if (sw.limits.communication === false || t.intent_id) return;
-  t.intent_id = nextId(sw);
+  t.intent_id = nextId(sw, t);
   save(sw, {
     kind: "intent",
     id: t.intent_id,
@@ -300,7 +303,7 @@ export function publish(sw: SwarmRecord, t: TaskRecord, raw: unknown, retry = tr
   if (long && retry) return refuse(`Not sent. ${text.length} characters, the limit is ${limit(sw)}. Say it in one short sentence.`);
   if (long || problem) refuse("");
   const u: Update = {
-    id: nextId(sw),
+    id: nextId(sw, t),
     kind: kind as Update["kind"],
     body: safe,
     task: t.task_id,
@@ -318,7 +321,7 @@ export function publish(sw: SwarmRecord, t: TaskRecord, raw: unknown, retry = tr
     idx.questions.delete(q);
   }
   save(sw, u);
-  return { ok: true, id: u.id, left: Math.max(0, left) };
+  return { ok: true, id: u.id, left: Math.max(0, allowance(sw) - messageCost(sw, t.agent_id)) };
 }
 /** How much of its allowance a specialist has used. */
 export function messageCost(sw: SwarmRecord, agent: string) {
@@ -353,7 +356,7 @@ export function unanswered(sw: SwarmRecord, q: Update) {
   q.closed = true;
   index(sw).questions.delete(q);
   save(sw, {
-    id: nextId(sw),
+    id: nextId(sw, sw.tasks[q.task]),
     kind: "unanswered",
     body: "No answer received",
     from: "runtime",
@@ -374,7 +377,7 @@ export function validateUpdates(sw: SwarmRecord) {
     (sw.answer_calls ?? 0) < 0 ||
     (sw.answer_calls ?? 0) > (sw.limits.answer_calls ?? 8) ||
     !Array.isArray(sw.updates ?? []) ||
-    typeof (sw.message_refusals ?? {}) !== "object" ||
+    (sw.message_refusals !== undefined && (!sw.message_refusals || typeof sw.message_refusals !== "object" || Array.isArray(sw.message_refusals))) ||
     Object.values(sw.message_refusals ?? {}).some((n) => !Number.isSafeInteger(n) || n < 0)
   )
     throw new Error("Invalid checkpoint communication state");
