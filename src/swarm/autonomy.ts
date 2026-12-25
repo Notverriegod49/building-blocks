@@ -2272,7 +2272,7 @@ async function fixFindings(ctx: RunContext, findings: Finding[]) {
       (state.lead_rounds[id] ?? 1) > ctx.opts.max_lead_rounds);
   if (exhausted) {
     state.status = "terminated";
-    const reason = findings.length + " blocking change findings remain. See change_review.blocking. " +
+    const reason = distinct(findings).length + " blocking change findings remain. See change_review.blocking. " +
       "Rework capacity exhausted.";
     terminateWithEvidence(ctx, reason, reason);
     return false;
@@ -2323,8 +2323,9 @@ async function integrationLoop(ctx: RunContext): Promise<void> {
           return reasoningCall(ctx, judge, prompt, schema, () => {}, key,
             { task: tasks.find(t => t.spec.private) ?? tasks[0], aliases });
         }, () => saveAutonomyState(sw, state, internals));
-      internals.emit(sw, "change_review_finished", { parts: state.change_review.parts?.length ?? 0, blocking: findings.length,
-        minor: state.change_review.findings.length - findings.length, omitted: state.change_review.omitted });
+      const summary = report(state.change_review);
+      internals.emit(sw, "change_review_finished", { parts: state.change_review.parts?.length ?? 0, blocking: summary.blocking_count,
+        minor: summary.minor_count, omitted: state.change_review.omitted });
       if (findings.length) {
         if (!await fixFindings(ctx, findings)) return;
         continue;

@@ -327,6 +327,12 @@ describe("Combined review called by the orchestrator", () => {
       return { findings: [], confirmed: [] };
     }, () => {});
     assert.deepEqual(blocking.map(f => f.pass), ["security"]);
+    // The fix no longer looks sensitive, but the pass that found the defect still has to check it.
+    source('export const enter = (word) => word === "3";');
+    assert.deepEqual((await env.review()).open_reviews.map((r: any) => r.pass), ["all", "security"]);
+    assert.equal((await env.answerAll(() => [])).blocking_count, 0);
+    source('export const enter = (word) => word === "4";');
+    assert.deepEqual((await env.review()).open_reviews.map((r: any) => r.pass), ["all"]);
   });
 
   it("doesn't take two defects for one because their claims share common words", () => {

@@ -79,7 +79,7 @@ async function run(coordinator: SwarmCoordinator, params: ReviewChangeParams): P
 
   const open: OpenReview[] = [];
   let brief: { prompt: string; kind: OpenReview["kind"] } | undefined, used = false, refused = "";
-  const findings = await reviewChange(sw, state, workspace, async (prompt, schema, key, authors, misquoted) => {
+  await reviewChange(sw, state, workspace, async (prompt, schema, key, authors, misquoted) => {
     if (sw.final) throw new Error("The swarm has stopped.");
     if (calls) return callReviewer(coordinator, sw, alias, prompt, schema, key, authors);
     const id = "rev_" + sha256(key + "\n" + prompt).slice(0, 12), kind = schema === FINDINGS ? "review" as const : "second_opinion" as const;

@@ -301,7 +301,12 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
   const mixed = [...groups.values()].flatMap(list => list.map((file, i) => ({ file, i })))
     .sort((a, b) => a.i - b.i).map(x => x.file);
   state.single = Boolean(state.auto) && files.length > 0 && files.reduce((sum, f) => sum + size(f), 0) <= FILE_BUDGET;
-  if (state.single) state.passes = files.some(f => SENSITIVE.test(f.file + "\n" + f.text)) ? ["security"] : [];
+  if (state.single) {
+    // A pass that found something serious stays until it has checked the fix itself.
+    const open = new Set(state.findings.filter(f => !gone.has(f.file) && f.severity !== "minor").map(f => f.pass));
+    const sensitive = files.some(f => SENSITIVE.test(f.file + "\n" + f.text));
+    state.passes = passes.filter(p => open.has(p) || (p === "security" && sensitive));
+  }
   else if (state.auto) state.passes = [...passes];
   const perTeam = state.single ? [] : [...groups].map(([team, list]) => arrange("team:" + team, list));
   // One group per team at a time, so no team uses up the shared allowance first.
