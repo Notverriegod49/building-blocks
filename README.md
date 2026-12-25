@@ -34,7 +34,7 @@ Two execution modes share the same routing, budget, and gate machinery:
 - [Usage](#usage)
   - [Workflow Lifecycle](#workflow-lifecycle)
   - [Autonomous Runs](#autonomous-runs)
-  - [Tools (22)](#tools-22)
+  - [Tools (23)](#tools-23)
   - [Resources (13)](#resources-13)
   - [Prompt Primitives (3)](#prompt-primitives-3)
   - [Static vs. Assisted Model Selection](#static-vs-assisted-model-selection)
@@ -210,7 +210,8 @@ Then step through the lifecycle (host-driven mode):
 2. Call `swarm_spawn_team` (omit `team_id` to spawn all planned teams).
 3. Call `swarm_dispatch` to run specialist tasks against their narrow prompts and contracts. With `execute: true` (the default) the server executes the task and returns it in a settled state (`awaiting_review`, `blocked`, `failed`, or `frozen_budget`).
 4. Call `swarm_review` (`accept`, `revise`, or `reject`) on each deliverable. Accepting automatically executes newly unblocked dependent tasks.
-5. Call `swarm_merge` to assemble `swarm://{id}/final`. Merge is blocked until required teams are complete and every gate passes.
+5. For code, call `swarm_review_change` so that [independent reviewers check the combined work](docs/execution.md#review-a-swarm-you-drive-yourself). They run on the swarm's models or as your own subagents, with any provider.
+6. Call `swarm_merge` to assemble `swarm://{id}/final`. Merge is blocked until required teams are complete and every gate passes.
 
 Or hand the whole mission to the autonomous runtime in one call (see [Autonomous Runs](#autonomous-runs)):
 
@@ -319,7 +320,7 @@ Then `swarm_run_autonomous` needs only `{ "request": "..." }`. Without defaults,
 
 #### Spend fewer tokens on tool definitions
 
-A client may load every tool definition into the conversation. All 23 take about 7,900 tokens. If you only use autonomous runs, set `BUILDING_BLOCKS_TOOLS=autonomous` to list the 11 tools they need, about 3,800 tokens. It works over stdio and HTTP. This hides the other tools but isn't a permission setting.
+A client may load every tool definition into the conversation. All 24 take about 8,600 tokens. If you only use autonomous runs, set `BUILDING_BLOCKS_TOOLS=autonomous` to list the 11 tools they need, about 3,900 tokens. It works over stdio and HTTP. This hides the other tools but isn't a permission setting.
 
 #### Approve a custom provider
 
@@ -489,7 +490,7 @@ A partial result has `partial: true` and `delivered: false`. Both flags are fals
 
 Consented retries reuse the **same task ID, spec, review history, and artifact lineage** (never a replacement task) and are bounded at **3 provider executions per task** (the interrupted attempt counts). A task at the cap stays `failed` with an error issue and an escalation for manual resolution. Accepted work is never re-executed, with or without consent.
 
-### Tools (22)
+### Tools (23)
 
 | Tool | Primary Caller | Purpose |
 |---|---|---|
@@ -500,6 +501,7 @@ Consented retries reuse the **same task ID, spec, review history, and artifact l
 | `swarm_dispatch` | Team Lead | Assign a task to a specialist (`depends_on`, `model` override, `private`, `optional`, `requires_vision`, `reference_material`, `output_schema`, `execute: true\|false`). With `execute: true` (default) the scheduler runs the task and returns it settled (`awaiting_review`/`blocked`/`failed`/`frozen_budget`); `execute: false` only enqueues and assembles the prompt. |
 | `swarm_status` | Any | Inspect phase, team counts, task statuses, open issues, token/cost budget snapshot, admission mode (`budget_mode`), in-flight reservations (`budget_reserved`), outstanding overshoot exposure (`budget_exposure`), cumulative truthful overspend (`budget_overspend`), and fallbacks taken. |
 | `swarm_review` | Lead / Orchestrator | Submit `accept`, `revise` (optional `auto_redispatch: true`), or `reject` with `feedback[]`. Only `awaiting_review` tasks with a deliverable are reviewable. On `accept`, dependent tasks are unblocked **and executed automatically** with upstream artifacts injected. |
+| `swarm_review_change` | Orchestrator | Have [independent reviewers](docs/execution.md#review-a-swarm-you-drive-yourself) check all accepted code together. The server calls them, or hands out briefs for your subagents. Blocking findings, open reviews and later unreviewed work stop `swarm_merge`. Correct a task with `replaces` on `swarm_dispatch`. |
 | `swarm_message` | Any (within rules) | Send a message along an allowed channel; mechanically enforced and logged to the blackboard. `to: "team:{id}"` reaches the lead only; `to: "team:{id}:all"` fans out to one direct record per recipient with independent receipts. External senders are provenance-checked: autonomous swarms accept only `from: "user"`; host-driven swarms mark host-asserted agent senders (`sender_provenance`). |
 | `swarm_contract_update` | Lead / Orchestrator | `propose`, `approve`, or `reject` a mid-run interface contract change; bumps contract version on approval. |
 | `swarm_merge` | Orchestrator | Combine accepted deliverables in `integration_order`, evaluate gates, and publish `swarm://{id}/final`. Blocked (throws) when no deliverables are accepted, a required team is incomplete, or any gate fails; `requires_human` gates need an explicit passing `gate_results` entry. |
@@ -601,7 +603,7 @@ building-blocks/
 ├── src/
 │   ├── index.ts                      # Stdio CLI entrypoint & --config loader
 │   ├── gateway/                      # Optional authenticated loopback HTTP transport
-│   ├── server.ts                     # McpServer wiring: 23 tools, 13 resources, 3 prompts
+│   ├── server.ts                     # McpServer wiring: 24 tools, 13 resources, 3 prompts
 │   ├── version.ts                    # Package version reported over MCP
 │   ├── types.ts                      # Shared domain, routing, adapter, and state types
 │   ├── security.ts                   # Env-var validation, secret redaction, data disclosure
@@ -664,7 +666,7 @@ building-blocks/
 │   ├── healing.test.ts               # Blocked work, fair assignment and explicit evidence
 │   ├── jobs.test.ts                  # Session job lifecycle and progress
 │   ├── gateway.test.ts               # Loopback transport and session isolation
-│   ├── autonomy-stdio.test.ts        # Compiled stdio entrypoint: 22-tool list & runtime tool errors
+│   ├── autonomy-stdio.test.ts        # Compiled stdio entrypoint: 23-tool list & runtime tool errors
 │   ├── roundtrip-observability.test.ts # Generated all-tier checkpoint on disk fed through the viewer's derive/timeline
 │   ├── roundtrip-routing.test.ts     # Spawn preview aliases equal executed/logged aliases for the whole roster
 │   ├── execution.test.ts             # Workspace confinement, tool grants, commands, executable gates, artifact references

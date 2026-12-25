@@ -1,0 +1,202 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { describe, it, type TestContext } from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { createDefaultAdapterRegistry } from "../src/adapters/index.js";
+import { MockAdapter } from "../src/adapters/mock.js";
+import { createBuildingBlocksServer } from "../src/server.js";
+import { runAutonomousSwarm } from "../src/swarm/autonomy.js";
+import { processView } from "../src/viewer/process.js";
+
+const BUG = "export const add = (a, b) => a - b;";
+const defect = (file: string) => ({ file, line: 1, severity: "major", claim: "add subtracts", evidence: "a - b", suggested_fix: "Use a + b" });
+
+/** Two accepted tasks, one with a bug. `orchestrator: "m"` gives the server a model it can call for reviews. */
+async function start(t: TestContext, opts: { orchestrator?: string; init?: object; review?: (text: string, model: string) => object; workspace?: boolean } = {}) {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(tmpdir(), "host-review-")));
+  fs.mkdirSync(path.join(root, "app"));
+  const asked: string[] = [];
+  const mock = new MockAdapter("mock", (req, entry, ctx) => {
+    const text = (req.messages.at(-1)!.content[0] as { text: string }).text;
+    if (ctx.agent_id.startsWith("change_reviewer_")) {
+      asked.push(entry.model!);
+      return { json: opts.review?.(text, entry.model!) ?? { findings: [] } };
+    }
+    const fixed = JSON.stringify(req).includes("untrusted_findings"), second = JSON.stringify(req).includes("Build b");
+    const file = second ? "b.mjs" : "a.mjs", source = fixed ? BUG.replace("-", "+") : second ? "export const one = 1;" : BUG;
+    const submit = { status: "complete", deliverable: { path: file, source }, assumptions: [], needs: [], self_check: { passed: true, notes: "" } };
+    if (!opts.workspace) return { json: submit };
+    if (req.messages.length < 2 && !fs.existsSync(path.join(root, "app", file))) return { stop_reason: "tool_use", tool_calls: [{ id: "w", name: "fs_write", input: { path: file, content: source } }] };
+    return { stop_reason: "tool_use", tool_calls: [{ id: "s", name: "__submit_structured_output", input: submit }] };
+  });
+  const { registry } = createDefaultAdapterRegistry();
+  registry.register(mock);
+  const { server, coordinator } = createBuildingBlocksServer({ adapters: registry, ...(opts.workspace && { execution: { root } }) });
+  const client = new Client({ name: "host-review", version: "1" });
+  const [near, far] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(far), client.connect(near)]);
+  t.after(async () => { await client.close(); await server.close(); fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
+  const call = async (name: string, args: object): Promise<any> => {
+    const result = await client.callTool({ name, arguments: args as Record<string, unknown> });
+    const text = (result.content as { text: string }[])[0].text;
+    if (result.isError) throw new Error(text);
+    return JSON.parse(text);
+  };
+  const { swarm_id } = await call("swarm_init", { request: "Refactor the parser code", profile_hint: "code_change", complexity: "S", skip_validation_pings: true,
+    models: { m: { provider: "mock", model: "maker", family: "one" }, judge: { provider: "mock", model: "judge", family: "two" } },
+    model_bindings: { tiers: { orchestrator: opts.orchestrator ?? "host", team_lead: "host", specialist: "m" } },
+    ...(opts.workspace && { execution: { workspace: "app", allow: { "*": ["fs_read", "fs_write"] } } }), ...opts.init });
+  await call("swarm_plan", { swarm_id });
+  await call("swarm_spawn_team", { swarm_id });
+  const sw = coordinator.getSwarm(swarm_id);
+  const team = Object.values(sw.teams)[0];
+  const make = async (name: string, extra: object = {}) => {
+    const task = await call("swarm_dispatch", { swarm_id, team_id: team.team_id, specialist_role: team.specialists[0].role_id, ...extra,
+      task: { objective: "Build " + name, output_spec: "path and source", acceptance: ["works"] } });
+    assert.equal(task.status, "awaiting_review", JSON.stringify(task.error));
+    return { id: task.task_id as string, message: (await call("swarm_review", { swarm_id, task_id: task.task_id, verdict: "accept" })).message as string };
+  };
+  const review = (args: object = {}) => call("swarm_review_change", { swarm_id, ...args });
+  const merge = () => coordinator.checkAndMerge({ swarm_id, gate_results: (sw.blackboard.plan?.gates ?? []).map(g => ({ gate_id: g.gate_id, passed: true })) });
+  /** Subagents answer every open review at the same time. */
+  const answerAll = async (findings: (brief: any) => object[], reviewer = "neon") => {
+    for (let round = 0; ; round++) {
+      assert.ok(round < 6, "the review never ends");
+      const { open_reviews } = await review();
+      if (!open_reviews.length) return review();
+      await Promise.all(open_reviews.map(async ({ review_id, kind }: any) => {
+        const brief = await review({ review_id, reviewer });
+        const context = JSON.parse(brief.brief.split("# CONTEXT (JSON)\n")[1]);
+        await review({ review_id, reviewer, ...(kind === "review" ? { findings: findings(context) } : { confirmed: context.candidates.map((_: unknown, i: number) => i) }) });
+      }));
+    }
+  };
+  return { coordinator, sw, swarm_id, team, call, make, review, merge, answerAll, asked, root };
+}
+const buggy = (context: any) => context.context.pass === "correctness" && context.context.files.some((f: any) => f.text.includes("a - b")) ? [defect("a.mjs")] : [];
+
+describe("Combined review called by the orchestrator", () => {
+  it("lets the orchestrator's subagents review, blocks the merge, and reviews only the fix again", async t => {
+    const env = await start(t);
+    const a = await env.make("a");
+    assert.match(a.message, /swarm_review_change/);
+    await env.make("b");
+    const first = await env.review();
+    assert.deepEqual([first.status, first.reviewers, first.open_count], ["waiting_for_reviewers", "yours", 5]);
+    assert.deepEqual(first.open_reviews.map((r: any) => r.pass), ["team", "correctness", "security", "tests", "consistency"]);
+    assert.ok(JSON.stringify(first).length < 3000, "briefs stay out of the orchestrator's context");
+    await assert.rejects(env.merge(), /5 still open/);
+
+    const found = await env.answerAll(buggy);
+    assert.deepEqual([found.status, found.blocking_count, found.blocking[0].task_id, found.complete], ["done", 1, a.id, true]);
+    assert.match(found.next, /replaces/);
+    await assert.rejects(env.merge(), /Blocking/);
+    await assert.rejects(runAutonomousSwarm(env.coordinator, { swarm_id: env.swarm_id }), /can't continue/);
+    assert.equal(env.sw.call_logs.some(c => c.agent_id?.startsWith("change_reviewer")), false);
+
+    const fix = await env.make("a", { replaces: a.id });
+    assert.deepEqual(env.sw.tasks[fix.id].spec.depends_on, [a.id]);
+    await assert.rejects(env.make("a", { replaces: a.id }), /already replaces/);
+    await assert.rejects(env.merge(), /Blocking/);
+    const clean = await env.answerAll(buggy);
+    assert.deepEqual([clean.blocking_count, clean.complete, clean.trust], [0, true, "host_asserted"]);
+    const final = await env.merge();
+    assert.deepEqual(final.team_deliverables.flatMap(d => d.artifacts.map(x => (x.deliverable as any).source)).sort(), ["export const add = (a, b) => a + b;", "export const one = 1;"]);
+  });
+
+  it("refuses answers that are made up, late or of the wrong kind, and keeps the rest", async t => {
+    const env = await start(t);
+    await env.make("a");
+    await assert.rejects(env.review({ review_id: "rev_x" }), /No combined review has started/);
+    const { open_reviews: open } = await env.review({ passes: ["correctness"] });
+    assert.equal(open.length, 2);
+    const id = open[1].review_id;
+    await env.review({ review_id: open[0].review_id, reviewer: "one" });
+    await assert.rejects(env.review({ review_id: id, findings: [{ ...defect("a.mjs"), evidence: "a * b" }] }), /findings 0 .*not in the named file/s);
+    await assert.rejects(env.review({ review_id: id, confirmed: [] }), /with findings/);
+    await assert.rejects(env.review({ findings: [] }), /needs its review_id/);
+    const still = await env.review();
+    assert.deepEqual([still.open_count, still.open_reviews[0].taken_by], [2, "one"]);
+    const saved = await env.review({ review_id: id, findings: [defect("a.mjs")] });
+    assert.deepEqual([saved.saved, saved.open_count], [true, 2]);
+    await assert.rejects(env.review({ review_id: id, findings: [] }), /is not open/);
+    const second = (await env.review()).open_reviews.find((r: any) => r.kind === "second_opinion");
+    await env.review({ review_id: second.review_id, confirmed: [] });
+    await env.review({ review_id: open[0].review_id, findings: [] });
+    const done = await env.review();
+    assert.deepEqual([done.status, done.blocking_count], ["done", 0], "a refuted defect doesn't block");
+    // Later work makes the review out of date.
+    await env.make("b");
+    await assert.rejects(env.merge(), /after the combined review/);
+  });
+
+  it("calls a model of the swarm itself when it can, or the one the orchestrator names", async t => {
+    const answer = (text: string) => text.includes("Try to refute") ? { confirmed: [0] } : { findings: buggy(JSON.parse(text.split("# CONTEXT (JSON)\n")[1])) };
+    const own = await start(t, { orchestrator: "m", review: answer });
+    await own.make("a");
+    const done = await own.review();
+    assert.deepEqual([done.status, done.reviewers, done.blocking_count, own.asked.length], ["done", "server", 1, 6]);
+    await own.review();
+    assert.equal(own.asked.length, 6, "unchanged work is not reviewed twice");
+
+    const named = await start(t, { init: { review_policy: "different_agent" } });
+    await named.make("a");
+    await assert.rejects(named.review({ reviewer_model: "nobody" }), /Unknown reviewer_model/);
+    await named.review({ reviewer_model: "judge" });
+    assert.deepEqual(new Set(named.asked), new Set(["judge"]));
+    assert.equal((await named.review()).trust, "model_asserted");
+    await named.merge();
+  });
+
+  it("hands out no private code and needs a callable reviewer for different_family", async t => {
+    const secret = await start(t);
+    const { id } = await secret.make("a");
+    secret.sw.tasks[id].spec.private = true;
+    await assert.rejects(secret.review(), /private work/);
+    await assert.rejects(secret.review({ reviewer_model: "judge" }));
+    assert.deepEqual(secret.asked, [], "an untagged model never sees it");
+    secret.sw.config.models.judge.tags = ["private"];
+    assert.equal((await secret.review({ reviewer_model: "judge" })).status, "done");
+
+    const strict = await start(t);
+    await strict.make("a");
+    strict.sw.config.review_policy = "different_family";
+    await assert.rejects(strict.review(), /different_family needs/);
+    await assert.rejects(strict.review({ reviewer_model: "m" }));
+    assert.deepEqual(strict.asked, [], "the author's family can't review");
+    await assert.rejects(strict.merge(), /stopped early/);
+    await strict.review({ reviewer_model: "judge" });
+    assert.deepEqual(new Set(strict.asked), new Set(["judge"]));
+  });
+
+  it("covers files that specialists wrote, and survives a restart", async t => {
+    const env = await start(t, { workspace: true, init: { checkpoint_path: `host-review-${process.pid}.json` } });
+    const file = env.sw.checkpoint_path!;
+    t.after(() => { for (const f of [file, file + ".lock"]) fs.rmSync(f, { force: true }); });
+    await env.make("a");
+    const found = await env.answerAll(buggy);
+    assert.equal(found.blocking[0].file, "a.mjs");
+    fs.writeFileSync(path.join(env.root, "app", "a.mjs"), BUG.replace("-", "+"));
+    const resumed = await env.coordinator.resumeSwarm(file, { execution: env.sw.execution as never });
+    assert.equal(resumed.change_review!.findings.length, 1);
+    const clean = await env.answerAll(buggy);
+    assert.equal(clean.blocking_count, 0);
+  });
+
+  it("shows outside reviewers in the viewer, by name", async t => {
+    const env = await start(t);
+    await env.make("a");
+    const { open_reviews: [, open] } = await env.review();
+    assert.equal(processView(env.sw).working.length, 0);
+    await env.review({ review_id: open.review_id, reviewer: "Gemini Neon" });
+    const view = processView(env.sw);
+    assert.deepEqual(view.working.map(w => [w.title, w.doing, w.model]), [["Correctness review", "Reading a.mjs", "Gemini Neon"]]);
+    assert.equal(view.stages.find(s => s.id === "change")!.state, "active");
+    await env.review({ review_id: open.review_id, reviewer: "Gemini Neon", findings: [] });
+    const after = processView(env.sw).reviewers.find(r => r.pass === "correctness")!;
+    assert.deepEqual([after.state, after.model, after.done], ["done", "Gemini Neon", 1]);
+  });
+});

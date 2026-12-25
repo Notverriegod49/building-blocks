@@ -127,7 +127,14 @@ Call `swarm_spawn_team({ swarm_id })` (omit `team_id` to spawn all planned teams
 - After `max_review_rounds`, the task is rejected and escalates—reassign to another specialist or handle it at the lead tier, and record it in `known_issues`. `reject` blocks dependent tasks.
 - **Inspect `produced_by.degraded_review`**: if a review or lead call fell back to a lower-cost-tier model, double-check that output before accepting.
 
-### 8. Integrate & Deliver (`swarm_merge`)
+### 8. Review the Combined Code (`swarm_review_change`)
+Do this for every swarm that wrote code, once all tasks are accepted.
+- Call `swarm_review_change({ swarm_id })`. If `reviewers` is `"server"`, the swarm's models have reviewed.
+- If it returns `open_reviews`, start one subagent for each, several at once. Tell it to call `swarm_review_change` with `swarm_id`, `review_id` and `reviewer` (its model name), follow the brief, and call again with `findings` or `confirmed`. Don't answer for work you wrote. Give a `second_opinion` to another subagent than the one who reported the defect.
+- Repeat with only `swarm_id` until nothing is open. Fix blocking findings with `swarm_dispatch` and `replaces: "<task_id>"`, accept the fix, and review again.
+- Use any model the user has. Don't write your own review script or bridge for one provider.
+
+### 9. Integrate & Deliver (`swarm_merge`)
 - Read `swarm_status` and `swarm://{id}/blackboard` to confirm all required teams have accepted deliverables and no critical blockers remain.
 - Set `limits.require_gate_evidence: true` on initialization to require explicit passing results for every manual gate.
 - For migrations, run the [same fixtures against both versions](docs/execution.md#compare-old-and-new-behaviour) with a required command gate.

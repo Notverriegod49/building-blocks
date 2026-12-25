@@ -69,6 +69,8 @@ import { artifactRef, callTool, grantedTools, profileToolLimits, toolLimit, tool
 import { checkProblem, describeEvidence, freshEvidence, runChecks } from "./gate-checks.js";
 import { isDeepStrictEqual } from "node:util";
 import { getAutonomyState } from "./autonomy-runtime.js";
+import { changeReviewOf, reviewProblem } from "./host-review.js";
+import { fileOwners, report as reviewReport, reviewBasis } from "./change-review.js";
 import { readCheckpoint, saveCheckpoint } from "./checkpoint-journal.js";
 import { abandonCheckpointLock, acquireCheckpointLock, heldCheckpointLock, cleanupOrphanCheckpointTemps, readCheckpointLock, releaseCheckpointLock } from "./checkpoint-store.js";
 
@@ -136,6 +138,11 @@ function worksAlone(sw: SwarmRecord): boolean {
   const plans = getAutonomyState(sw)?.lead_plans;
   return !!plans && Object.keys(sw.teams).length === 1 && Object.keys(sw.tasks).length === 1 && Object.values(plans).flat().length === 1;
 }
+
+const pickReview = ({ complete, omitted, blocking_count, minor_count }: ReturnType<typeof reviewReport>) => ({ complete, omitted, blocking_count, minor_count });
+/** Files that specialists wrote, or deliverables that hold source text. */
+const wroteCode = (sw: SwarmRecord) => fileOwners(sw).size > 0 ||
+  Object.values(sw.tasks).some(t => typeof (t.envelope?.deliverable as { source?: unknown } | null | undefined)?.source === "string");
 
 export class SwarmCoordinator {
   private readonly approvalKeys = approvers();
@@ -747,7 +754,7 @@ export class SwarmCoordinator {
   /** Models, bindings, the plan's profile and single tasks can all send work somewhere new after the start. */
   private refreshDisclosure(sw: SwarmRecord): Record<string, string[]> {
     const ids = new Set([sw.classification.requires_meta_prompt ? undefined : sw.classification.profile_id, sw.blackboard.plan?.profile_id]);
-    const overrides = new Set(Object.values(sw.tasks).flatMap((t) => t.spec.model ? [t.spec.model] : []));
+    const overrides = new Set([...Object.values(sw.tasks).map((t) => t.spec.model), sw.change_review?.model].flatMap((alias) => alias ? [alias] : []));
     const next = this.disclosure(sw.config, [...ids].map((id) => id === undefined ? undefined : this.profiles.get(id)), [...overrides],
       // A custom profile may be gone after a restart, but its people keep their hints.
       Object.values(sw.teams).flatMap((t) => t.specialists));
@@ -1271,6 +1278,8 @@ export class SwarmCoordinator {
      * and creating the task cannot produce a second task for the same work.
      */
     task_id?: string;
+    /** An accepted task whose work this one corrects after a combined review. */
+    replaces?: string;
   }): Promise<TaskRecord> {
     checkSchemaPatterns(params.task.output_schema);
     const sw = this.getSwarm(params.swarm_id);
@@ -1356,6 +1365,7 @@ export class SwarmCoordinator {
 
     const taskId = params.task_id ?? shortId("task");
     const taskSpec: TaskSpec = { ...structuredClone(params.task) };
+    if (params.replaces !== undefined) this.correct(sw, team.team_id, params.replaces, taskSpec);
     this.validateDependencies(sw, taskSpec, taskId);
 
     const unmetDeps = (taskSpec.depends_on ?? []).filter((depId) => sw.tasks[depId]?.status !== "accepted");
@@ -1376,6 +1386,7 @@ export class SwarmCoordinator {
     };
 
     sw.tasks[taskId] = record;
+    if (params.replaces !== undefined) sw.change_review!.replacements[params.replaces] = taskId;
     if (taskSpec.model) this.refreshDisclosure(sw);
     team.tasks.push(taskId);
     team.status = "active";
@@ -1407,6 +1418,20 @@ export class SwarmCoordinator {
     this.kickPump(sw);
     await deferred.promise;
     return this.currentTask(record);
+  }
+
+  /** Give a correction the work it replaces and the findings about it. */
+  private correct(sw: SwarmRecord, teamId: string, replaced: string, spec: TaskSpec): void {
+    const review = sw.change_review, old = Object.hasOwn(sw.tasks, replaced) ? sw.tasks[replaced] : undefined;
+    if (!review || this.isAutonomousSwarm(sw)) throw new Error("replaces needs a combined review. Call swarm_review_change first.");
+    if (old?.status !== "accepted" || old.team_id !== teamId) throw new Error(`replaces must name an accepted task of team "${teamId}".`);
+    const successor = sw.tasks[review.replacements[replaced]];
+    if (successor && !["rejected", "failed"].includes(successor.status)) throw new Error(`Task "${successor.task_id}" already replaces "${replaced}".`);
+    spec.depends_on = [...new Set([...spec.depends_on ?? [], replaced])];
+    // Private work stays on private models when it is corrected.
+    if (old.spec.private) spec.private = true;
+    const findings = review.findings.filter(f => f.task_id === replaced).slice(0, 12);
+    if (findings.length) spec.inputs = { ...spec.inputs, untrusted_findings: findings };
   }
 
   /** Validate depends_on references and reject cycles so the task graph stays a DAG. */
@@ -1882,7 +1907,7 @@ export class SwarmCoordinator {
       if (sw.final) throw new Error("The swarm has stopped.");
       // A resume replaces the record. Work still running on the old one loses its tools.
       const { isolated, workspace } = this.workspaceFor(sw, task, tools);
-      const outcome = await callTool(sw, tools, workspace, call.name, call.input, this.toolSignal(sw), !!getAutonomyState(sw)?.change_review, isolated ? undefined : written);
+      const outcome = await callTool(sw, tools, workspace, call.name, call.input, this.toolSignal(sw), !this.isAutonomousSwarm(sw) || !!changeReviewOf(sw), isolated ? undefined : written);
       ({ result, summary: detail, mutated } = outcome);
       if (isolated) mutated = false;
       ok = result.ok !== false;
@@ -2203,6 +2228,10 @@ export class SwarmCoordinator {
     }
 
     if (conflicts.length) message = "Merge conflict. " + message;
+    if (params.verdict === "accept" && !runtime && !this.isAutonomousSwarm(sw) && Object.values(sw.tasks).every(t => t.status === "accepted" || t.spec.optional) &&
+        sw.change_review?.basis !== reviewBasis(sw) && wroteCode(sw)) {
+      message += " All tasks are accepted. Before swarm_merge, call swarm_review_change so that independent reviewers check the combined code.";
+    }
     if (escalated && task.copy_id) task.unmerged = true;
     if (!mergingCopy || conflicts.length) {
       task.updated_at = nowIso();
@@ -2858,9 +2887,8 @@ export class SwarmCoordinator {
   ): FinalDeliverable {
     const plan = sw.blackboard.plan;
     if (!plan) throw new Error("Cannot merge swarm without a plan.");
-    if (enforce && getAutonomyState(sw)?.change_review?.findings.some(f => f.severity !== "minor")) {
-      throw new Error("Blocking change review findings remain.");
-    }
+    const unreviewed = enforce && reviewProblem(sw);
+    if (unreviewed) throw new Error(unreviewed);
     const batch = indexGateResults(plan.gates, params.gate_results);
     // Only negative decisions persist. A previous approval cannot supply
     // missing human or strict evidence on a subsequent merge attempt.
@@ -2922,7 +2950,7 @@ export class SwarmCoordinator {
         team_id: teamId,
         summary: `${team.name}: ${accepted.length}/${tasks.length} task(s) accepted.`,
         artifacts: accepted.filter(t => {
-          const replacement = getAutonomyState(sw)?.change_review?.replacements[t.task_id];
+          const replacement = changeReviewOf(sw)?.replacements[t.task_id];
           return !replacement || sw.tasks[replacement]?.status !== "accepted";
         }).map((t) => ({
           task_id: t.task_id,
@@ -3180,6 +3208,7 @@ export class SwarmCoordinator {
         independent: tasks.reduce((n, t) => n + t.reviews.filter(r => r.independent).length, 0),
         different_family: tasks.reduce((n, t) => n + t.reviews.filter(r => r.different_family).length, 0),
       },
+      ...(sw.change_review && { change_review: { ...pickReview(reviewReport(sw.change_review)), open: sw.change_review.open?.length ?? 0, problem: reviewProblem(sw) ?? null } }),
       open_issues: sw.blackboard.issues.filter((i) => i.status === "open"),
       // The body can be long and doesn't change, so polling leaves it out.
       ...(sw.final?.pull_request && { pull_request: withoutBody(sw.final.pull_request) }),

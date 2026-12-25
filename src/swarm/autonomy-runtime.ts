@@ -36,6 +36,8 @@ export interface CoordinatorInternals {
   finishDelivery(params: Parameters<SwarmCoordinator["mergeSwarm"]>[0], draft?: OrchestratorIntegrationDecision["pull_request"]): Promise<unknown>;
   completeTermination: SwarmCoordinator["terminateSwarm"];
   budgets: Map<string, BudgetTracker>;
+  toolSignal(sw: SwarmRecord): AbortSignal;
+  refreshDisclosure(sw: SwarmRecord): Record<string, string[]>;
   emit(sw: SwarmRecord, type: string, payload: Record<string, unknown>): void;
   checkpoint(sw: SwarmRecord): void;
   logDecision(

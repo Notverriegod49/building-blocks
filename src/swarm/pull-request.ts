@@ -8,7 +8,7 @@ import { cut } from "../prompts/assembler.js";
 import { redactSecrets } from "../security.js";
 import { inside, isProtected, type ExecutionRuntime } from "../tools/workspace.js";
 import { fileOwners, report } from "./change-review.js";
-import { getAutonomyState } from "./autonomy-runtime.js";
+import { changeReviewOf } from "./host-review.js";
 
 class Problem extends Error {}
 type Git = { (args: string[], input?: string): Promise<string>; raw(args: string[], input?: string): Promise<Buffer> };
@@ -96,7 +96,7 @@ const TRUST: Record<string, string> = {
 
 export type Draft = { title?: string; summary?: string };
 function describe(sw: SwarmRecord, final: FinalDeliverable, draft?: Draft) {
-  const review = getAutonomyState(sw)?.change_review;
+  const review = changeReviewOf(sw);
   const r = review && report(review);
   const list = (items: string[], fallback: string) => items.length
     ? items.slice(0, 20).map(i => "- " + i).join("\n") + (items.length > 20 ? `\n- ${items.length - 20} more not shown.` : "")
@@ -115,7 +115,7 @@ function describe(sw: SwarmRecord, final: FinalDeliverable, draft?: Draft) {
   const body = ["## Summary", prose(draft?.summary || final.summary, 1200) || prose(title),
     "## Changes", list(changes, "No accepted tasks were recorded."),
     "## Checks", list(checks, "No checks were configured."),
-    "## Combined review", r ? `Models reviewed the whole change. ${r.blocking_count} blocking and ${r.minor_count} minor findings are open.`
+    "## Combined review", r ? `${review.outside ? "Reviewers that the MCP client ran" : "Models"} reviewed the whole change. ${r.blocking_count} blocking and ${r.minor_count} minor findings are open.`
       + (r.complete ? "" : ` **The review is incomplete.** ${r.omitted} coverage gaps were recorded.`)
       + list([...r.minor.map(f => code(f.file) + " line " + f.line + ": " + prose(f.claim)),
         ...r.skipped.map(reason => "Not reviewed: " + prose(reason))], "").replace(/^(?=-)/, "\n\n") : "No combined review ran.",

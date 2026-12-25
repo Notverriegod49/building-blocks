@@ -918,6 +918,8 @@ export interface SwarmRecord {
   blackboard: Blackboard;
   events: SwarmEvent[];
   call_logs: CallLogEntry[];
+  /** Combined review of a host-driven swarm. Autonomous runs keep theirs in their own state. */
+  change_review?: import("./swarm/change-review.js").ChangeReview;
   final?: FinalDeliverable;
   /** Explicit gate failures awaiting a superseding decision, including after recovery. */
   failed_gate_results?: FinalDeliverable["gate_results"];

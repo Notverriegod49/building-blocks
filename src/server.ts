@@ -16,6 +16,7 @@ import { WatchedRuns } from "./viewer/watch.js";
 import { PANEL_MIME, PANEL_TOOL_META, PANEL_URI, UI_EXTENSION, readPanel } from "./viewer/panel.js";
 import type { ExecutionConfig } from "./tools/workspace.js";
 import { findArtifact } from "./tools/specialist-tools.js";
+import { reviewAcceptedWork } from "./swarm/host-review.js";
 import { withoutBody } from "./swarm/pull-request.js";
 import type { FinalDeliverable, BudgetConfig, ModelEntry, RoleProfile, SwarmPlan } from "./types.js";
 
@@ -441,6 +442,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
         team_id: z.string(),
         specialist_role: z.string(),
         agent_id: z.string().optional(),
+        replaces: z.string().optional().describe("Accepted task to correct after swarm_review_change. Passes its findings along"),
         execute: z.boolean().default(true).describe("Execute immediately via provider adapter (true) or only enqueue and return assembled prompt (false)"),
         task: z.object({
           objective: z.string().min(1),
@@ -502,6 +504,31 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
       try {
         coordinator.assertManualMutation(args.swarm_id);
         return jsonText(await coordinator.reviewTask(args));
+      } catch (e) {
+        return errorResult(e);
+      }
+    }
+  );
+
+  server.registerTool(
+    "swarm_review_change",
+    {
+      description:
+        "Have independent reviewers check all accepted code together before swarm_merge. swarm_id alone starts or continues the review. The server calls the reviewers if it can reach a model. Otherwise it returns open_reviews for your subagents: each gets its brief with review_id, then sends findings or confirmed. Blocking findings stop the merge.",
+      inputSchema: {
+        swarm_id: z.string(),
+        passes: z.array(z.enum(["correctness", "security", "tests", "consistency"])).max(4).optional().describe("Default all. [] reviews each team only"),
+        reviewer_model: z.string().optional().describe("Model alias that reviews. Default: the orchestrator's"),
+        review_id: z.string().optional().describe("Alone: get the brief. With findings or confirmed: answer it"),
+        reviewer: z.string().max(200).optional().describe("Your model name, shown to the user"),
+        findings: z.array(z.strictObject({ file: z.string().min(1).max(300), line: z.number().int().positive(), severity: z.enum(["blocker", "major", "minor"]),
+          claim: z.string().min(1).max(300), evidence: z.string().min(1).max(240).describe("Exact quote starting on that line"), suggested_fix: z.string().min(1).max(300) })).max(8).optional(),
+        confirmed: z.array(z.number().int().min(0).max(31)).max(32).optional().describe("For a second_opinion: indices of real defects"),
+      },
+    },
+    async (args) => {
+      try {
+        return jsonText(await reviewAcceptedWork(coordinator, args));
       } catch (e) {
         return errorResult(e);
       }

@@ -15,7 +15,7 @@ export interface PartialDelivery {
 export function deliveryState(sw: SwarmRecord) {
   const delivered = sw.final?.status === "delivered";
   const plan = sw.blackboard.plan;
-  const state = getAutonomyState(sw);
+  const state = getAutonomyState(sw), review = state?.change_review ?? sw.change_review;
   const empty = { delivered, partial: false, partial_delivery: undefined };
   if (!sw.config.partial_delivery || delivered || !plan || (!sw.final && state?.status !== "awaiting_human")) return empty;
 
@@ -66,9 +66,9 @@ export function deliveryState(sw: SwarmRecord) {
         missing.set(id, `Task ${task.task_id} is ${task.interrupted_at ? "interrupted" : task.status === "accepted" ? "unverified" : task.status}.`);
         continue;
       }
-      const replacement = state?.change_review?.replacements[task.task_id];
+      const replacement = review?.replacements[task.task_id];
       if (!replacement || sw.tasks[replacement]?.status !== "accepted") accepted.push(art);
-      if (state?.change_review?.findings.some(f => f.task_id === task.task_id && f.severity !== "minor")) {
+      if (review?.findings.some(f => f.task_id === task.task_id && f.severity !== "minor")) {
         missing.set(id, "Blocking change review findings remain.");
       }
       for (const key of task.spec.depends_on ?? []) {

@@ -1,5 +1,6 @@
 import { planIssues } from "./plan-schema.js";
 import { mayMap, projectMap, seesCode, seesFiles } from "./project-map.js";
+import { reviewProblem } from "./host-review.js";
 import { FINDINGS, REFUTE, passes, report, reviewChange, reviewerId, type Pass, type Finding } from "./change-review.js";
 import { digest, openQuestions, publish, unanswered, visible } from "./communication.js";
 import { estimateRequestTokens } from "../adapters/base.js";
@@ -367,6 +368,8 @@ export async function runAutonomousSwarm(
       throw new Error("Cannot change minimum_gate_trust on continuation.");
     }
     indexGateResults(sw.blackboard.plan?.gates ?? [], opts.human_gate_results, true);
+    const unreviewed = !sw.final && !getAutonomyState(sw) && reviewProblem(sw);
+    if (unreviewed) throw new Error("This swarm can't continue autonomously yet. " + unreviewed);
     state = getAutonomyState(sw) ?? freshAutonomyState();
     if (opts.staffing?.target_specialists) state.fixed_staffing = true;
     if (sw.final) {
