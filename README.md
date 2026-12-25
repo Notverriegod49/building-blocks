@@ -136,7 +136,7 @@ Clone and install https://github.com/Notverriegod49/building-blocks into a perma
 1. Verify Node.js >= 20 is installed; if not, stop and ask me to install it.
 2. Run `npm install`, `npm run build`, and `npm test` to confirm everything compiles and passes.
 3. Register `dist/index.js` as a stdio MCP server named `building-blocks` (command: `node`, args: `["<abs-path>/dist/index.js"]`) using my client's standard MCP setup.
-4. Optionally copy `SKILL.md` into my active skills directory as `building-blocks/SKILL.md`.
+4. Optionally copy `SKILL.md` into my active skills directory as `building-blocks/SKILL.md`, and `skills/stop-before-merge` next to it. That skill makes you stop and ask me right before any merge.
 5. Ask me which model provider(s) I want for specialists and reference API keys strictly by environment variable name (`api_key_env`)—never store raw keys in files or prompts.
 6. Verify the server responds to an MCP `initialize` handshake and summarize the installed path and config.
 ```
@@ -679,6 +679,7 @@ building-blocks/
 ├── CHANGELOG.md                      # Release notes
 ├── CONTRIBUTING.md                   # Contribution guidelines
 ├── SKILL.md                          # Agent skill instructions for using building-blocks
+├── skills/stop-before-merge/SKILL.md # Agent skill: check, report and ask the user right before any merge
 └── LICENSE                           # GNU General Public License v3.0
 ```
 

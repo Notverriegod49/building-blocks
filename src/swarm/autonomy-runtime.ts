@@ -601,6 +601,7 @@ export interface LeadTasksDecision {
 export interface LeadReviewDecision {
   verdict: "accept" | "revise" | "reject";
   feedback: string[];
+  poor_messages?: string[];
   rationale: string;
 }
 

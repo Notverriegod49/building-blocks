@@ -47,7 +47,7 @@ function setup(mode: "questions" | "recover" | "same" | "changing" | "invalid" |
         { action: "deliver", gate_results: evidence, rationale: "Review complete" });
     }
     if (ctx.tier === "team_lead") {
-      if (text.includes("REQUEST: REVIEW")) return reply({ verdict: "accept", feedback: [], rationale: "OK" });
+      if (text.includes("REQUEST: REVIEW")) return reply({ verdict: "accept", feedback: [], rationale: "OK", ...(text.includes("Changed naming") && text.includes("poor_messages") ? { poor_messages: [/"(u\d+)":"question/.exec(text)![1], "u999"] } : {}) });
       const context = JSON.parse(text.split("# CONTEXT (JSON)\n")[1]);
       if (mode === "questions") return reply({ action:"dispatch_tasks", rationale:"Two editors",tasks:[
         { ...task, agent_id:context.specialists[0].agent_id },
@@ -61,7 +61,7 @@ function setup(mode: "questions" | "recover" | "same" | "changing" | "invalid" |
         guidance: "The brief specifies UK spelling" }, rationale: "Answer from the brief" });
     }
     if (mode === "questions") {
-      if (req.system.startsWith("Answer briefly")) return {text:"UK spelling"};
+      if (req.system.startsWith("Answer in plain English")) return {text:"UK spelling"};
       return reply({status:"complete", deliverable:{style:"UK spelling"}, assumptions:[],needs:[],
         self_check:{passed:true,notes:""},updates:text.includes("Ask editor") ? [
           {kind:"question",to:"copy_editor_1",body:"Which spelling?"},
@@ -97,11 +97,13 @@ it("answers from finished work under the guard and flags accepted interfaces", a
   const {sw,result,saved,mock} = await scenario("questions");
   assert.equal(result.status,"delivered");
   assert.equal(saved.answer_calls,1);
-  const answers=mock.calls.filter(c=>c.req.system.startsWith("Answer briefly"));
+  const answers=mock.calls.filter(c=>c.req.system.startsWith("Answer in plain English"));
   assert.equal(answers.length,1);
   assert.match(JSON.stringify(answers[0].req.messages),/UK spelling/);
   assert.equal(sw.updates?.find(u=>u.kind==="answer")?.body,"UK spelling");
   assert(sw.events.some(e=>e.type==="update_dropped"));
+  assert.deepEqual(sw.updates?.filter(u=>u.poor).map(u=>u.kind),["question"],"the lead judges the messages in its review");
+  assert(sw.events.some(e=>e.type==="messages_marked_poor"));
   assert(sw.blackboard.issues.some(i=>i.status==="open" && i.summary.includes("interface update")));
   assert(mock.calls.some(c=>c.ctx.tier==="team_lead" && JSON.stringify(c.req.messages).includes("untrusted_peer_data")));
 });

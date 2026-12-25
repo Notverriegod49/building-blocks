@@ -889,6 +889,8 @@ export interface ClassificationResult {
 export interface SwarmRecord {
   git_output?: { base: string; branch: string; tree?: string; pending?: string };
   updates?: import("./swarm/communication.js").Update[];
+  /** Messages per specialist that were refused or cut. They use up its allowance. */
+  message_refusals?: Record<string, number>;
   answer_calls?: number;
   swarm_id: string;
   request: string;
