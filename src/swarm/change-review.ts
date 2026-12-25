@@ -71,6 +71,8 @@ export interface ChangeReview {
   auto?: boolean;
   /** One reviewer covers everything in this round. */
   single?: boolean;
+  /** The code that `single` and `passes` were chosen for. Answers arrive one by one, and the choice must not change between them. */
+  round?: { code: string; done: boolean };
 }
 /** Changes when work is accepted, so a merge can tell that a review is out of date. */
 export const reviewBasis = (sw: SwarmRecord) =>
@@ -300,14 +302,17 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
   // Interleave teams so whole-change groups compare work across them.
   const mixed = [...groups.values()].flatMap(list => list.map((file, i) => ({ file, i })))
     .sort((a, b) => a.i - b.i).map(x => x.file);
-  state.single = Boolean(state.auto) && files.length > 0 && files.reduce((sum, f) => sum + size(f), 0) <= FILE_BUDGET;
-  if (state.single) {
-    // A pass that found something serious stays until it has checked the fix itself.
-    const open = new Set(state.findings.filter(f => !gone.has(f.file) && f.severity !== "minor").map(f => f.pass));
+  const code = sha256(JSON.stringify(files));
+  if (!state.auto) state.single = false;
+  else if (state.round?.code !== code) {
+    state.single = files.length > 0 && files.reduce((sum, f) => sum + size(f), 0) <= FILE_BUDGET;
+    // A pass that found something serious checks the fix itself. One that was interrupted may have something serious in its cache.
+    const open = new Set<Scope>(state.findings.filter(f => !gone.has(f.file) && f.severity !== "minor").map(f => f.pass));
+    if (state.round && !state.round.done) for (const p of state.passes) open.add(p);
     const sensitive = files.some(f => SENSITIVE.test(f.file + "\n" + f.text));
-    state.passes = passes.filter(p => open.has(p) || (p === "security" && sensitive));
+    state.passes = passes.filter(p => !state.single || open.has(p) || (p === "security" && sensitive));
+    state.round = { code, done: false };
   }
-  else if (state.auto) state.passes = [...passes];
   const perTeam = state.single ? [] : [...groups].map(([team, list]) => arrange("team:" + team, list));
   // One group per team at a time, so no team uses up the shared allowance first.
   const teamWork: Source[][] = [];
@@ -476,6 +481,7 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
   for (const key of Object.keys(state.cache)) if (!active.has(key)) delete state.cache[key];
   for (const key of Object.keys(state.answers ?? {})) if (!active.has(key)) delete state.answers![key];
   state.complete = !state.omitted && !pending;
+  if (state.round) state.round.done = !pending;
   save();
   return state.findings.filter(f => f.severity !== "minor");
 }

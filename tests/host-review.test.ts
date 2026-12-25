@@ -335,6 +335,33 @@ describe("Combined review called by the orchestrator", () => {
     assert.deepEqual((await env.review()).open_reviews.map((r: any) => r.pass), ["all"]);
   });
 
+  it("keeps the same reviewers for a whole round, whatever order they answer in", async t => {
+    const env = await start(t);
+    const a = await env.make("a"), b = await env.make("b");
+    const source = (task: { id: string }, path: string, text: string) => { env.sw.tasks[task.id].envelope!.deliverable = { path, source: text }; };
+    const long = "\n// line".repeat(1_500);
+    source(a, "a.mjs", BUG + long);
+    source(b, "b.mjs", "export const one = 1;" + long);
+    await env.answerAll(c => c.context.pass === "correctness" ? buggy(c) : []);
+    // Both files shrink, but they stay in separate groups.
+    source(a, "a.mjs", BUG.replace("-", "+"));
+    source(b, "b.mjs", "export const one = 2;");
+    const { open_reviews: open } = await env.review();
+    assert.deepEqual(open.map((r: any) => r.pass + " " + r.files), ["all a.mjs", "all b.mjs", "correctness a.mjs", "correctness b.mjs"]);
+    await env.review({ review_id: open[3].review_id, findings: [{ ...defect("b.mjs"), claim: "one is two", evidence: "one = 2" }] });
+    // This clears the finding that kept the pass, while the new one still waits for its second opinion.
+    await env.review({ review_id: open[2].review_id, findings: [{ ...defect("a.mjs"), severity: "minor", claim: "add has no test", evidence: "a + b" }] });
+    const done = await env.answerAll(() => []);
+    assert.deepEqual(done.blocking.map((f: any) => [f.pass, f.file]), [["correctness", "b.mjs"]]);
+    assert.equal(done.minor_count, 1, "another reviewer's answer doesn't remove it");
+    assert.equal(env.sw.change_review!.parts!.length, 4);
+    // The next round needs one reviewer again, once the fix is checked.
+    source(b, "b.mjs", "export const one = 1;");
+    assert.equal((await env.answerAll(() => [])).blocking_count, 0);
+    source(b, "b.mjs", "export const one = 1; // fixed");
+    assert.ok((await env.review()).open_reviews.every((r: any) => r.pass === "all"));
+  });
+
   it("doesn't take two defects for one because their claims share common words", () => {
     const claims = ["This call does not handle errors from fetch", "This call does not validate URLs from user input", "The function returns the wrong value when the list is empty", "The function returns the value from another account"];
     assert.equal(distinct(claims.map(claim => ({ ...defect("a.mjs"), claim, pass: "tests", task_id: "t" }) as never)).length, 4);

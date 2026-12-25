@@ -63,7 +63,7 @@ async function run(coordinator: SwarmCoordinator, params: ReviewChangeParams): P
   if (params.passes && state.findings.some(f => f.pass === "all" && f.severity !== "minor")) {
     throw new Error("Fix the blocking findings of the current review first. Then choose passes.");
   }
-  if (params.passes) state.auto = false;
+  if (params.passes) { state.auto = false; delete state.round; }
   // A pass with unresolved findings stays, because only that pass can clear them.
   if (params.passes) state.passes = passes.filter(p => params.passes!.includes(p) || state.findings.some(f => f.pass === p && f.severity !== "minor"));
   if (params.reviewer_model) {
