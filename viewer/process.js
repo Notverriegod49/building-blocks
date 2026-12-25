@@ -17,16 +17,16 @@ export function strip(process, esc, limit = 3) {
   return `<ol class="stages" aria-label="Stages">${stages
     .map(
       (s) =>
-        `<li class="is-${s.state}" title="${esc(`${s.label}: ${s.detail || STATE[s.state]}`)}"><i></i><b>${esc(s.label)}</b><span>${esc([counts(s), s.detail].filter(Boolean).join(" · "))}</span></li>`,
+        `<li class="is-${esc(s.state)}" title="${esc(`${s.label}: ${s.detail || STATE[s.state]}`)}"><i></i><b>${esc(s.label)}</b><span>${esc([counts(s), s.detail].filter(Boolean).join(" · "))}</span></li>`,
     )
     .join("")}</ol>${
     shown.length
       ? `<ul class="now" aria-label="Working now">${shown
           .map(
             (w) =>
-              `<li><i></i><b>${esc(w.title)}</b><span>${esc(w.doing)}</span><small>${esc(w.model)}${w.since ? ` <time data-since="${esc(w.since)}">${elapsed(w.since)}</time>` : ""}</small></li>`,
+              `<li><i></i><b>${esc(w.title)}</b><span>${esc(w.doing)}</span><small>${esc(w.model)}${w.since ? ` <time data-since="${esc(w.since)}">${esc(elapsed(w.since))}</time>` : ""}</small></li>`,
           )
-          .join("")}${total > shown.length ? `<li class="more">and ${total - shown.length} more working</li>` : ""}</ul>`
+          .join("")}${total > shown.length ? `<li class="more">and ${esc(total - shown.length)} more working</li>` : ""}</ul>`
       : ""
   }`;
 }

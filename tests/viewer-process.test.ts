@@ -190,7 +190,7 @@ describe("Watching a swarm that another process runs", () => {
       await assert.rejects(watched.add("run.json", () => false), /absolute path/);
       await assert.rejects(watched.add(path.join(folder, "missing.json"), () => false), /No checkpoint/);
       await assert.rejects(watched.add(file("a.txt", "{}"), () => false), /absolute path/);
-      for (const text of ['{"token":"PRIVATE_TEXT"}', "PRIVATE_TEXT", "null", "[]"]) {
+      for (const text of ['{"token":"PRIVATE_TEXT"}', JSON.stringify({ ...record(), swarm_id: "PRIVATE_TEXT with spaces" }), "PRIVATE_TEXT", "null", "[]"]) {
         await assert.rejects(watched.add(file("b.json", text), () => false), (e: Error) => /checkpoint/.test(e.message) && !/PRIVATE_TEXT/.test(e.message));
       }
       await assert.rejects(watched.add(file("c.json", JSON.stringify(record())), () => true), /runs that swarm itself/);
@@ -202,7 +202,7 @@ describe("Watching a swarm that another process runs", () => {
     const folder = dir(), file = path.join(folder, "run.json");
     fs.writeFileSync(file, JSON.stringify(record()));
     lock(file, spawnSync(process.execPath, ["-e", ""]).pid);
-    const { server } = createBuildingBlocksServer({ viewer: { mode: "link", log: () => {} } });
+    const { server, coordinator } = createBuildingBlocksServer({ viewer: { mode: "link", log: () => {} } });
     const client = new Client({ name: "watch-test", version: "1" });
     const [near, far] = InMemoryTransport.createLinkedPair();
     await server.connect(far);
@@ -215,6 +215,12 @@ describe("Watching a swarm that another process runs", () => {
       assert.equal(page.run.process.not_running, true);
       const live = JSON.parse(((await client.readResource({ uri: `swarm://${swarm_id}/live/-1` })).contents[0] as { text: string }).text);
       assert.equal(live.run.process.stages.length, 6);
+      // Once this server has the swarm itself, its own record is shown.
+      (coordinator as any).swarms.set(swarm_id, { ...record(), request: "Resumed here" });
+      const own = await (await fetch(`${viewer_url}run?id=${swarm_id}`)).json() as any;
+      (coordinator as any).onChange(swarm_id);
+      const after = await (await fetch(`${viewer_url}run?id=${swarm_id}`)).json() as any;
+      assert.deepEqual([own.run.request, after.run.request], ["Build it", "Resumed here"]);
     } finally { await client.close(); fs.rmSync(folder, { recursive: true, force: true }); }
     const plain = createBuildingBlocksServer({});
     const [a, b] = InMemoryTransport.createLinkedPair();

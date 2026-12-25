@@ -243,8 +243,9 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
   const priorClose = server.server.onclose;
   const watched = new WatchedRuns(id => viewer?.changed(id));
   const swarms = {
-    getSwarm: (id: string) => watched.has(id) ? watched.get(id) : coordinator.getSwarm(id),
-    listSwarms: () => [...coordinator.listSwarms(), ...watched.ids()],
+    // A watched swarm can be resumed here later. Then this server's own record counts.
+    getSwarm: (id: string) => watched.has(id) && !coordinator.listSwarms().includes(id) ? watched.get(id) : coordinator.getSwarm(id),
+    listSwarms: () => [...new Set([...coordinator.listSwarms(), ...watched.ids()])],
   };
   const viewer: LiveViewer | undefined = opts.viewer && opts.viewer.mode !== "off" ? new LiveViewer(swarms, opts.viewer, () => {
     const ui = server.server.getClientCapabilities()?.extensions?.[UI_EXTENSION] as { mimeTypes?: unknown } | undefined;
@@ -1041,7 +1042,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
       async ({ checkpoint_path }) => {
         try {
           const run = await watched.add(checkpoint_path, id => coordinator.listSwarms().includes(id));
-          return withViewer({ swarm_id: run.swarm_id, phase: run.phase }, true);
+          return withViewer({ swarm_id: run.swarm_id }, true);
         } catch (e) {
           return errorResult(e);
         }

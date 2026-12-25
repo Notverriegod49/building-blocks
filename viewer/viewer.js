@@ -622,6 +622,8 @@ function warn(msg) {
 async function openFile(file, h) {
   const text = await file.text();
   const next = replayCheckpoint(text);
+  // Only the server may send this. From a file it could say anything.
+  delete next?.process;
   graph(next);
   version++;
   handle = h;
@@ -759,7 +761,9 @@ setInterval(async () => {
   try {
     const text = await (await handle.getFile()).text();
     if (v === version && !paused && !drag && text !== lastText) {
-      load(replayCheckpoint(text), true);
+      const next = replayCheckpoint(text);
+      delete next?.process;
+      load(next, true);
       lastText = text;
     }
     if (v === version && !paused) $("#state").textContent = "Following";

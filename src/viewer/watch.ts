@@ -81,7 +81,7 @@ async function read(file: string, seen?: string) {
   // The parser quotes the file in its error, so leave that out.
   try { run = replayCheckpoint(await fs.promises.readFile(file, "utf8")) as Partial<SwarmRecord> | null; } catch { throw new Error("That file is not a complete checkpoint."); }
   const object = (value: unknown) => typeof value === "object" && value !== null && !Array.isArray(value);
-  if (!run || typeof run.swarm_id !== "string" || typeof run.request !== "string" || !object(run.config) || !object(run.teams) || !object(run.tasks) ||
+  if (!run || typeof run.swarm_id !== "string" || !/^[\w-]{1,100}$/.test(run.swarm_id) || typeof run.request !== "string" || !object(run.config) || !object(run.teams) || !object(run.tasks) ||
       !Array.isArray(run.blackboard?.messages) || !object(run.blackboard?.kv) || !Array.isArray(run.events) || !Array.isArray(run.call_logs)) {
     throw new Error("That file is not a swarm checkpoint.");
   }
