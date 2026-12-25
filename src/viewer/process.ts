@@ -69,12 +69,14 @@ export function processView(record: unknown): ProcessView {
   }
   const working: Working[] = [];
   if (!stopped) {
-    // A call that was open when the server stopped never gets a result.
-    const from = events.map(event => event.type === "swarm_recovered" || event.type === "autonomy_started").lastIndexOf(true);
-    const settled = new Set(calls.map(call => `${call.trace_id}:${call.attempt}`));
-    for (const event of events.slice(from + 1)) {
+    // A call or check that was open when the server stopped never gets a result.
+    const from = events.map(event => event.type === "swarm_recovered" || event.type === "autonomy_started").lastIndexOf(true), recent = events.slice(from + 1);
+    // A fallback model keeps the trace ID and starts again at attempt 1.
+    const callKey = (call: { trace_id?: string; alias?: string; attempt?: number }) => `${call.trace_id}:${call.alias}:${call.attempt ?? 1}`;
+    const settled = new Set(calls.map(callKey));
+    for (const event of recent) {
       const p = event.payload as { trace_id?: string; agent_id?: string; task_id?: string; alias?: string; attempt?: number };
-      if (event.type !== "model_call_started" || !p?.agent_id || settled.has(`${p.trace_id}:${p.attempt ?? 1}`)) continue;
+      if (event.type !== "model_call_started" || !p?.agent_id || settled.has(callKey(p))) continue;
       const part = byReviewer.get(p.agent_id), decision = decisions.get(p.agent_id), task = sw.tasks?.[p.task_id ?? decision?.about ?? ""];
       const pass = part?.pass ?? change?.reviewers?.[p.agent_id] ?? (p.agent_id.startsWith("change_reviewer_") ? "change" : undefined);
       let doing = "Working";
@@ -96,11 +98,14 @@ export function processView(record: unknown): ProcessView {
           doing: task.spec?.objective ?? "Working", ...model(task.resolved_alias) });
       }
     }
-    const checking = last(events, event => event.type === "gate_check_started" || event.type === "gate_checked");
+    const checking = last(recent, event => ["gate_check_started", "gate_checked", "gate_check_stopped"].includes(event.type));
     if (checking?.type === "gate_check_started") {
       working.push({ id: nodeId("checks"), title: "Final checks", doing: "Running " + ((checking.payload.gates as string[] | undefined) ?? []).join(", "), since: checking.timestamp });
     }
   }
+  // The record keeps the last status of a piece whose reader is gone.
+  const reading = new Set(working.map(item => item.agent_id));
+  for (const part of parts) if ((part.status === "reading" || part.status === "checking") && !reading.has(part.reviewer)) part.status = "waiting";
   const busy = (id: string) => working.filter(item => item.id === id);
 
   // ---- Reviewers ----
@@ -146,6 +151,10 @@ export function processView(record: unknown): ProcessView {
   for (const [id, evidence] of Object.entries(sw.gate_evidence ?? {})) results.set(id, evidence.passed);
   // A run that stopped early lists its gates as not passed, although nothing checked them.
   for (const result of (sw.final?.status === "partial_terminated" ? undefined : sw.final?.gate_results) ?? auto?.last_gate_results ?? []) results.set(result.gate_id, result.passed);
+  // A gate that waits for the user's answer is listed as not passed too.
+  if (!sw.final && waitsForUser) for (const { gate_id, requires_human } of gates) {
+    if (requires_human && !auto?.human_gates?.[gate_id] && sw.gate_evidence?.[gate_id]?.passed !== false) results.delete(gate_id);
+  }
   const passed = gates.filter(gate => results.get(gate.gate_id)).length, failed = gates.filter(gate => results.get(gate.gate_id) === false).length;
   const built = tasks.filter(task => task.status === "accepted" || task.status === "awaiting_review").length;
   const stuck = tasks.filter(task => ["failed", "blocked", "rejected"].includes(task.status)).length;

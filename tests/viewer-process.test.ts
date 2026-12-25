@@ -82,12 +82,50 @@ describe("What the viewer says is happening", () => {
     assert.equal(calls(sw => { sw.phase = "TERMINATED"; }), 0);
     assert.equal(calls(sw => { sw.blackboard.kv.autonomy.status = "failed"; }), 0);
     assert.equal(calls(sw => { sw.not_running = true; }), 0);
-    assert.equal(calls(sw => { sw.call_logs.push({ trace_id: "t1", attempt: 1, agent_id: "change_reviewer_1" }); }), 0);
+    assert.equal(calls(sw => { sw.call_logs.push({ trace_id: "t1", alias: "neon", attempt: 1, agent_id: "change_reviewer_1" }); }), 0);
     // A call that was open when the server stopped.
     assert.equal(calls(sw => { sw.events.push({ type: "swarm_recovered", timestamp: at(9), payload: {} }); }), 0);
     const sw = record();
     sw.not_running = true;
     assert.equal(stage(sw, "deliver").detail, "Not running");
+    assert.equal(processView(record()).parts[1].status, "reading");
+    assert.equal(processView(sw).parts[1].status, "waiting");
+    assert.equal(sw.blackboard.kv.autonomy.change_review.parts[1].status, "reading", "the record itself stays as it is");
+    const checks = record();
+    checks.events = [{ type: "gate_check_started", timestamp: at(6), payload: { gates: ["suite"] } }];
+    assert.equal(processView(checks).working[0].id, "review:checks");
+    for (const type of ["gate_check_stopped", "swarm_recovered"]) {
+      assert.deepEqual(processView({ ...checks, events: [...checks.events, { type, timestamp: at(7), payload: {} }] }).working, []);
+    }
+  });
+
+  it("shows a fallback model's call after the first model failed", () => {
+    const sw = record();
+    sw.call_logs = [{ trace_id: "t1", alias: "neon", attempt: 1, agent_id: "change_reviewer_1", error: {} }];
+    sw.events.push(started("t1", "change_reviewer_1", { alias: "opus" }));
+    assert.deepEqual(processView(sw).working.map(w => w.model), ["opus"]);
+  });
+
+  it("does not call a gate failed while it waits for the user", () => {
+    const sw = record(), auto = sw.blackboard.kv.autonomy;
+    sw.events = [];
+    sw.blackboard.plan.gates = [{ gate_id: "ship", requires_human: true }];
+    Object.assign(auto, { status: "awaiting_human", human_gates: {}, last_gate_results: [{ gate_id: "ship", passed: false }] });
+    assert.deepEqual([stage(sw, "checks").state, stage(sw, "checks").detail], ["waiting", undefined]);
+    sw.gate_evidence = { ship: { passed: true } };
+    assert.equal(stage(sw, "checks").done, 0, "a passed check still needs the answer");
+    sw.gate_evidence = { ship: { passed: false } };
+    assert.equal(stage(sw, "checks").detail, "1 failed");
+    delete sw.gate_evidence;
+    auto.human_gates.ship = { passed: false };
+    assert.equal(stage(sw, "checks").detail, "1 failed");
+  });
+
+  it("keeps reviews in the chat panel when many specialists work", () => {
+    const sw = record();
+    for (let i = 0; i < 60; i++) sw.events.unshift(started("m" + i, "maker_a", { task_id: "a" }));
+    const { working, working_total } = (panelRecord(sw as SwarmRecord) as any).process;
+    assert.deepEqual([working.length, working[0].id, working_total], [40, "review:security", 61]);
   });
 
   it("does not call unchecked gates of a stopped run failed", () => {
@@ -171,13 +209,32 @@ describe("Watching a swarm that another process runs", () => {
       // A half-written file and another swarm's file leave the last state in place.
       fs.writeFileSync(file, '{"swarm_id":');
       fs.writeFileSync(file, JSON.stringify({ ...sw, swarm_id: "sw_other", phase: "PLAN" }));
-      await new Promise(r => setTimeout(r, 80));
+      await until(() => processView(watched.get("sw_test")).not_running === true);
       assert.deepEqual([watched.ids(), watched.get("sw_test").phase], [["sw_test"], "FINAL_GATE"]);
+      fs.writeFileSync(file, JSON.stringify(sw));
+      await until(() => !processView(watched.get("sw_test")).not_running);
       other.kill();
       await until(() => processView(watched.get("sw_test")).not_running === true);
       assert.deepEqual(fs.readdirSync(folder), before);
       assert.ok(changed.length >= 3);
     } finally { other.kill(); watched.close(); fs.rmSync(folder, { recursive: true, force: true }); }
+  });
+
+  it("lets go of a swarm this server takes over, and of everything on close", async () => {
+    const folder = dir(), file = path.join(folder, "run.json"), changed: string[] = [];
+    fs.writeFileSync(file, JSON.stringify(record()));
+    let taken = false;
+    const watched = new WatchedRuns(id => changed.push(id), 20);
+    try {
+      await watched.add(file, () => taken);
+      taken = true;
+      await until(() => !watched.has("sw_test"));
+      taken = false;
+      const adding = watched.add(file, () => taken);
+      watched.close();
+      await assert.rejects(adding, /shutting down/);
+      assert.deepEqual([watched.ids(), changed], [[], ["sw_test"]]);
+    } finally { watched.close(); fs.rmSync(folder, { recursive: true, force: true }); }
   });
 
   it("refuses paths that are no local checkpoint, without quoting them", async () => {

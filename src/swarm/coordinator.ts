@@ -1961,7 +1961,13 @@ export class SwarmCoordinator {
     this.assertIdle(sw);
     const stop = this.toolSignal(sw);
     this.emit(sw, "gate_check_started", { gates: gates.map(g => g.gate_id) });
-    const batch = await runChecks(sw, gates, this.executionFor(sw), signal ? AbortSignal.any([stop, signal]) : stop);
+    let batch: Awaited<ReturnType<typeof runChecks>>;
+    try {
+      batch = await runChecks(sw, gates, this.executionFor(sw), signal ? AbortSignal.any([stop, signal]) : stop);
+    } catch (error) {
+      if (!sw.final) this.emit(sw, "gate_check_stopped", {});
+      throw error;
+    }
     if (sw.final) return;
     sw.gate_evidence = batch;
     for (const [gate_id, evidence] of Object.entries(batch)) {

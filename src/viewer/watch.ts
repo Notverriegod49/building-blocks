@@ -14,9 +14,10 @@ const MAX_BYTES = 256 * 1024 * 1024;
  */
 export class WatchedRuns {
   private readonly runs = new Map<string, SwarmRecord>();
-  private readonly files = new Map<string, { id: string; seen: string; running: boolean }>();
+  private readonly files = new Map<string, { id: string; seen: string; running: boolean; replaced?: boolean; taken: (id: string) => boolean }>();
   private timer?: NodeJS.Timeout;
   private busy = false;
+  private closed = false;
 
   constructor(private readonly onChange: (id: string) => void, private readonly pollMs = POLL_MS) {}
 
@@ -30,13 +31,20 @@ export class WatchedRuns {
     if (/^[\\/]{2}/.test(file)) throw new Error("checkpoint_path must be on this computer.");
     if (!path.isAbsolute(file) || !file.toLowerCase().endsWith(".json")) throw new Error("checkpoint_path must be an absolute path to a .json checkpoint.");
     const target = path.resolve(file);
-    if (!this.files.has(target) && this.files.size >= MAX_WATCHED) throw new Error(`Up to ${MAX_WATCHED} checkpoints can be watched.`);
+    const checkRoom = () => {
+      if (!this.files.has(target) && this.files.size >= MAX_WATCHED) throw new Error(`Up to ${MAX_WATCHED} checkpoints can be watched.`);
+    };
+    checkRoom();
     const { run, seen } = await read(target);
+    if (this.closed) throw new Error("The server is shutting down.");
     if (taken(run.swarm_id)) throw new Error("This server runs that swarm itself. Use swarm_status for its viewer link.");
     const other = [...this.files].find(([name, entry]) => entry.id === run.swarm_id && name !== target);
     if (other) this.files.delete(other[0]);
+    checkRoom();
+    const before = this.files.get(target);
+    if (before && before.id !== run.swarm_id) this.runs.delete(before.id);
     const running = checkpointOwned(target);
-    this.files.set(target, { id: run.swarm_id, seen, running });
+    this.files.set(target, { id: run.swarm_id, seen, running, taken });
     this.runs.set(run.swarm_id, { ...run, not_running: !running } as SwarmRecord);
     this.onChange(run.swarm_id);
     this.timer ??= setInterval(() => void this.poll(), this.pollMs).unref();
@@ -44,6 +52,7 @@ export class WatchedRuns {
   }
 
   close(): void {
+    this.closed = true;
     clearInterval(this.timer);
     this.files.clear();
     this.runs.clear();
@@ -54,14 +63,22 @@ export class WatchedRuns {
     this.busy = true;
     try {
       for (const [file, entry] of [...this.files]) {
+        // This server resumed the swarm, so its own record is shown from now on.
+        if (entry.taken(entry.id)) {
+          if (this.files.get(file) === entry) { this.files.delete(file); this.runs.delete(entry.id); }
+          continue;
+        }
         try {
           const next = await read(file, entry.seen), running = checkpointOwned(file);
           if ((!next && running === entry.running) || this.files.get(file) !== entry) continue;
           entry.running = running;
-          if (next) entry.seen = next.seen;
-          // The file now holds another swarm. Keep showing the one that was asked for.
-          if (next && next.run.swarm_id !== entry.id) continue;
-          this.runs.set(entry.id, { ...next?.run ?? this.runs.get(entry.id)!, not_running: !running } as SwarmRecord);
+          if (next) {
+            entry.seen = next.seen;
+            entry.replaced = next.run.swarm_id !== entry.id;
+          }
+          // When the file now holds another swarm, the one that was asked for stays, as no longer running.
+          const run = next && !entry.replaced ? next.run : this.runs.get(entry.id)!;
+          this.runs.set(entry.id, { ...run, not_running: !running || entry.replaced } as SwarmRecord);
           this.onChange(entry.id);
         } catch { /* Being written, or gone. The last state stays. */ }
       }

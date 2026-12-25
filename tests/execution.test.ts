@@ -1098,6 +1098,14 @@ it("delivers under executable trust only with runtime evidence", async t => {
   assert.equal(run.gate_results[0].trust, "executable");
 });
 
+it("records that checks stopped when they can't finish", async t => {
+  const env = setup(t, fix);
+  const { sw, swarm_id } = await env.manual({ workspace: "app", required_gates: [testsPass] });
+  t.mock.method(env.coordinator as any, "executionFor", () => { throw new Error("no runtime"); });
+  await assert.rejects(env.coordinator.runGateChecks(swarm_id), /no runtime/);
+  assert.deepEqual(sw.events.slice(-2).map(e => e.type), ["gate_check_started", "gate_check_stopped"]);
+});
+
 describe("suite reports", () => {
   const report = { path: "results.json", format: "json" as const, min_passed: 1 };
   const gate: AcceptanceGate = { ...testsPass, check: { type: "command", command: "test", report } };
