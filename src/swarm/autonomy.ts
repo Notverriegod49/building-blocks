@@ -1,3 +1,4 @@
+import { distinct } from "./defects.js";
 import { planIssues } from "./plan-schema.js";
 import { mayMap, projectMap, seesCode, seesFiles } from "./project-map.js";
 import { reviewProblem } from "./host-review.js";
@@ -2292,7 +2293,7 @@ async function fixFindings(ctx: RunContext, findings: Finding[]) {
         specialist_role: t.specialist_role, agent_id: t.agent_id, depends_on: [t.task_id],
         objective: "Return a corrected replacement for " + t.task_id + ". " + request.instruction,
         output_spec: t.spec.output_spec, acceptance: t.spec.acceptance, constraints: t.spec.constraints,
-        inputs: { untrusted_findings: findings.filter(f => f.task_id === t.task_id).slice(0, 12) },
+        inputs: { untrusted_findings: distinct(findings.filter(f => f.task_id === t.task_id)).slice(0, 12) },
       })) };
     validateLeadBatch(ctx, team_id, decision);
     recordLeadBatch(ctx, team_id, decision);

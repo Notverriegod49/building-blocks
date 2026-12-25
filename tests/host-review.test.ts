@@ -8,6 +8,9 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createDefaultAdapterRegistry } from "../src/adapters/index.js";
 import { MockAdapter } from "../src/adapters/mock.js";
 import { createBuildingBlocksServer } from "../src/server.js";
+import { reviewChange } from "../src/swarm/change-review.js";
+import { distinct } from "../src/swarm/defects.js";
+import { InvalidDecision } from "../src/decision-errors.js";
 import { runAutonomousSwarm } from "../src/swarm/autonomy.js";
 import { describe as pullRequest } from "../src/swarm/pull-request.js";
 import { processView } from "../src/viewer/process.js";
@@ -310,6 +313,25 @@ describe("Combined review called by the orchestrator", () => {
     assert.equal((await env.review()).blocking_count, 1);
     assert.equal((await env.answerAll(() => [])).blocking_count, 0);
     assert.deepEqual([...new Set(await passes({ passes: ["tests"] }))], []);
+  });
+
+  it("keeps a security finding when its own reviewer fails, whatever the other one says", async t => {
+    const env = await start(t);
+    const a = await env.make("a"), login = (code: string) => `export const login = (password) => password === "${code}";`;
+    const source = (text: string) => { env.sw.tasks[a.id].envelope!.deliverable = { path: "a.mjs", source: text }; };
+    source(login("1"));
+    await env.answerAll(c => c.context.pass === "security" ? [{ ...defect("a.mjs"), claim: "Hardcoded password comparison", evidence: "password ===" }] : []);
+    source(login("2"));
+    const blocking = await reviewChange(env.sw, env.sw.change_review!, undefined, async prompt => {
+      if (JSON.parse(prompt.split("# CONTEXT (JSON)\n")[1]).context.pass === "security") throw new InvalidDecision("No JSON");
+      return { findings: [], confirmed: [] };
+    }, () => {});
+    assert.deepEqual(blocking.map(f => f.pass), ["security"]);
+  });
+
+  it("doesn't take two defects for one because their claims share common words", () => {
+    const claims = ["This call does not handle errors from fetch", "This call does not validate URLs from user input", "The function returns the wrong value when the list is empty", "The function returns the value from another account"];
+    assert.equal(distinct(claims.map(claim => ({ ...defect("a.mjs"), claim, pass: "tests", task_id: "t" }) as never)).length, 4);
   });
 
   it("counts and checks a defect once when several reviewers report it", async t => {

@@ -1,7 +1,10 @@
 // The viewer runs this in the browser too, so it can only import types.
 import type { Finding } from "./change-review.js";
 
-const terms = (text: string) => new Set(text.toLowerCase().match(/[a-z_$][\w$]{3,}/g) ?? []);
+/** Words that any claim can hold, so sharing them says nothing. */
+const COMMON = new Set(("this that these those there their they them then than with without from into onto when where which while what will would could should does doesn have been being were only also even every always never " +
+  "because after before instead still just some such each both other same more most call calls called code line lines function method return returns returned case cases using used uses make makes given gives").split(" "));
+const terms = (text: string) => new Set((text.toLowerCase().match(/[a-z_$][\w$]{3,}/g) ?? []).filter(word => !COMMON.has(word)));
 /** Two reviewers often report one defect in different words. Different defects can share a line, so the claims must overlap too. */
 export function sameDefect(a: Finding, b: Finding) {
   if (a.file !== b.file || a.line !== b.line) return false;

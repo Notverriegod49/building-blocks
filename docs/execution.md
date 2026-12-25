@@ -236,7 +236,7 @@ In a host-driven swarm the orchestrator calls the same review with `swarm_review
 How many reviewers you get depends on the change:
 
 - **A small change gets one**, up to about 24,000 characters of code in total. It checks team conventions, correctness, security, tests and consistency in one brief. Code that looks security-sensitive, such as sign-in, secrets, payments or SQL, also gets a separate security reviewer.
-- **A larger change gets a separate reviewer for each of the five.** Two reviewers who report the same defect on the same line need only one second opinion, and you see it once.
+- **A larger change gets a separate reviewer for each of the five.** When two reviewers report the same defect on the same line, you see it once, and a confirmed one isn't checked again. In December 2026, three live runs each way with Claude Sonnet on four small files found all three planted defects every time. One reviewer used 69% fewer input and 76% fewer output tokens than five.
 
 Name `passes` to choose separate reviewers yourself. Every blocking finding still gets a second opinion.
 

@@ -441,7 +441,8 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
     const same = earlier.get(part.reviewer);
     Object.assign(part, { status: "done", findings: kept.length, blocking: blocking(kept).length,
       finished_at: same?.finished_at ?? new Date().toISOString() }, same?.by && { by: same.by });
-    const scopes = pass === "all" ? ["all", "team", ...passes] : [pass];
+    // A pass with a reviewer of its own clears its findings itself.
+    const scopes: Scope[] = pass === "all" ? ["all", "team", ...passes.filter(p => !state.passes.includes(p))] : [pass];
     for (const f of batch) for (const scope of scopes) {
       covered.add(JSON.stringify([scope, f.file]));
       // Without a workspace, a correction can name its file differently.

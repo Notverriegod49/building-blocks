@@ -64,7 +64,7 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ### Efficiency
 
-- A small change gets one reviewer from `swarm_review_change` that covers everything, instead of five. Security-sensitive code also gets a separate security reviewer. In larger changes, a defect that several reviewers report needs one second opinion. See [how many reviewers](docs/execution.md#review-a-swarm-you-drive-yourself).
+- A small change gets one reviewer from `swarm_review_change` that covers everything, instead of five. Security-sensitive code also gets a separate security reviewer. In larger changes, a confirmed defect that another reviewer also reports isn't checked again. See [how many reviewers](docs/execution.md#review-a-swarm-you-drive-yourself).
 - Small autonomous jobs for a team of one skip the lead's planning call, and the specialist starts with the files the request names. The lead still reviews the work. In three live runs each way, a small fix took 5 calls instead of 6, with 20% fewer input and 30% fewer output tokens.
 - Contracts between teams take one line per artifact in the prompts of specialists and reviewing leads, instead of JSON for every pair of teams.
 - Specialists get the answer format once, as a schema.
