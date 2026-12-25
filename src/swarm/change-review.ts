@@ -202,6 +202,7 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
   const files: Source[] = [];
   const names = new Set<string>();
   const history = new Map<string, TaskRecord[]>();
+  const gone = new Set<string>();
   function add(file: Source) {
     names.add(file.file);
     if (file.text.length > FILE_BUDGET) skip("Oversized file: " + file.file);
@@ -224,6 +225,7 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
         const owner = sw.tasks[task_id];
         if (owner?.status !== "accepted") { skip("Unaccepted owner: " + file); continue; }
         try {
+          if (ws.textForDiff(file) === null) { gone.add(file); skip("Deleted: " + file); continue; }
           add({ file, task_id, team: owner.team_id, text: redactSource(ws.readForCheck(file).text) });
         } catch { skip("Unreadable: " + file); }
       }
@@ -304,7 +306,8 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
 
   const results = new Map<number, Finding[]>();
   const covered = new Set<string>();
-  const prior = state.findings;
+  // Nothing is left to fix in a deleted file.
+  const prior = state.findings = state.findings.filter(f => !gone.has(f.file));
   const active = new Set<string>();
   async function review({ pass, batch }: typeof work[number], index: number) {
     const teams = new Set(batch.map(f => f.team));
@@ -404,10 +407,14 @@ export async function reviewChange(sw: SwarmRecord, state: ChangeReview, ws: Wor
     const same = earlier.get(part.reviewer);
     Object.assign(part, { status: "done", findings: kept.length, blocking: blocking(kept).length,
       finished_at: same?.finished_at ?? new Date().toISOString() }, same?.by && { by: same.by });
-    for (const f of batch) covered.add(JSON.stringify([pass, f.file]));
+    for (const f of batch) {
+      covered.add(JSON.stringify([pass, f.file]));
+      // Without a workspace, a correction can name its file differently.
+      for (const author of history.get(f.task_id) ?? []) covered.add(JSON.stringify([pass, "task", author.task_id]));
+    }
     // Keep unresolved defects until their file is reviewed again. Order by group, not by arrival.
     state.findings = unique([...[...results].sort(([a], [b]) => a - b).flatMap(([, found]) => found),
-      ...prior.filter(f => !covered.has(JSON.stringify([f.pass, f.file])))]);
+      ...prior.filter(f => !covered.has(JSON.stringify([f.pass, f.file])) && !covered.has(JSON.stringify([f.pass, "task", f.task_id])))]);
     save();
   }
   let next = 0, pending = false, failure: { error: unknown } | undefined;

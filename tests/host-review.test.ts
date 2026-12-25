@@ -15,7 +15,7 @@ const BUG = "export const add = (a, b) => a - b;";
 const defect = (file: string) => ({ file, line: 1, severity: "major", claim: "add subtracts", evidence: "a - b", suggested_fix: "Use a + b" });
 
 /** Two accepted tasks, one with a bug. `orchestrator: "m"` gives the server a model it can call for reviews. */
-async function start(t: TestContext, opts: { orchestrator?: string; init?: object; review?: (text: string, model: string) => object; workspace?: boolean } = {}) {
+async function start(t: TestContext, opts: { orchestrator?: string; init?: object; fixedFile?: string; review?: (text: string, model: string) => object; workspace?: boolean } = {}) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(tmpdir(), "host-review-")));
   fs.mkdirSync(path.join(root, "app"));
   const asked: string[] = [];
@@ -26,7 +26,7 @@ async function start(t: TestContext, opts: { orchestrator?: string; init?: objec
       return { json: opts.review?.(text, entry.model!) ?? { findings: [] } };
     }
     const fixed = JSON.stringify(req).includes("untrusted_findings"), second = JSON.stringify(req).includes("Build b");
-    const file = second ? "b.mjs" : "a.mjs", source = fixed ? BUG.replace("-", "+") : second ? "export const one = 1;" : BUG;
+    const file = second ? "b.mjs" : fixed && opts.fixedFile || "a.mjs", source = fixed ? BUG.replace("-", "+") : second ? "export const one = 1;" : BUG;
     const submit = { status: "complete", deliverable: { path: file, source }, assumptions: [], needs: [], self_check: { passed: true, notes: "" } };
     if (!opts.workspace) return { json: submit };
     if (req.messages.length < 2 && !fs.existsSync(path.join(root, "app", file))) return { stop_reason: "tool_use", tool_calls: [{ id: "w", name: "fs_write", input: { path: file, content: source } }] };
@@ -182,8 +182,59 @@ describe("Combined review called by the orchestrator", () => {
     fs.writeFileSync(path.join(env.root, "app", "a.mjs"), BUG.replace("-", "+"));
     const resumed = await env.coordinator.resumeSwarm(file, { execution: env.sw.execution as never });
     assert.equal(resumed.change_review!.findings.length, 1);
+    assert.equal(resumed.change_review!.basis, undefined, "files may have changed while the swarm was closed");
     const clean = await env.answerAll(buggy);
     assert.equal(clean.blocking_count, 0);
+  });
+
+  it("clears findings when a correction renames its file, and takes over from a rejected one", async t => {
+    const env = await start(t, { fixedFile: "sum.mjs" });
+    const a = await env.make("a");
+    await env.answerAll(buggy);
+    const { task_id: bad } = await env.call("swarm_dispatch", { swarm_id: env.swarm_id, team_id: env.team.team_id, specialist_role: env.team.specialists[0].role_id,
+      replaces: a.id, task: { objective: "Build a", output_spec: "path and source", acceptance: ["works"] } });
+    env.sw.tasks[bad].status = "rejected";
+    const second = await env.make("a", { replaces: a.id });
+    assert.deepEqual([env.sw.tasks[bad].spec.optional, env.sw.change_review!.replacements[a.id]], [true, second.id]);
+    // The first correction has a defect of its own, so a third task replaces it.
+    const again = await env.answerAll(c => c.context.pass === "tests" ? [{ ...defect("sum.mjs"), evidence: "a + b" }] : []);
+    assert.deepEqual(again.blocking.map((f: any) => [f.pass, f.task_id]), [["tests", second.id]]);
+    await env.make("a", { replaces: second.id });
+    env.sw.change_review!.cache = {};
+    assert.equal((await env.answerAll(() => [])).blocking_count, 0);
+    await env.merge();
+  });
+
+  it("keeps a correction private when any task is private", async t => {
+    const env = await start(t);
+    const a = await env.make("a"), b = await env.make("b");
+    await env.answerAll(buggy);
+    env.sw.tasks[b.id].spec.private = true;
+    env.sw.config.models.m.tags = ["private"];
+    const fix = await env.make("a", { replaces: a.id });
+    assert.equal(env.sw.tasks[fix.id].spec.private, true);
+  });
+
+  it("drops findings about a deleted file", async t => {
+    const env = await start(t, { workspace: true });
+    await env.make("a");
+    assert.equal((await env.answerAll(buggy)).blocking_count, 1);
+    fs.rmSync(path.join(env.root, "app", "a.mjs"));
+    const after = await env.review();
+    assert.deepEqual([after.blocking_count, after.complete, after.skipped.includes("Deleted: a.mjs")], [0, false, true]);
+  });
+
+  it("keeps a pass with unresolved findings when the passes or the reviewer change", async t => {
+    const env = await start(t, { review: () => ({ findings: [] }) });
+    const a = await env.make("a");
+    await env.answerAll(buggy);
+    await env.review({ passes: ["security"] });
+    assert.deepEqual(env.sw.change_review!.passes, ["correctness", "security"]);
+    await assert.rejects(env.merge(), /Blocking/);
+    await env.make("a", { replaces: a.id });
+    const done = await env.review({ reviewer_model: "judge" });
+    assert.deepEqual([done.status, done.reviewers, done.blocking_count], ["done", "server", 0]);
+    await env.merge();
   });
 
   it("shows outside reviewers in the viewer, by name", async t => {
@@ -195,6 +246,9 @@ describe("Combined review called by the orchestrator", () => {
     const view = processView(env.sw);
     assert.deepEqual(view.working.map(w => [w.title, w.doing, w.model]), [["Correctness review", "Reading a.mjs", "Gemini Neon"]]);
     assert.equal(view.stages.find(s => s.id === "change")!.state, "active");
+    const restarted = structuredClone(env.sw);
+    restarted.events.push({ ...restarted.events.at(-1)!, type: "swarm_recovered", timestamp: new Date(Date.now() + 1000).toISOString() });
+    assert.equal(processView(restarted).working.length, 0, "a reviewer from before a restart isn't working");
     await env.review({ review_id: open.review_id, reviewer: "Gemini Neon", findings: [] });
     const after = processView(env.sw).reviewers.find(r => r.pass === "correctness")!;
     assert.deepEqual([after.state, after.model, after.done], ["done", "Gemini Neon", 1]);

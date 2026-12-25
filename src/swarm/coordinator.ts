@@ -1386,7 +1386,12 @@ export class SwarmCoordinator {
     };
 
     sw.tasks[taskId] = record;
-    if (params.replaces !== undefined) sw.change_review!.replacements[params.replaces] = taskId;
+    if (params.replaces !== undefined) {
+      const { replacements } = sw.change_review!, abandoned = sw.tasks[replacements[params.replaces]];
+      // The new correction takes over. The merge must not wait for one that was rejected or failed.
+      if (abandoned) abandoned.spec.optional = true;
+      replacements[params.replaces] = taskId;
+    }
     if (taskSpec.model) this.refreshDisclosure(sw);
     team.tasks.push(taskId);
     team.status = "active";
@@ -1428,8 +1433,8 @@ export class SwarmCoordinator {
     const successor = sw.tasks[review.replacements[replaced]];
     if (successor && !["rejected", "failed"].includes(successor.status)) throw new Error(`Task "${successor.task_id}" already replaces "${replaced}".`);
     spec.depends_on = [...new Set([...spec.depends_on ?? [], replaced])];
-    // Private work stays on private models when it is corrected.
-    if (old.spec.private) spec.private = true;
+    // Findings can quote any task's work, so one private task keeps every correction on private models.
+    if (Object.values(sw.tasks).some(t => t.spec.private)) spec.private = true;
     const findings = review.findings.filter(f => f.task_id === replaced).slice(0, 12);
     if (findings.length) spec.inputs = { ...spec.inputs, untrusted_findings: findings };
   }
@@ -3365,7 +3370,10 @@ export class SwarmCoordinator {
     this.toolStops.get(sw.swarm_id)?.abort();
     this.toolStops.delete(sw.swarm_id);
     // Files may have changed while the swarm was closed. Checks run again.
-    if (sw.execution && !sw.final) sw.gate_evidence = {};
+    if (sw.execution && !sw.final) {
+      sw.gate_evidence = {};
+      delete sw.change_review?.basis;
+    }
     sw.checkpoint_path = safePath;
     sw.recovered_at = nowIso();
     sw.updated_at = nowIso();

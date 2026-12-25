@@ -60,7 +60,8 @@ async function run(coordinator: SwarmCoordinator, params: ReviewChangeParams): P
   const workspace = coordinator.reviewWorkspace(sw);
 
   const state: ChangeReview = sw.change_review ??= { passes: [...passes], cache: {}, findings: [], replacements: {}, skipped: [], omitted: 0, complete: false };
-  if (params.passes) state.passes = [...new Set(params.passes)];
+  // A pass with unresolved findings stays, because only that pass can clear them.
+  if (params.passes) state.passes = passes.filter(p => params.passes!.includes(p) || state.findings.some(f => f.pass === p && f.severity !== "minor"));
   if (params.reviewer_model) {
     state.model = params.reviewer_model;
     internals.refreshDisclosure(sw);
@@ -189,7 +190,7 @@ export function reviewProblem(sw: SwarmRecord): string | undefined {
   if (!review) return undefined;
   if (review.findings.some(f => f.severity !== "minor")) return "Blocking change review findings remain.";
   if (auto) return undefined;
-  if (!review.basis) return "The combined review stopped early. Call swarm_review_change to continue it.";
+  if (!review.basis) return "The combined review stopped early or the swarm was resumed. Call swarm_review_change to finish it.";
   if (review.open?.length) return `The combined review isn't finished: ${review.open.length} still open. Call swarm_review_change.`;
   if (review.basis !== reviewBasis(sw)) return "Work was accepted after the combined review. Call swarm_review_change again.";
   return undefined;
