@@ -8,7 +8,7 @@ import { createBuildingBlocksServer } from "../src/server.js";
 import { MEDIEVAL_KNIGHT_EXAMPLE } from "../src/profiles/examples.js";
 
 describe("SwarmCoordinator & MCP Server End-to-End", () => {
-  it("exposes all 22 tools, resources, prompts, and runs a full medieval knight swarm lifecycle", async () => {
+  it("exposes all 23 tools, resources, prompts, and runs a full medieval knight swarm lifecycle", async () => {
     const { registry } = createDefaultAdapterRegistry();
     registry.register(new MockAdapter("mock"));
 
@@ -18,10 +18,10 @@ describe("SwarmCoordinator & MCP Server End-to-End", () => {
 
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
 
-    // 1. Verify all 22 tools (15 core + validate_plan + runtime additions: run_queued, resume, run_autonomous, log, job_status, job_cancel)
+    // 1. Verify all 23 tools (15 core + validate_plan + runtime additions: run_queued, resume, run_autonomous, log, job_status, job_cancel)
     const toolsRes = await client.listTools();
     const toolNames = toolsRes.tools.map((t) => t.name).sort();
-    assert.equal(toolNames.length, 22, `Expected 22 tools, got: ${toolNames.join(", ")}`);
+    assert.equal(toolNames.length, 23, `Expected 23 tools, got: ${toolNames.join(", ")}`);
     for (const expected of [
       "swarm_init", "swarm_plan", "swarm_spawn_team", "swarm_dispatch", "swarm_status",
       "swarm_review", "swarm_message", "swarm_contract_update", "swarm_merge",

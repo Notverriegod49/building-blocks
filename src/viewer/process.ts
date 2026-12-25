@@ -44,7 +44,7 @@ export function processView(record: unknown): ProcessView {
   const tasks = Object.values(sw.tasks ?? {}), teams = Object.values(sw.teams ?? {});
   const events = sw.events ?? [], calls = sw.call_logs ?? [];
   const auto = sw.blackboard?.kv?.autonomy as Partial<import("../swarm/autonomy-runtime.js").AutonomyState> | undefined;
-  const change = auto?.change_review;
+  const change = auto?.change_review ?? sw.change_review;
   const over = sw.phase === "DELIVER" || sw.phase === "TERMINATED";
   const waitsForUser = auto?.status === "awaiting_human";
   const gone = Boolean(sw.not_running) && !over;
@@ -68,19 +68,27 @@ export function processView(record: unknown): ProcessView {
     } catch { /* Not a decision key. */ }
   }
   const working: Working[] = [];
+  const reads = (part: ReviewPart) => part.status === "checking" ? `Double-checking ${part.findings} findings in ${named(part.files)}` : `Reading ${named(part.files)}`;
   if (!stopped) {
     // A call or check that was open when the server stopped never gets a result.
     const from = events.map(event => event.type === "swarm_recovered" || event.type === "autonomy_started").lastIndexOf(true), recent = events.slice(from + 1);
     // A fallback model keeps the trace ID and starts again at attempt 1.
     const callKey = (call: { trace_id?: string; alias?: string; attempt?: number }) => `${call.trace_id}:${call.alias}:${call.attempt ?? 1}`;
     const settled = new Set(calls.map(callKey));
+    // Reviewers outside the server have taken a brief and not answered yet.
+    const resumed = events[from]?.timestamp ?? "";
+    for (const review of change?.open ?? []) {
+      const part = byReviewer.get(review.reviewer);
+      if (!part || !review.taken_at || review.taken_at < resumed) continue;
+      working.push({ id: nodeId(part.pass), agent_id: review.reviewer, title: TITLES[part.pass] ?? part.pass, doing: reads(part), model: review.by, since: review.taken_at });
+    }
     for (const event of recent) {
       const p = event.payload as { trace_id?: string; agent_id?: string; task_id?: string; alias?: string; attempt?: number };
       if (event.type !== "model_call_started" || !p?.agent_id || settled.has(callKey(p))) continue;
       const part = byReviewer.get(p.agent_id), decision = decisions.get(p.agent_id), task = sw.tasks?.[p.task_id ?? decision?.about ?? ""];
       const pass = part?.pass ?? change?.reviewers?.[p.agent_id] ?? (p.agent_id.startsWith("change_reviewer_") ? "change" : undefined);
       let doing = "Working";
-      if (part) doing = part.status === "checking" ? `Double-checking ${part.findings} findings in ${named(part.files)}` : `Reading ${named(part.files)}`;
+      if (part) doing = reads(part);
       else if (pass) doing = "Reviewing the combined work";
       else if (p.task_id) doing = task?.spec?.objective ?? doing;
       else if (decision?.kind === "REVIEW" && task) doing = `Reviewing: ${task.spec?.objective}`;
@@ -137,7 +145,7 @@ export function processView(record: unknown): ProcessView {
         (known ? nodes[entry.agent_id] === id : entry.agent_id.startsWith("change_reviewer_")));
       reviewers.push({ id, title: TITLES[pass] ?? pass, pass, done, total, working: now.length, blocking, minor: found.length - blocking,
         state: settle(total, done, now.length, blocking > 0), ...(call && !now.length
-          ? { alias: call.alias, provider: call.provider, model: call.model_used } : model(now[0]?.alias)) });
+          ? { alias: call.alias, provider: call.provider, model: call.model_used } : now[0]?.alias ? model(now[0].alias) : { model: now[0]?.model ?? last(mine, part => part.by !== undefined)?.by }) });
       for (const { task_id, file, line, severity, claim } of found) findings.push({ node: id, task_id, file, line, severity, claim });
       reviewed += done;
       pieces += total;

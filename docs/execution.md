@@ -226,9 +226,29 @@ After lead loops settle, `"team"` reviews each team's accepted work for naming, 
 
 The orchestrator reviews with a dedicated prompt and no tools. The runtime checks agent identity and, under `different_family`, intersects eligible aliases across authors. A private input requires a private route. In a shared workspace these checks include every task because files can have several writers. With any private task, corrections also require private routing. All review requests share the normal admission, budget, cancellation and retry machinery.
 
+### Review a swarm you drive yourself
+
+In a host-driven swarm the orchestrator calls the same review with `swarm_review_change` when all tasks are accepted. The server splits the work, writes each brief, checks every quote and asks for a second opinion on blocking findings. Reviewers can be any model:
+
+- **The server calls them** when the orchestrator's tier is bound to a model it can reach. `reviewer_model` picks another registered model, and then no other one steps in.
+- **Your subagents review** when the orchestrator is the connected app itself. The result lists `open_reviews` without their briefs, so your own context stays small.
+
+Each subagent makes two calls:
+
+```json
+{"swarm_id":"sw_1","review_id":"rev_1","reviewer":"model name"}
+{"swarm_id":"sw_1","review_id":"rev_1","reviewer":"model name","findings":[]}
+```
+
+The first returns the brief. A `second_opinion` is answered with `confirmed`, the positions of the candidates that are real. Give it to another reviewer than the one who reported the defect. The server can't check who answers, so these results are marked `host_asserted`. Briefs contain code, so a swarm with private work needs a `reviewer_model` tagged `private` instead. Subagents need to use the same server connection. Otherwise fetch the brief yourself and pass it on.
+
+Call `swarm_review_change` with only `swarm_id` until nothing is open. To fix a finding, dispatch a task to the same team with `replaces` set to its `task_id`. The specialist gets the findings, and the correction takes the old work's place at delivery. Then review again. Unchanged groups keep their verdicts. If a correction is rejected or fails, dispatch another one with the same `replaces`. A pass with unresolved findings stays selected when you change `passes`. While any task is private, every correction is too, because findings can quote private work.
+
+`swarm_merge` refuses while a finding blocks, a review is open, work was accepted after the review or the swarm was resumed since. A swarm that never called `swarm_review_change` merges as before. With `different_family`, only reviewers the server calls count.
+
 ### Inputs and coverage
 
-- With execution enabled, the reviewer receives current workspace text for files last written by accepted tasks. The runtime tracks successful writes and compares workspace snapshots around specialist commands. It keeps up to 256 changed paths per command. Snapshot limits, protected files, links and skipped directories apply. Deleted and unreadable files have no reviewable text. Changes outside tracked tools may escape review.
+- With execution enabled, the reviewer receives current workspace text for files last written by accepted tasks. The runtime tracks successful writes and compares workspace snapshots around specialist commands. It keeps up to 256 changed paths per command. Snapshot limits, protected files, links and skipped directories apply. Deleted and unreadable files have no reviewable text and are listed as skipped. Findings about a deleted file are dropped. Changes outside tracked tools may escape review.
 - Repository guidance comes from root AGENTS.md, CONTRIBUTING.md, eslint.config.js, .eslintrc.json, .editorconfig and tsconfig.json when readable. Conventions and relevant contracts each have a 4,000-character allowance. Without execution the runtime uses accepted deliverables. A path and source pair exposes source lines directly. Other objects use serialized JSON. Missing or repeated names get a deliverable ID.
 - Reviewers see whole files in groups of up to 24,000 serialized characters. All teams together get at most 64 groups, and so does each whole-change pass. Whole-change groups mix files from different teams. Up to eight groups run at once. A single file too large for a group is skipped and reported.
 - Reviewers don't see the code in other groups. Instead they get up to 4,000 characters of declarations from other files whose names appear in their own group, plus the ones those mention. Short types include their fields. Without a workspace these are left out under `different_family`, because reviewer families are checked against the authors of the group only. This helps with repeated helpers, mismatched signatures and renamed fields. If a fix changes one of these declarations, the groups that saw it are reviewed again. Two copies of a helper under different names in different groups can still be missed.

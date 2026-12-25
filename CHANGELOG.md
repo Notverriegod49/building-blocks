@@ -6,6 +6,7 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ### Added
 
+- `swarm_review_change` lets the orchestrator of a host-driven swarm [call independent reviewers](docs/execution.md#review-a-swarm-you-drive-yourself) for the combined code. They can be any model of the swarm, or the orchestrator's own subagents. `swarm_dispatch` accepts `replaces` for corrections, and the viewer shows each reviewer. Before, only autonomous runs had this review.
 - The viewer and the chat panel show the [whole run](README.md#swarm-viewer): every stage, who is working now, and the combined review and final checks, with what each reviewer reads and finds. Before, the graph looked idle during those reviews.
 - `swarm_watch` shows a swarm that [another process runs](README.md#watch-a-swarm-live). The stdio server also sends instructions that ask agents to let the user watch.
 - `claude_code` provider: agents can [run through your installed Claude Code](README.md#use-your-claude-code-without-an-api-key) with its own sign-in instead of an API key. It works as a plain model inside the swarm's own tools and limits. Operators can allow web search with `local_agents`.

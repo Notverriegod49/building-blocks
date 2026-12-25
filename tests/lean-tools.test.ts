@@ -62,8 +62,8 @@ describe("tool list", () => {
       const tokens = async (s: typeof all) => { const { tools } = await s.client.listTools(); return [tools.length, JSON.stringify(tools).length / 4]; };
       const [count, full] = await tokens(all);
       const [few, small] = await tokens(some);
-      assert.equal(count, 22);
-      assert.ok(full < 8_000, `All tools take ${full} tokens`);
+      assert.equal(count, 23);
+      assert.ok(full < 8_500, `All tools take ${full} tokens`);
       assert.equal(few, 10);
       assert.ok(small < 4_000, `Autonomous tools take ${small} tokens`);
     } finally { await all.close(); await some.close(); }

@@ -52,7 +52,7 @@ function snapshot(sw: SwarmRecord) {
   // Redacted like a checkpoint, so the approver signs what the file shows and
   // the signature still matches after a restart.
   return redactData({ accepted, artifacts: sw.artifacts, evidence, workspace_revision: sw.workspace_revision,
-    replacements: state?.change_review?.replacements });
+    replacements: (state?.change_review ?? sw.change_review)?.replacements });
 }
 
 function subject(sw: SwarmRecord, gate: AcceptanceGate, work: unknown) {
