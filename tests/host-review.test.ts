@@ -229,6 +229,12 @@ describe("Combined review called by the orchestrator", () => {
     blocked = true;
     const { task } = await env.call("swarm_review", { swarm_id: env.swarm_id, task_id, verdict: "revise", feedback: ["Handle zero"], auto_redispatch: true });
     assert.deepEqual([task.status, task.envelope.needs], ["blocked", ["The input format"]]);
+    // Accepting work that conflicts can also start a new attempt. One that failed still holds the old answer.
+    const shown = async (status: string) => {
+      env.coordinator.reviewTask = async () => ({ task: { ...env.sw.tasks[task_id], status: status as never }, escalated: false, message: "", unblocked_tasks: [] });
+      return "envelope" in (await env.call("swarm_review", { swarm_id: env.swarm_id, task_id, verdict: "accept", auto_redispatch: true })).task;
+    };
+    assert.deepEqual([await shown("awaiting_review"), await shown("failed"), await shown("rejected")], [true, false, false]);
   });
 
   it("says nobody checked a gate, whether it passes or not", async t => {
