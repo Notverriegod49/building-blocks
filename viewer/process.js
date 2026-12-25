@@ -7,28 +7,33 @@ export function elapsed(since, now = Date.now()) {
   return !(s >= 0) ? "" : s < 90 ? `${s} s` : `${Math.round(s / 60)} min`;
 }
 const counts = (s) => (s.total > 1 || s.id === "checks" || (s.total && s.id !== "plan" && s.id !== "deliver") ? `${s.done}/${s.total}` : "");
-export function strip(process, esc, limit = 3) {
-  if (!process) return "";
+/** The strip as [tag, attributes, ...children]. Text stays text: nothing here becomes HTML. */
+export function strip(process, limit = 3) {
+  if (!process) return [];
   const { stages, working } = process;
   const total = process.working_total ?? working.length;
   // Reviews and checks first: nothing else on the page moves while they run.
   const order = [...working].sort((a, b) => b.id.startsWith("review:") - a.id.startsWith("review:"));
   const shown = order.slice(0, limit);
-  return `<ol class="stages" aria-label="Stages">${stages
-    .map(
-      (s) =>
-        `<li class="is-${esc(s.state)}" title="${esc(`${s.label}: ${s.detail || STATE[s.state]}`)}"><i></i><b>${esc(s.label)}</b><span>${esc([counts(s), s.detail].filter(Boolean).join(" · "))}</span></li>`,
-    )
-    .join("")}</ol>${
-    shown.length
-      ? `<ul class="now" aria-label="Working now">${shown
-          .map(
-            (w) =>
-              `<li><i></i><b>${esc(w.title)}</b><span>${esc(w.doing)}</span><small>${esc(w.model)}${w.since ? ` <time data-since="${esc(w.since)}">${esc(elapsed(w.since))}</time>` : ""}</small></li>`,
-          )
-          .join("")}${total > shown.length ? `<li class="more">and ${esc(total - shown.length)} more working</li>` : ""}</ul>`
-      : ""
-  }`;
+  const list = ["ol", { class: "stages", "aria-label": "Stages" }, ...stages.map((s) =>
+    ["li", { class: `is-${s.state}`, title: `${s.label}: ${s.detail || STATE[s.state]}` },
+      ["i", {}], ["b", {}, s.label], ["span", {}, [counts(s), s.detail].filter(Boolean).join(" · ")]])];
+  if (!shown.length) return [list];
+  return [list, ["ul", { class: "now", "aria-label": "Working now" },
+    ...shown.map((w) => ["li", {}, ["i", {}], ["b", {}, w.title], ["span", {}, w.doing],
+      ["small", {}, w.model ?? "", " ", ...(w.since ? [["time", { "data-since": w.since }, elapsed(w.since)]] : [])]]),
+    ...(total > shown.length ? [["li", { class: "more" }, `and ${total - shown.length} more working`]] : [])]];
+}
+export function showStrip(root, process, limit) {
+  const make = (part) => {
+    if (!Array.isArray(part)) return String(part);
+    const [tag, attributes, ...children] = part;
+    const el = document.createElement(tag);
+    for (const [key, value] of Object.entries(attributes)) el.setAttribute(key, value);
+    el.append(...children.map(make));
+    return el;
+  };
+  root.replaceChildren(...strip(process, limit).map(make));
 }
 /** Keeps the times current between updates. */
 export function tickTimes(root) {

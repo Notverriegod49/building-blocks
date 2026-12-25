@@ -116,15 +116,14 @@ describe("What the viewer says is happening", () => {
     const { strip } = await import("../viewer/process.js" as string);
     const sw = record();
     sw.blackboard.kv.autonomy.change_review.parts[0].files = ["<img>.ts"];
-    const esc = (s: unknown) => String(s ?? "").replaceAll("<", "&lt;");
     for (const process of [processView(sw), (panelRecord(sw as SwarmRecord) as any).process]) {
       const drawn = graph(sw, process);
       const node = drawn.nodes.find((n: any) => n.id === "review:security");
       assert.deepEqual([node.tier, node.state.label, node.model], [3, "Working", "neon"]);
       assert.ok(drawn.events.some((e: any) => e.type === "Combined review" && e.from === "review:team" && /nothing found/.test(e.text)));
-      const html = strip(process, esc);
-      assert.match(html, /Security review.*Reading a\.ts/);
-      assert.match(html, /Combined review<\/b><span>1\/2/);
+      const text = JSON.stringify(strip(process));
+      assert.match(text, /Security review.*Reading a\.ts/);
+      assert.match(text, /"Combined review"\],\["span",\{\},"1\/2"/);
     }
     const edges = graph(sw, processView(sw)).edges.filter((e: any) => e.to === "review:security").map((e: any) => e.from);
     assert.deepEqual(edges, ["maker_a", "maker_b"]);

@@ -2,7 +2,7 @@
 // The chat client is the only connection: this page asks it to read the
 // server's `swarm://{id}/live/{since}` resource.
 import { graph } from "./graph.js";
-import { strip, tickTimes } from "./process.js";
+import { showStrip, tickTimes } from "./process.js";
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) =>
@@ -240,7 +240,7 @@ function render() {
   const [root, ...rest] = data.nodes;
   const agents = data.nodes.filter((n) => n.tier < 3).length;
   const stoppedEarly = ended() && !over();
-  $("#process").innerHTML = strip(stoppedEarly && run.process ? { ...run.process, working: [], working_total: 0 } : run.process, esc, document.body.classList.contains("fullscreen") ? 12 : 3);
+  showStrip($("#process"), stoppedEarly && run.process ? { ...run.process, working: [], working_total: 0 } : run.process, document.body.classList.contains("fullscreen") ? 12 : 3);
   const workers = rest.filter((n) => n.tier === 2);
   // Names stop fitting on large swarms. Dots still show every agent.
   const dots = workers.length > 60;

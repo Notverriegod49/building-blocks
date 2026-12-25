@@ -42,7 +42,7 @@ import {
 } from "lucide";
 import { siOpenai, siClaude, siGooglegemini } from "simple-icons";
 import { graph as draw } from "./graph";
-import { PART, partFiles, partResult, strip, tickTimes } from "./process.js";
+import { PART, partFiles, partResult, showStrip, tickTimes } from "./process.js";
 import { demo, messages } from "./demo";
 import { derive, lifecycle } from "./observability.js";
 import { runView, evidenceLine } from "./render.js";
@@ -179,7 +179,7 @@ function drawBoard() {
   );
 }
 function cards() {
-  $("#process").innerHTML = strip(data.process, esc);
+  showStrip($("#process"), data.process);
   drawBoard();
   $("#cards").innerHTML =
     data.nodes
