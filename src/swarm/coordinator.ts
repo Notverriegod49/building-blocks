@@ -69,6 +69,7 @@ import { checkProblem, describeEvidence, freshEvidence, runChecks } from "./gate
 import { isDeepStrictEqual } from "node:util";
 import { getAutonomyState } from "./autonomy-runtime.js";
 import { changeReviewOf, reviewProblem } from "./host-review.js";
+import { distinct } from "./defects.js";
 import { fileOwners, report as reviewReport, REVIEW_ISSUE, reviewBasis } from "./change-review.js";
 import { readCheckpoint, saveCheckpoint } from "./checkpoint-journal.js";
 import { abandonCheckpointLock, acquireCheckpointLock, heldCheckpointLock, cleanupOrphanCheckpointTemps, readCheckpointLock, releaseCheckpointLock } from "./checkpoint-store.js";
@@ -1434,7 +1435,7 @@ export class SwarmCoordinator {
     spec.depends_on = [...new Set([...spec.depends_on ?? [], replaced])];
     // Findings can quote any task's work, so one private task keeps every correction on private models.
     if (Object.values(sw.tasks).some(t => t.spec.private)) spec.private = true;
-    const findings = review.findings.filter(f => f.task_id === replaced).slice(0, 12);
+    const findings = distinct(review.findings.filter(f => f.task_id === replaced)).slice(0, 12);
     if (findings.length) spec.inputs = { ...spec.inputs, untrusted_findings: findings };
   }
 
@@ -1633,6 +1634,7 @@ export class SwarmCoordinator {
       conventions: sw.blackboard.style_guide,
       outOfScope: team.does_not_own,
       relevantContracts,
+      schemaSent: true,
       tools: tools.defs.map((t) => t.name),
       privateCopy: sw.execution?.isolation === "task",
       priorFeedback: feedback,

@@ -227,7 +227,7 @@ async function probeEnv(opts: {
       arguments: {
         request: REQUEST,
         profile_hint: "bb_budget_probe",
-        complexity: "S",
+        complexity: "L",
         specialist_model: { provider: "mock", model: "mock-fast" },
         host_model_fallback: "specialist_default",
         skip_validation_pings: true,
@@ -278,7 +278,7 @@ async function runAutonomous(client: Client, budgets?: Record<string, unknown>) 
     arguments: {
       request: REQUEST,
       profile_hint: "bb_budget_probe",
-      complexity: "S",
+      complexity: "L",
       models: { "mock-fast": { provider: "mock", model: "mock-fast", cost_tier: 1, tags: ["general"] } },
       model_bindings: { tiers: { orchestrator: "mock-fast", team_lead: "mock-fast", specialist: "mock-fast" } },
       skip_validation_pings: true,

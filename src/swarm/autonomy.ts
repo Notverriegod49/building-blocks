@@ -1165,6 +1165,29 @@ function recordLeadBatch(ctx: RunContext, teamId: string, decision: LeadTasksDec
   }
 }
 
+/** A longer request probably holds several parts, so a lead reads it first. */
+const DIRECT_REQUEST = 4_000;
+
+/** The task for a team of one with nothing to split, order or pass on. Undefined when its lead has something to decide. */
+function directTask({ sw, state }: RunContext, teamId: string, mail: MailWindow): LeadTask | undefined {
+  const team = sw.teams[teamId], plan = sw.blackboard.plan;
+  const [only, ...rest] = team.specialists;
+  if (!only || rest.length || !plan || (plan.complexity !== "S" && plan.complexity !== "M") || sw.request.length > DIRECT_REQUEST) return undefined;
+  if (team.tasks.length || mail.messages.length || sw.reference_material?.length || unassignedRework(state, teamId)) return undefined;
+  if (plan.teams.find((t) => t.team_id === teamId)?.after?.length ||
+    Object.values(sw.blackboard.contracts).some((c) => c.from_team !== c.to_team && (c.from_team === teamId || c.to_team === teamId))) return undefined;
+  const alone = Object.keys(sw.teams).length === 1;
+  return {
+    specialist_role: only.role_id,
+    objective: `${alone ? "Do this request in full" : "Do your team's part of this request, and leave the rest to the other teams"}:\n${sw.request}\n\nYour team's part: ${team.mandate}`,
+    output_spec: `What you made or changed, by file if there are files${team.produces.length ? `, covering: ${team.produces.join(", ")}` : ""}.`,
+    acceptance: [
+      alone ? "Everything the request asks for is done, and nothing else is changed." : "The team's part of the request is done, and nothing else is changed.",
+      ...plan.gates.filter((g) => !g.requires_human && g.teams?.includes(teamId)).flatMap((g) => g.criteria),
+    ],
+  };
+}
+
 function matchesEntry(task: TaskRecord, entry: LeadTask, teamId: string): boolean {
   return task.team_id === teamId && task.specialist_role === entry.specialist_role &&
     task.spec.objective === entry.objective && (entry.agent_id === undefined || entry.agent_id === task.agent_id);
@@ -1351,9 +1374,18 @@ async function leadLoop(ctx: RunContext, teamId: string, forceFollowUp: boolean)
     // a resumed re-decompose (crash before the plan was persisted) on round 1
     // instead of consuming another round.
     state.lead_rounds[teamId] ??= 1;
+    const mail = collectMailWindow(sw, lead.agent_id, state.mailbox_cursors);
+    const direct = directTask(ctx, teamId, mail);
+    if (direct) {
+      const planned: LeadTasksDecision = { action: "dispatch_tasks", tasks: [direct], rationale: "One specialist does all of it." };
+      validateLeadBatch(ctx, teamId, planned);
+      recordLeadBatch(ctx, teamId, planned);
+      internals.emit(sw, "autonomy_lead_skipped", { team_id: teamId, tasks: 1 });
+      saveAutonomyState(sw, state, internals);
+      break;
+    }
     const project = await mapFor(ctx, teamId);
     const seen = acceptedUpstream(sw, teamId);
-    const mail = collectMailWindow(sw, lead.agent_id, state.mailbox_cursors);
     const context = leadContext(ctx, teamId, mail, project);
     const decision = await reasoningCall<LeadTasksDecision>(
       ctx,

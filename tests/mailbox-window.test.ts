@@ -501,7 +501,7 @@ async function runScenario(sc: Scenario) {
     arguments: {
       request: "mailbox_window produce artifacts and report status",
       profile_hint: "mailbox_window",
-      complexity: "S",
+      complexity: "L",
       models: { "mock-fast": { provider: "mock", model: "mock-fast", cost_tier: 1, tags: ["general"] } },
       model_bindings: { tiers: { orchestrator: "mock-fast", team_lead: "mock-fast", specialist: "mock-fast" } },
       strict_gates: sc.strictGates ?? true,

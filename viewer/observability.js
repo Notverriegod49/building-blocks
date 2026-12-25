@@ -89,6 +89,7 @@ const EVENT_LABELS = {
   autonomy_started: "Autonomy started",
   autonomy_plan_decision: "Plan decision",
   autonomy_lead_decomposed: "Lead decomposed",
+  autonomy_lead_skipped: "Task given directly",
   autonomy_lead_round: "Lead follow-up",
   autonomy_lead_review: "Lead review",
   autonomy_task_dispatched: "Task dispatched",
@@ -144,6 +145,7 @@ const EVENT_KINDS = {
   autonomy_started: "system",
   autonomy_plan_decision: "system",
   autonomy_lead_decomposed: "task",
+  autonomy_lead_skipped: "task",
   autonomy_lead_round: "system",
   autonomy_lead_review: "review",
   autonomy_task_dispatched: "task",
@@ -626,7 +628,7 @@ export function timeline(run, { rootId, leadOf, resolve }) {
       to = p.provider || null;
       text = `${p.alias || p.provider} · attempt ${p.attempt ?? 1}`;
     } else if (e.type === "change_review_started") {
-      text = `Checks: ${["team consistency", ...(p.passes || [])].join(", ")}`;
+      text = p.auto ? "One reviewer for a small change, separate ones for a large change" : `Checks: ${["team consistency", ...(p.passes || [])].join(", ")}`;
     } else if (e.type === "change_review_finished") {
       text = `${p.parts ?? "?"} parts · ${p.blocking ?? 0} to fix · ${p.minor ?? 0} minor${p.omitted ? ` · ${p.omitted} not reviewed` : ""}`;
     } else if (e.type === "gate_check_started") {
@@ -666,6 +668,9 @@ export function timeline(run, { rootId, leadOf, resolve }) {
       from = leads(p.team_id) || null;
       text = `${p.action || label} · ${p.tasks ?? 0} task(s)`;
       evidence = { team_id: p.team_id, action: p.action, tasks: p.tasks };
+    } else if (e.type === "autonomy_lead_skipped") {
+      from = leads(p.team_id) || null;
+      text = "One specialist does all of it, so there was nothing to split";
     } else if (e.type === "autonomy_lead_round") {
       from = leads(p.team_id) || null;
       text = `round ${p.round ?? "?"} · ${p.action || label}`;

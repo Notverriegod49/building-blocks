@@ -59,7 +59,11 @@ async function run(coordinator: SwarmCoordinator, params: ReviewChangeParams): P
   }
   const workspace = coordinator.reviewWorkspace(sw);
 
-  const state: ChangeReview = sw.change_review ??= { passes: [...passes], cache: {}, findings: [], replacements: {}, skipped: [], omitted: 0, complete: false };
+  const state: ChangeReview = sw.change_review ??= { auto: true, passes: [...passes], cache: {}, findings: [], replacements: {}, skipped: [], omitted: 0, complete: false };
+  if (params.passes && state.findings.some(f => f.pass === "all" && f.severity !== "minor")) {
+    throw new Error("Fix the blocking findings of the current review first. Then choose passes.");
+  }
+  if (params.passes) state.auto = false;
   // A pass with unresolved findings stays, because only that pass can clear them.
   if (params.passes) state.passes = passes.filter(p => params.passes!.includes(p) || state.findings.some(f => f.pass === p && f.severity !== "minor"));
   if (params.reviewer_model) {
@@ -67,7 +71,7 @@ async function run(coordinator: SwarmCoordinator, params: ReviewChangeParams): P
     internals.refreshDisclosure(sw);
   }
   const basis = reviewBasis(sw), before = new Map((state.open ?? []).map(o => [o.review_id, o]));
-  if (state.basis !== basis || params.passes) internals.emit(sw, "change_review_started", { passes: state.passes });
+  if (state.basis !== basis || params.passes) internals.emit(sw, "change_review_started", { passes: state.passes, auto: state.auto });
   // Set only at the end, so an interrupted call can't pass as a finished review.
   delete state.basis;
   const save = () => { if (!sw.final) { sw.updated_at = new Date().toISOString(); internals.checkpoint(sw); } };
@@ -116,8 +120,8 @@ async function run(coordinator: SwarmCoordinator, params: ReviewChangeParams): P
   }
   const summary = report(state);
   if (!open.length) {
-    internals.emit(sw, "change_review_finished", { parts: state.parts?.length ?? 0, blocking: findings.length,
-      minor: state.findings.length - findings.length, omitted: state.omitted });
+    internals.emit(sw, "change_review_finished", { parts: state.parts?.length ?? 0, blocking: summary.blocking_count,
+      minor: summary.minor_count, omitted: state.omitted });
     save();
   }
   // A reviewer that hands in an answer doesn't need everyone else's findings.

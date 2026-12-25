@@ -328,7 +328,7 @@ describe("Autonomous gates, human pauses, and bounded limits", () => {
   it("never delivers an empty swarm with zero executed specialist work", async () => {
     const { client, server } = await setup({ integration: deliverAllGates, leadTasks: "empty" }, [AUTO_GATE]);
     try {
-      const data = toolJson(await client.callTool({ name: "swarm_run_autonomous", arguments: NEW_RUN }));
+      const data = toolJson(await client.callTool({ name: "swarm_run_autonomous", arguments: { ...NEW_RUN, complexity: "L" } }));
       assert.equal(data.status, "terminated");
       assert.equal((data.calls_by_tier as Record<string, number>).specialist, 0);
       assert.equal((data.final as { status: string }).status, "partial_terminated");

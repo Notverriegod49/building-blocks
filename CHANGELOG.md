@@ -64,6 +64,11 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ### Efficiency
 
+- A small change gets one reviewer from `swarm_review_change` that covers everything, instead of five. Security-sensitive code also gets a separate security reviewer. In larger changes, a defect that several reviewers report needs one second opinion. See [how many reviewers](docs/execution.md#review-a-swarm-you-drive-yourself).
+- Small autonomous jobs for a team of one skip the lead's planning call. The lead still reviews the work.
+- Contracts between teams take one line per artifact in the prompts of specialists and reviewing leads, instead of JSON for every pair of teams.
+- Specialists get the answer format once, as a schema.
+
 - Shorter prompts in autonomous runs. Planners no longer get the full plan schema next to a suggested plan, and leads get their roster, mandate and scope once instead of twice.
 - Accepted work that a task depends on is in its prompt once instead of twice. Leads name the upstream results each task needs, so other specialists don't pay for them. Without names, everyone gets short previews.
 - A small step that has to come first, such as a shared helper, is planned as a task and not as a separate team. In six live plans for one migration, the old wording gave five teams each time and the new one a single team.
@@ -82,6 +87,7 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ### Changed
 
+- `swarm_review_change` without `passes` gives a small change one reviewer instead of five. Name all four `passes` for the old behaviour.
 - Messages between agents can have 2,000 characters instead of 512, and peers see them whole instead of a 200-character preview. Answers to questions can have 500 tokens instead of 100. Messages that aren't readable English text are refused. Each arrives as one line with a short ID. In a mock run with 400 tasks, messaging costs 27% less input.
 - `swarm_dispatch` and `swarm_review` results are shorter. They leave out the specialist's prompt and the unparsed copy of its answer, and accepting work no longer sends it back. The checkpoint keeps everything.
 - Delivery lists the minor findings and coverage gaps of a review by `swarm_review_change` under `known_issues`. A gate that passed only because no serious issue is open now says that nobody checked it.

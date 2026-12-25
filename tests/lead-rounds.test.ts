@@ -189,7 +189,7 @@ function toolJson(res: unknown): Record<string, unknown> {
 const NEW_RUN = {
   request: "lead_rounds_test produce artifacts and report status",
   profile_hint: "lead_rounds_test",
-  complexity: "S",
+  complexity: "L",
   models: { "mock-fast": { provider: "mock", model: "mock-fast", cost_tier: 1, tags: ["general"] } },
   model_bindings: { tiers: { orchestrator: "mock-fast", team_lead: "mock-fast", specialist: "mock-fast" } },
   skip_validation_pings: true,

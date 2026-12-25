@@ -1,3 +1,4 @@
+import { distinct } from "../swarm/defects.js";
 import type { ReviewPart } from "../swarm/change-review.js";
 import type { SwarmRecord } from "../types.js";
 
@@ -27,7 +28,7 @@ export interface ProcessView {
 }
 
 const TITLES: Record<string, string> = {
-  team: "Team consistency review", correctness: "Correctness review", security: "Security review",
+  all: "Combined review",  team: "Team consistency review", correctness: "Correctness review", security: "Security review",
   tests: "Test review", consistency: "Consistency review", change: "Combined review",
 };
 const DOING: Record<string, string> = {
@@ -136,7 +137,7 @@ export function processView(record: unknown): ProcessView {
     const known = change.parts !== undefined || !calls.some(call => call.agent_id?.startsWith("change_reviewer_"));
     const groups = Object.entries(change.layout ?? {}).reduce((sum, [scope, list]) => sum + list.length * (scope === "change" ? change.passes?.length ?? 1 : 1), 0);
     const answered = Object.keys(change.cache ?? {}).filter(key => !/-(open|confirmed)$/.test(key)).length;
-    for (const pass of known ? ["team", ...change.passes ?? []] : ["change"]) {
+    for (const pass of known ? [change.single ? "all" : "team", ...change.passes ?? []] : ["change"]) {
       const id = nodeId(pass), mine = parts.filter(part => part.pass === pass), now = busy(id);
       const found = (change.findings ?? []).filter(finding => !known || finding.pass === pass);
       const total = known ? mine.length : groups, done = known ? mine.filter(part => part.status === "done" || part.status === "failed").length : Math.min(groups, answered);
@@ -166,7 +167,7 @@ export function processView(record: unknown): ProcessView {
   const passed = gates.filter(gate => results.get(gate.gate_id)).length, failed = gates.filter(gate => results.get(gate.gate_id) === false).length;
   const built = tasks.filter(task => task.status === "accepted" || task.status === "awaiting_review").length;
   const stuck = tasks.filter(task => ["failed", "blocked", "rejected"].includes(task.status)).length;
-  const blocking = (change?.findings ?? []).filter(finding => finding.severity !== "minor").length;
+  const blocking = distinct(change?.findings ?? []).filter(finding => finding.severity !== "minor").length;
   const started = Boolean(plan) || teams.length > 0;
   const reviewing = working.some(item => item.id.startsWith("review:") && item.id !== nodeId("tasks") && item.id !== nodeId("checks"));
   const deciding = busy(nodeId("checks")).length > 0 || working.some(item => ["INTEGRATE", "RUBRIC"].includes(decisions.get(item.agent_id ?? "")?.kind ?? ""));
