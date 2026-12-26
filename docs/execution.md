@@ -283,10 +283,10 @@ Run `npm run bench:efficiency -- --review` for eight teams with scripted empty f
 
 | Tasks | Extra calls | Extra input | Extra output | Skipped file/pass pairs |
 |---:|---:|---:|---:|---:|
-| 46 | 24 | 150,542 | 90 | 0 |
-| 400 | 176 | 1,286,632 | 660 | 0 |
+| 46 | 24 | 150,910 | 90 | 0 |
+| 400 | 176 | 1,289,234 | 660 | 0 |
 
-At 400 tasks every file was covered by its team review and by all four passes. That adds 22% more calls and more than doubles input tokens (978,609 without combined review). Use `"team"`, or fewer passes, to spend less.
+At 400 tasks every file was covered by its team review and by all four passes. That adds 22% more calls and more than doubles input tokens (1,067,493 without combined review). Use `"team"`, or fewer passes, to spend less.
 
 Run `npx --no-install tsx scripts/change-review.ts` to exercise scripted detection and confirmation. The fixture includes inconsistent errors, a duplicate helper, a stale field, missing validation, a missing test and clean code. For an optional paid run configure a [smoke provider](../scripts/provider-smoke.ts) and append `--live openai` or another configured provider name. Only combined review calls use that provider. The harness limits it to 14 adapter calls, 2,048 output tokens per request, 39 total guarded admissions and a 70,000-token conservative budget. It matches findings to planted defects by line and wording, and lists misses and unplanned findings. Check the claims by hand. For Google models set `SMOKE_GOOGLE_MODEL` and `SMOKE_GOOGLE_THINKING`. Thinking counts as output, so it raises the output and token caps four times.
 

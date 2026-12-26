@@ -2,7 +2,7 @@
 
 Building blocks is an MCP server that lets hundreds of agents work together efficiently and produce code that is ready for a pull request.
 
-**Last updated:** 2026-12-22. Released changes are in the [changelog](CHANGELOG.md).
+**Last updated:** 2026-12-25. Released changes are in the [changelog](CHANGELOG.md).
 
 | Status | Meaning |
 |---|---|
@@ -116,7 +116,7 @@ Baseline from the mock benchmark with 8 teams, one task per specialist and singl
 | 200 | 649,534 | 3,248 | 8.0 s | 8 |
 | 400 | 1,628,584 | 4,071 | 23.4 s | 8 |
 
-[Mock results and limits](docs/communication.md) for C1–C5. With single reviews, input per task fell to 2,726 at 46 and 2,329 at 400. In a separate scripted interface-change run, enabling updates reduced stale imports from 38 to zero and 392 to zero. This verifies delivery to later tasks. In [three small live runs](docs/communication.md#live-runs), a real model announced an interface change unprompted and the affected agents received it. Larger live swarms remain unmeasured. A running specialist can receive updates only between tool turns. Checkpoint overhead remains open.
+[Mock results and limits](docs/communication.md) for C1–C5. With single reviews, input per task is 3,462 at 46 and 2,669 at 400. It was 2,726 and 2,329 before leads and specialists [got more of the accepted work they build on](docs/communication.md#mock-measurements). In a separate scripted interface-change run, enabling updates reduced stale imports from 38 to zero and 392 to zero. This verifies delivery to later tasks. In [three small live runs](docs/communication.md#live-runs), a real model announced an interface change unprompted and the affected agents received it. Larger live swarms remain unmeasured. A running specialist can receive updates only between tool turns. Checkpoint overhead remains open.
 
 | Item | Status |
 |---|---|
@@ -174,16 +174,16 @@ Redaction is a safety net and will miss some secrets. Keep them out of workspace
 
 ## Efficiency
 
-Measured on a mock run with 8 teams, 46 tasks and 102 model calls. **The 10x gains are in the context returned to the calling agent and in disk writes.** We found no 10x gain in run time or model cost, because most of both is the models doing the work.
+Measured on a mock run with 8 teams, 46 tasks and 102 model calls, or 72 with batched reviews. The first three rows and the staffing row were measured again on 2026-12-25, except the earlier checkpoint size and staffing calls. **The 10x gains are in the context returned to the calling agent and in disk writes.** We found no 10x gain in run time or model cost, because most of both is the models doing the work.
 
 | Change | Before | After | Gain | Confidence | Status |
 |---|---:|---:|---:|---|---|
-| Return a summary and a link instead of the whole delivery | 43,567 tokens | 831 tokens | 52x | Measured | ✅ |
-| Save only what changed in each checkpoint | 89.85 MB written | 4.15 MB | 21.6x | [Measured with compact JSON](docs/checkpoints.md) | ✅ |
-| Batch up to four reviews per call | 46 review calls, 102 total | 16 review calls, 72 total | 25.2% less estimated total input | Mock benchmark, [small live check](docs/execution.md#live-check) | ✅ Default |
+| Return a summary and a link instead of the whole delivery | 27,004 tokens | 706 tokens | 38x | Measured | ✅ |
+| Save only what changed in each checkpoint | 89.85 MB written | 4.94 MB | 18x | [Measured with compact JSON](docs/checkpoints.md) | ✅ |
+| Batch up to four reviews per call | 46 review calls, 102 total | 16 review calls, 72 total | 12.6% less estimated total input, 18.7% at 400 tasks | Mock benchmark, [small live check](docs/execution.md#live-check) | ✅ Default |
 | Remove whitespace from JSON sent to models | 140,383 input tokens | about 135,000 | 1.04x | Measured | ✅ |
 | Page the log resource | 111,404 tokens | 1,000 to 3,000 a page | Depends on use | Estimated | ✅ |
-| [Staff the work, not the org chart](README.md#how-big-should-a-swarm-be) | 60 calls for a typo, 60 for a 60-file migration | 4 calls, 19 calls | 15x, 3.2x | Mock benchmark | ✅ |
+| [Staff the work, not the org chart](README.md#how-big-should-a-swarm-be) | 60 calls for a typo, 60 for a 60-file migration | 3 calls, 13 calls | 20x, 4.6x | Mock benchmark | ✅ |
 | Provider prompt caching | 47,970 repeated tokens | Depends on the provider | Unknown | Needs a live test | ⏭️ |
 
 These overlap, so they can't be multiplied together. The first saving applies only when the caller doesn't go on to read the full delivery.
@@ -192,8 +192,8 @@ Rules for this work:
 
 - Results keep their current default until a major version. Summary output starts as an option.
 - Checkpoints must still survive a crash at any point. Work that may already have been paid for is never silently repeated.
-- Reviews always see the full deliverable and its evidence. Batching starts as an option and must catch planted defects as well as single reviews do.
-- A benchmark in the repository checks tokens, calls and bytes, so gains don't quietly disappear.
+- Reviews always see the full deliverable and its evidence. Batching must catch planted defects as well as single reviews do.
+- A benchmark in the repository checks tokens, calls and bytes, so gains don't quietly disappear. CI fails when input per task moves more than 3% from the published figure at 46 or 100 tasks. The 400-task check is run by hand.
 
 ## Phase 3: Adaptive orchestration
 

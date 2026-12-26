@@ -709,11 +709,11 @@ Set `complexity`, `profile_hint`, `staffing` or `constraints.must_include_teams`
 
 | Request | Calls before | Calls now | Estimated input tokens before | Now |
 |---|---:|---:|---:|---:|
-| Fix a typo | 60 | 4 | 73,706 | 3,962 |
-| Add input validation | 51 | 4 | 62,200 | 3,953 |
-| Migrate 60 components | 60 | 13 | 73,517 | 13,547 |
-| Build a REST API | 51 | 25 | 62,194 | 41,555 |
-| Build a full-stack app | 60 | 31 | 73,486 | 53,274 |
+| Fix a typo | 60 | 3 | 73,706 | 2,847 |
+| Add input validation | 51 | 3 | 62,200 | 2,835 |
+| Migrate 60 components | 60 | 13 | 73,517 | 13,492 |
+| Build a REST API | 51 | 25 | 62,194 | 39,658 |
+| Build a full-stack app | 60 | 31 | 73,486 | 50,485 |
 
 When you drive the swarm yourself, `swarm_plan` takes the suggested plan with only `swarm_id`. Add `teams` to resize it, for example `[{ "team_id": "ui", "specialists": 4 }, { "team_id": "core", "after": ["ui"] }]`. A new ID copies the suggested team named in `like`, with its people, tool limits and gates. In an autonomous run, a team with `after` starts only when those teams' work is accepted, also during rework. If you dispatch tasks yourself, keep that order yourself.
 

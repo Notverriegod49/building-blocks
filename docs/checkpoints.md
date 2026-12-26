@@ -28,11 +28,11 @@ On Windows, replacing the file fails while another program has it open, so the w
 
 ## Mock benchmark
 
-Run `npm run bench:efficiency -- --large`. Bytes include full states and change records, but not the lock file. The test ceiling is 140,000 bytes per task.
+Run `npm run bench:efficiency -- --large`. The table shows single reviews. Bytes include full states and change records, but not the lock file. The test ceiling is 140,000 bytes per task.
 
 | Tasks | Written before | Written now |
 | ---: | ---: | ---: |
-| 46 | 89.9 MB | 4.2 MB |
-| 400 | 4,317 MB | 36.2 MB |
+| 46 | 89.9 MB | 4.9 MB |
+| 400 | 4,317 MB | 42.2 MB |
 
 Run time is about the same or slightly better. Saving is a small part of a real run, which mostly waits for models.

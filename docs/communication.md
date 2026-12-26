@@ -61,21 +61,23 @@ Use `limits.communication: false` to disable intents, peer updates and answer ca
 
 ## Mock measurements
 
-Run `npm run bench:efficiency -- --large` for single and batched reviews. The benchmark checks that 400 tasks use at most 10% more estimated input per task than 46. Values below use single reviews and serialized request characters divided by four, rounded to whole tokens. The first column of measurements comes from the original roadmap baseline. No model sent a peer update in this run.
+Run `npm run bench:efficiency -- --large` for single and batched reviews. The benchmark checks that 400 tasks use at most 10% more estimated input per task than 46. Values below use single reviews and serialized request characters divided by four, rounded to whole tokens. The first column of measurements comes from the original roadmap baseline, the next two from when communication was added, and "Now" from December 25, 2026. No model sent a peer update in this run.
 
-| Tasks | Original input/task | Short reviews only | Short reviews and communication | Calls |
-|---:|---:|---:|---:|---:|
-| 46 | 2,927 | 2,719 | 2,726 | 102 |
-| 400 | 4,071 | 2,324 | 2,329 | 810 |
+| Tasks | Original input/task | Short reviews only | Short reviews and communication | Now | Calls |
+|---:|---:|---:|---:|---:|---:|
+| 46 | 2,927 | 2,719 | 2,726 | 3,462 | 102 |
+| 400 | 4,071 | 2,324 | 2,329 | 2,669 | 810 |
+
+Most of the increase came when leads began to plan with the accepted work of the teams they build on, and specialists began to get the results their lead names for them. No benchmark shows yet whether that improves the work. Reviews are batched by default, which brings it to 3,026 at 46 tasks, 2,490 at 100 and 2,170 at 400.
 
 Run `npm run bench:efficiency -- --change` for a different workload. Each of eight teams has one producer and the rest depend on it. The mock producer changes the import path from v1 to v2 when it finishes. It returns the same module in both runs and announces the change only when enabled. Consumers choose v2 exactly when their team's marker is in their prompt. Reviews are scripted to accept either version. The run tests delivery to later tasks. It does not measure whether real models notice, communicate or fix a change.
 
 | Tasks | Dependents stale off / on | Input off | Input on | Extra input | Extra output | Calls each |
 |---:|---:|---:|---:|---:|---:|---:|
-| 46 | 38 / 0 | 110,090 | 123,455 | 13,365 | 132 | 102 |
-| 400 | 392 / 0 | 766,467 | 867,016 | 100,549 | 132 | 810 |
+| 46 | 38 / 0 | 94,851 | 108,216 | 13,365 | 132 | 102 |
+| 400 | 392 / 0 | 636,092 | 736,641 | 100,549 | 132 | 810 |
 
-Before messages got short IDs, one-line rows and shorter instructions, the extra input at 400 tasks was 137,198 tokens. It is now 27% lower, and the whole run uses 3% less.
+Before messages got short IDs, one-line rows and shorter instructions, the extra input at 400 tasks was 137,198 tokens. It is now 27% lower.
 
 ## Live runs
 
