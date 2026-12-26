@@ -188,7 +188,7 @@ export async function runOne(task: string, setup: Setup, entry: ModelEntry, caps
     const started = Date.now();
     const outcome = await (setup === "single" ? single : swarm)(root, request, entry, wrapped, commands, caps);
     const seconds = Math.round((Date.now() - started) / 1000);
-    if (!outcome.finished && usage.calls >= caps.calls) usage.capped = true;
+    if (!outcome.finished && !usage.blocked && usage.calls >= caps.calls) usage.capped = true;
     const hidden = await score(task, app);
     return { task, setup, status: usage.blocked ? "blocked" : "done", success: outcome.finished && hidden.total > 0 && hidden.passed === hidden.total,
       ...outcome, hidden, seconds, usage,
