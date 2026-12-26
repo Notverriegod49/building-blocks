@@ -24,7 +24,7 @@ function source(p) {
       const starts = i === 0 || p[i - 1] === "/";
       if (p[i + 1] === "*") {
         if (starts && p[i + 2] === "/") { out += "(?:[^/]+/)*"; i += 2; continue; }
-        if (starts && i + 2 === p.length) { out += "[^]+"; i++; continue; }
+        if (starts && i + 2 === p.length) { out += i ? "[^]+" : "[^]*"; i++; continue; }
         while (p[i + 1] === "*") i++;
       }
       out += "[^/]*";

@@ -4,6 +4,7 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 on("lru", "stored undefined counts as use", ({ LRU }) => { const c = new LRU(2).set("a", undefined).set("b", 1); c.get("a"); c.set("c", 1); eq(c.keys(), ["a", "c"]); });
 on("lru", "updating a full cache removes nothing", ({ LRU }) => { const c = new LRU(2).set("a", 1).set("b", 2).set("b", 3); eq([c.keys(), c.get("b"), c.size], [["a", "b"], 3, 2]); });
+on("lru", "updating counts as use", ({ LRU }) => { const c = new LRU(3).set("a", 1).set("b", 2).set("a", 3).set("c", 4); eq(c.keys(), ["b", "a", "c"]); });
 on("lru", "has and peek are not use", ({ LRU }) => { const c = new LRU(2).set("a", 1).set("b", 2); c.has("a"); c.peek("a"); c.set("c", 3); eq(c.keys(), ["b", "c"]); });
 for (const n of [0, -1, 1.5, NaN, "2", undefined]) on("lru", `capacity ${n}`, ({ LRU }) => throws(() => new LRU(n), "RangeError"));
 

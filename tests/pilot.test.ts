@@ -90,6 +90,21 @@ it("stops at the call and token limits and counts the run as a failure", async (
   assert.deepEqual([calls.usage.calls, tokens.usage.calls, tokens.usage.capped, tokens.status, tokens.success], [4, 3, true, "done", false]);
 });
 
+for (const setup of ["single", "swarm"] as const) it(`counts a ${setup} run that a limit stops after the solution was written as a failure`, async () => {
+  const full = await runOne("bugs", setup, entry, CAPS, solver("bugs"));
+  assert.equal(full.success, true, full.reason);
+  const r = await runOne("bugs", setup, entry, { ...CAPS, calls: full.usage.calls - 1 }, solver("bugs"));
+  assert.deepEqual([r.hidden.passed, r.finished, r.usage.capped, r.success], [r.hidden.total, false, true, false], r.reason);
+});
+
+it("lets a swarm use tokens up to the shared limit", async () => {
+  const full = await runOne("bugs", "swarm", entry, CAPS, solver("bugs"));
+  // Only the last call crosses this. The swarm's own budget would refuse that call.
+  const tokens = full.usage.input + full.usage.output - 100;
+  const r = await runOne("bugs", "swarm", entry, { ...CAPS, tokens }, solver("bugs"));
+  assert.equal(r.success, true, r.reason);
+});
+
 for (const setup of ["single", "swarm"] as const) it(`leaves a ${setup} run out when the plan's limit stops it`, async () => {
   let calls = 0;
   const r = await runOne("bugs", setup, entry, CAPS, new MockAdapter("mock", () => {
@@ -116,5 +131,5 @@ it("restores protected files and survives code that exits or fakes a result", as
 it("alternates which setup goes first and accepts only a Claude plan", () => {
   assert.deepEqual(plan(["a", "b"], ["single", "swarm"], 2).map(r => r.task + r.setup), ["asingle", "aswarm", "bswarm", "bsingle", "aswarm", "asingle", "bsingle", "bswarm"]);
   assert.equal(planSignIn('{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro"}'), "pro");
-  for (const s of ['{"loggedIn":false}', '{"loggedIn":true,"authMethod":"api_key"}', '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":null}', "Signed in"]) assert.throws(() => planSignIn(s));
+  for (const s of ['{"loggedIn":false}', '{"loggedIn":true,"authMethod":"api_key"}', '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":null}', '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":""}', "Signed in"]) assert.throws(() => planSignIn(s));
 });

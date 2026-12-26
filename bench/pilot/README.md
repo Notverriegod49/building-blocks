@@ -6,7 +6,7 @@ Three coding tasks that split into six independent modules each, which is the ki
 |---|---|---:|
 | `parsers` | Implement six small parsers from their specifications | 95 |
 | `migration` | Move six modules from a callback API to a promise API that also differs in paging, money, dates and missing records | 35 |
-| `bugs` | Find and fix the planted bugs in six modules | 63 |
+| `bugs` | Find and fix the planted bugs in six modules | 64 |
 
 **No live results yet.** The tests use mock models.
 
@@ -33,7 +33,9 @@ Agents write code and the test command runs it on your computer, without your AP
 
 Both setups get the same model, request, workspace tools, limits and basic test command, and at most three tries at passing it. The single agent works in one conversation. The swarm is an autonomous `code_change` run with the server's default staffing and reviews. Combined code review is off, as it is by default.
 
-A run succeeds when every hidden case passes. Agents never see the hidden tests, but every case follows from the comments, `client.mjs` or the old code. Runs that hit a limit count as failures. The result file also has the share of cases passed, tokens, calls, time and the final code.
+The single agent keeps its conversation when a failed call is retried. A swarm specialist starts its task again.
+
+A run succeeds when it finishes and every hidden case passes. For the swarm, finishing means it delivered. Agents never see the hidden tests, but every case follows from the comments, `client.mjs` or the old code. A run that a limit stops before it finishes counts as a failure, even if its code is right. The result file also has the share of cases passed, tokens, calls, time and the final code.
 
 ## Limits
 
