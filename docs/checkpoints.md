@@ -28,7 +28,7 @@ On Windows, replacing the file fails while another program has it open, so the w
 
 ## Mock benchmark
 
-Run `npm run bench:efficiency -- --large`. Bytes include full states and change records, but not the lock file. The test ceiling is 140,000 bytes per task.
+Run `npm run bench:efficiency -- --large`. The table shows single reviews. Bytes include full states and change records, but not the lock file. The test ceiling is 140,000 bytes per task.
 
 | Tasks | Written before | Written now |
 | ---: | ---: | ---: |

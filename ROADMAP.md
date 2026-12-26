@@ -174,7 +174,7 @@ Redaction is a safety net and will miss some secrets. Keep them out of workspace
 
 ## Efficiency
 
-Measured on a mock run with 8 teams, 46 tasks and 102 model calls, or 72 with batched reviews. The first three rows were measured again on 2026-12-25, except the checkpoint size before the change. **The 10x gains are in the context returned to the calling agent and in disk writes.** We found no 10x gain in run time or model cost, because most of both is the models doing the work.
+Measured on a mock run with 8 teams, 46 tasks and 102 model calls, or 72 with batched reviews. The first three rows and the staffing row were measured again on 2026-12-25, except the earlier checkpoint size and staffing calls. **The 10x gains are in the context returned to the calling agent and in disk writes.** We found no 10x gain in run time or model cost, because most of both is the models doing the work.
 
 | Change | Before | After | Gain | Confidence | Status |
 |---|---:|---:|---:|---|---|
