@@ -32,7 +32,7 @@ Run `npm run bench:efficiency -- --large`. Bytes include full states and change 
 
 | Tasks | Written before | Written now |
 | ---: | ---: | ---: |
-| 46 | 89.9 MB | 4.2 MB |
-| 400 | 4,317 MB | 36.2 MB |
+| 46 | 89.9 MB | 4.9 MB |
+| 400 | 4,317 MB | 42.2 MB |
 
 Run time is about the same or slightly better. Saving is a small part of a real run, which mostly waits for models.
