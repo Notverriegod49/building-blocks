@@ -6,6 +6,7 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ### Added
 
+- A [pilot benchmark](bench/pilot/README.md) compares one agent with a swarm on three coding tasks with hidden tests, through your own Claude Code sign-in.
 - CI checks the [estimated input tokens per task](docs/communication.md#mock-measurements) of the mock benchmark. The published efficiency figures were out of date and have been measured again.
 - A [stop-before-merge](skills/stop-before-merge/SKILL.md) skill makes agents check what really ran, report it and wait for the user's yes right before any merge.
 - Agents are [rewarded for short messages](docs/communication.md#short-messages) with a larger allowance. Refused messages, and ones the team lead finds useless while reviewing, cost extra.
