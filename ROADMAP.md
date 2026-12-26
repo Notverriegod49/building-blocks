@@ -221,7 +221,7 @@ Rules for this work:
 
 - 5.1 OpenTelemetry traces, real price tables, and cost by team in the viewer
 - 5.2 Record and replay model calls, and compare two runs
-- 5.3 A benchmark with known answers: bug fixes, small features, ports, research and data tasks
+- 5.3 A benchmark with known answers: bug fixes, small features, ports, research and data tasks. A [pilot](bench/pilot/README.md) compares one agent with a swarm on three coding tasks. No live results yet.
 - 5.4 Regression tests for prompts and profiles
 
 **Done when** every release ships with a benchmark report. The first small benchmark should come early, because it decides whether batched reviews and phase 3 features are worth having.
