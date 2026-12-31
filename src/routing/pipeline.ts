@@ -743,6 +743,8 @@ export interface PipelineCallbacks {
   fallbackOnInvalid?: boolean;
   onEvent?: (type: string, payload: Record<string, unknown>) => void;
   onLog?: (entry: CallLogEntry) => void;
+  /** For the viewer only. Undefined when the call has ended. */
+  onActivity?: (state?: "waiting" | "thinking" | "retrying") => void;
   onFallback?: (info: { from: string; to: string; reason: string; agent_id: string; task_id?: string }) => void;
   onBudgetThreshold?: (level: 80 | 95, snapshot: BudgetSnapshot) => void;
   resetTools?: () => Promise<void>;
@@ -906,9 +908,10 @@ export class CallPipeline {
       outerLocks.push({ key: `swarm:${opts.swarm_id}:specialists`, max: limits.max_concurrent_specialists });
     }
 
+    const active = (state?: "waiting" | "thinking" | "retrying") => opts.callbacks?.onActivity?.(state);
     return this.scheduler.runWithLocks(
       outerLocks,
-      async () => {
+      async () => { try {
         const excluded = new Set<string>();
         // One logical integration decision spans repair, retries and fallback.
         const decision = { reworkRequired: false };
@@ -1011,6 +1014,7 @@ export class CallPipeline {
               timeout_ms: limits.timeout_seconds_per_task * 1000,
               abort: abortSignal,
               trace_id: traceId,
+              onActivity: active,
               onStreamProgress: (chunks, bytes) => callbacks?.onEvent?.("model_stream_progress", {
                 trace_id: traceId, agent_id: agent.agent_id, task_id: opts.task_id, attempt, chunks, bytes,
               }),
@@ -1024,6 +1028,7 @@ export class CallPipeline {
               provider: entry.provider,
               attempt,
             });
+            active("waiting");
 
             try {
               // Provider/model caps come from per-swarm config, so the locks
@@ -1036,8 +1041,10 @@ export class CallPipeline {
                   { key: `provider:${opts.swarm_id}:${entry.provider}`, max: config.budgets?.per_provider?.[entry.provider]?.max_concurrent },
                   { key: `model:${opts.swarm_id}:${alias}`, max: entry.limits?.max_concurrent },
                 ],
-                async () =>
-                  this.runWithStrategiesAndTools(adaptedReq, entry, caps, adapter.complete.bind(adapter), ctx, limits, accounting, decision),
+                async () => {
+                  active("thinking");
+                  return this.runWithStrategiesAndTools(adaptedReq, entry, caps, adapter.complete.bind(adapter), ctx, limits, accounting, decision);
+                },
                 { abort: abortSignal }
               );
 
@@ -1166,6 +1173,7 @@ export class CallPipeline {
 
               if (attempt < retryPolicy.max_attempts_per_model && retryPolicy.retry_on.includes(norm.code) && !ctx.abort.aborted) {
                 const delay = norm.retry_after_ms ?? retryPolicy.backoff_ms[attempt - 1] ?? 500;
+                active("retrying");
                 await sleep(Math.min(delay, 10000), ctx.abort);
                 continue;
               }
@@ -1179,7 +1187,7 @@ export class CallPipeline {
             continue;
           }
         }
-      },
+      } finally { active(); } },
       { abort: abortSignal }
     );
   }

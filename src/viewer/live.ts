@@ -7,6 +7,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { redactData, redactSecrets } from "../security.js";
 import type { SwarmRecord } from "../types.js";
+import type { Activities } from "../swarm/activity.js";
+import { DeltaRecord } from "./delta.js";
 import { panelRecord } from "./panel.js";
 import { processView } from "./process.js";
 
@@ -25,11 +27,15 @@ export interface LiveViewerOptions {
 interface Swarms {
   getSwarm(id: string): SwarmRecord;
   listSwarms(): string[];
+  /** What agents are doing right now, for swarms that run in this process. */
+  activities?(id: string): Activities | undefined;
 }
 
 /** Same depth from src/viewer and dist/viewer. */
 const PAGE = fileURLToPath(new URL("../../viewer/index.html", import.meta.url));
-const MIN_PUSH_MS = 1000;
+const MIN_PUSH_MS = 250;
+/** Records kept for comparison. Pages and panels follow one swarm each, so older ones are rarely needed again. */
+const MAX_RECORDS = 4;
 /** A new page needs a moment to connect. Don't open a second one meanwhile. */
 const OPENING_MS = 15_000;
 const TITLE_CHARS = 120;
@@ -67,7 +73,7 @@ export function openInBrowser(url: string, log: (message: string) => void = () =
 }
 
 /** What the page shows, redacted. Leaves out the fields for prompts, reference texts and deliverables. Agents can still quote them in messages. */
-export function viewerRecord(sw: SwarmRecord): unknown {
+export function viewerRecord(sw: SwarmRecord, activities?: Activities): unknown {
   const agent = <T extends { system_prompt?: string; review_prompt?: string }>(a: T | undefined) =>
     a && { ...a, system_prompt: undefined, review_prompt: undefined };
   const each = <T, R>(items: Record<string, T> | undefined, map: (item: T) => R) =>
@@ -113,9 +119,14 @@ export function viewerRecord(sw: SwarmRecord): unknown {
       issues: blackboard.issues,
       messages: blackboard.messages,
     },
-    events: sw.events,
+    // The tool log says more about each call than its event does.
+    events: sw.tool_log?.length ? sw.events.filter(event => event.type !== "tool_called") : sw.events,
     call_logs: sw.call_logs,
-    process: processView(sw),
+    // Which file, search or command, but never what was read, written or printed.
+    tool_log: sw.tool_log?.map(({ detail, ...entry }) => ({ ...entry, detail: {
+      path: detail?.path, query: detail?.query, command: detail?.command, exit_code: detail?.exit_code, given: detail?.given,
+    } })),
+    process: processView(sw, activities),
     final: final && {
       status: final.status,
       gate_results: final.gate_results,
@@ -145,7 +156,8 @@ export class LiveViewer {
   /** Swarm ID to the number of its latest change. Numbers never repeat, even if an ID comes back. */
   private readonly versions = new Map<string, number>();
   private revision = 0;
-  private readonly cache = new Map<string, { version: number; body: string }>();
+  /** What was last sent for each swarm, to pages and to panels. */
+  private readonly sent = { page: new Map<string, DeltaRecord>(), panel: new Map<string, DeltaRecord>() };
   private readonly pages = new Set<http.ServerResponse>();
   /** Pages that missed a push because they were still receiving an earlier one. */
   private readonly behind = new Set<http.ServerResponse>();
@@ -180,13 +192,18 @@ export class LiveViewer {
     return this.listening;
   }
 
-  /** The chat panel's view of a swarm, or only its version if that is still `since`. */
-  async panel(id: string, since: number): Promise<object> {
+  /** The chat panel's view of a swarm, or only its version if that is still `since`. "d12" asks for the changes after version 12. */
+  async panel(id: string, asked: string | number): Promise<object> {
+    const delta = String(asked).startsWith("d"), since = Number(delta ? String(asked).slice(1) : asked);
     const version = this.versions.get(id);
     if (version === undefined || !this.swarms.listSwarms().includes(id)) throw new Error("This swarm is not in this session.");
     this.panels.set(id, performance.now());
     if (version === since) return { version };
-    return { version, viewer_url: await this.listening, run: panelRecord(this.swarms.getSwarm(id)) };
+    const viewer_url = await this.listening;
+    const record = this.latest("panel", id);
+    if (!record) throw new Error("This swarm is not in this session.");
+    return { version: record.current, viewer_url, ...(delta && since >= 0 && since <= record.current
+      ? { patch: JSON.parse(record.since(since)) } : { run: JSON.parse(record.full()) }) };
   }
 
   close(): void {
@@ -196,7 +213,8 @@ export class LiveViewer {
     this.pages.clear();
     this.server?.close();
     this.server?.closeAllConnections();
-    this.cache.clear();
+    this.sent.page.clear();
+    this.sent.panel.clear();
   }
 
   private async show(id: string): Promise<void> {
@@ -279,7 +297,7 @@ export class LiveViewer {
       return;
     }
     if (route === "run") {
-      const body = this.record(url.searchParams.get("id") ?? "");
+      const body = this.record(url.searchParams.get("id") ?? "", url.searchParams.get("since"));
       return void (body === undefined ? send(404, "text/plain", "Not found") : send(200, "application/json", body));
     }
     send(404, "text/plain", "Not found");
@@ -290,24 +308,34 @@ export class LiveViewer {
     return given.length === expected.length && crypto.timingSafeEqual(given, expected);
   }
 
-  private record(id: string): string | undefined {
+  /** The whole record, or only what changed after the version that the page has. */
+  private record(id: string, asked: string | null): string | undefined {
+    const record = this.latest("page", id);
+    if (!record) return undefined;
+    const since = asked === null ? NaN : Number(asked), version = record.current;
+    return since >= 0 && since <= version
+      ? `{"version":${version},"patch":${record.since(since)}}` : `{"version":${version},"run":${record.full()}}`;
+  }
+
+  private latest(kind: "page" | "panel", id: string): DeltaRecord | undefined {
     const version = this.versions.get(id);
     if (version === undefined || !this.swarms.listSwarms().includes(id)) return undefined;
-    const cached = this.cache.get(id);
-    if (cached?.version === version) return cached.body;
-    const start = performance.now();
-    const body = JSON.stringify({ version, run: viewerRecord(this.swarms.getSwarm(id)) });
-    this.buildMs = performance.now() - start;
-    // Pages follow one swarm, so older bodies are rarely needed again.
-    this.cache.clear();
-    this.cache.set(id, { version, body });
-    return body;
+    const kept = this.sent[kind], record = kept.get(id) ?? new DeltaRecord();
+    if (record.current !== version) {
+      const start = performance.now();
+      record.update(version, (kind === "page" ? viewerRecord : panelRecord)(this.swarms.getSwarm(id), this.swarms.activities?.(id)));
+      if (kind === "page") this.buildMs = performance.now() - start;
+    }
+    kept.delete(id);
+    kept.set(id, record);
+    if (kept.size > MAX_RECORDS) kept.delete(kept.keys().next().value!);
+    return record;
   }
 
   /** Forgets swarms that the coordinator has dropped. */
   private prune(): void {
     const known = new Set(this.swarms.listSwarms());
-    for (const id of this.versions.keys()) if (!known.has(id)) { this.versions.delete(id); this.cache.delete(id); this.panels.delete(id); }
+    for (const id of this.versions.keys()) if (!known.has(id)) { this.versions.delete(id); this.sent.page.delete(id); this.sent.panel.delete(id); this.panels.delete(id); }
   }
 
   /** Newest last, as a server-sent event. */
@@ -320,7 +348,7 @@ export class LiveViewer {
     return `data: ${JSON.stringify(items)}\n\n`;
   }
 
-  /** At most one push a second, and less often when records are slow to build. */
+  /** At most four pushes a second, and fewer when records are slow to build. */
   private schedule(): void {
     if (this.timer || !this.pages.size) return;
     this.timer = setTimeout(() => {

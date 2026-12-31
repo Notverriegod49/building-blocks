@@ -1,7 +1,12 @@
 import { replayCheckpoint } from "../src/swarm/checkpoint-replay.ts";
 import { processView } from "../src/viewer/process.ts";
+import { applyPatch } from "../src/viewer/delta.ts";
 import { xl, advance } from "./xl.js";
-import { overview } from "./overview.js";
+import { overview, stepLine } from "./overview.js";
+import { morph, morphList } from "./morph.js";
+import { flights } from "./flights.js";
+import { lanes, timelineView } from "./lanes.js";
+import { liveStep, loggedStep } from "./steps.js";
 import {
   createElement,
   Blocks,
@@ -70,9 +75,10 @@ document.body.innerHTML = `
 <div id="process"></div>
 <div id="menu" hidden><button id="xl">Kira · XL production</button><button id="sample">${icon(Workflow)} Kira · Character design</button><button id="file">${icon(FileJson)} Open checkpoint…</button></div>
 <input hidden type="file" accept=".json" id="input">
-<main><section><nav><button id="work">Work</button><button id="map">Graph</button><button id="obs">Run</button></nav><div id="board"></div>
+<main><section><nav><button id="work">Work</button><button id="map">Graph</button><button id="time">Timeline</button><button id="obs">Run</button></nav><div id="board"><div id="summary"></div><div class="teams"></div></div>
 <div id="runview"></div>
-<div id="canvas"><div id="world"><svg id="links" width="1" height="1"></svg><div id="cards"></div></div></div>
+<div id="lanes"></div>
+<div id="canvas"><div id="world"><svg id="links" width="1" height="1"></svg><div id="cards"></div><svg id="flights" width="1" height="1"></svg></div></div>
 <button id="stats" title="Find agents and providers"></button><div id="finder" hidden><label>${icon(Search)}<input id="find" placeholder="Find agent, team or provider"></label><div id="results"></div></div>
 <div id="tools">${button("minus", Minus, "Zoom out")}<button id="percent" title="Actual size"></button>${button("plus", Plus, "Zoom in")}<span class="divider"></span>${button("fit", Maximize, "Fit graph")}${button("reset", RotateCcw, "Reset layout")}</div>
 <div id="hint">Drag to pan · Scroll to zoom</div>
@@ -140,24 +146,35 @@ const W = 266,
   H = 136;
 function showBoard(on) {
   picked = true;
-  document.body.classList.remove("obsview");
+  document.body.classList.remove("obsview", "timeview");
   document.body.classList.toggle("overview", on);
   if (!on && !manual) fit();
 }
 const runIcons = { Activity, Cpu, Gauge, Mail, ClipboardCheck, ShieldCheck, ShieldAlert, Info };
 function renderRun() {
   if (data?.obs)
-    $("#runview").innerHTML = runView(data.obs, { esc, icon, icons: runIcons });
+    morph($("#runview"), runView(data.obs, { esc, icon, icons: runIcons }));
 }
 function showRun() {
   picked = true;
-  document.body.classList.remove("overview");
+  document.body.classList.remove("overview", "timeview");
   document.body.classList.add("obsview");
   renderRun();
+}
+const timeline = timelineView($("#lanes"), { select });
+function renderTime() {
+  if (data && document.body.classList.contains("timeview")) timeline.update(lanes(run, data.nodes, data.process));
+}
+function showTime() {
+  picked = true;
+  document.body.classList.remove("overview", "obsview");
+  document.body.classList.add("timeview");
+  renderTime();
 }
 $("#work").onclick = () => showBoard(true);
 $("#map").onclick = () => showBoard(false);
 $("#obs").onclick = showRun;
+$("#time").onclick = showTime;
 $("#board").onclick = (e) => {
   const jump = e.target.closest("[data-jump]");
   const row = e.target.closest("[data-agent]");
@@ -168,40 +185,47 @@ $("#board").onclick = (e) => {
   } else if (row) select(data.nodes[row.dataset.agent].id);
 };
 function drawBoard() {
-  $("#board").innerHTML = overview(
-    data,
-    esc,
-    provider,
-    status,
-    icon,
-    Workflow,
-    Network,
-  );
+  const { summary, teams } = overview(data, esc, provider, status, icon, Workflow, Network);
+  morph($("#summary"), summary);
+  morphList($("#board .teams"), teams);
 }
 function cards() {
   showStrip($("#process"), data.process);
   drawBoard();
-  $("#cards").innerHTML =
-    data.nodes
+  morphList($("#cards"), [
+    ...data.nodes
       .map(
-        (n, i) => `
- <button class="node" data-i="${i}" style="--c:${n.color};left:${n.x}px;top:${n.y}px" title="${esc(n.title)} · ${esc(n.work)}">
+        (n, i) => [n.id, `<button class="node is-${n.state.tone}${n.live || (n.tier === 3 && n.state.tone === "review") ? " busy" : ""}" data-i="${i}" style="--c:${n.color};left:${n.x}px;top:${n.y}px" title="${esc(n.title)} · ${esc(n.work)}">
  ${n.tier ? '<i class="port left"></i>' : ""}
  <div class="title"><span class="avatar">${icon(n.tier === 0 ? Workflow : n.tier === 3 ? ClipboardCheck : (run === demo && icons[n.id]) || (n.tier === 1 ? Users : Bot), 20)}</span><b>${name(n.id)}</b></div>
- <div class="workline">${esc(n.work)}</div><div class="meta">${provider(n)}${status(n)}</div>
- ${n.tier < 2 ? '<i class="port right"></i>' : ""}</button>`,
-      )
-      .join("") +
-    [Network, Users, Bot, ClipboardCheck]
+ <div class="workline">${stepLine(n, esc)}${esc(n.work)}</div><div class="meta">${provider(n)}${status(n)}</div>
+ ${n.tier < 2 ? '<i class="port right"></i>' : ""}</button>`],
+      ),
+    ...[Network, Users, Bot, ClipboardCheck]
       .slice(0, Math.max(...data.nodes.map((n) => n.tier)) > 2 ? 4 : 3)
       .map(
         (ico, i) =>
-          `<div class="tier" style="left:${i * 398}px">${icon(ico, 16)}${["Orchestrator", "Team leads", "Specialists", "Reviews and checks"][i]} <span>${data.nodes.filter((n) => n.tier === i).length}</span></div>`,
-      )
-      .join("");
-  $("#stats").innerHTML =
-    `${icon(Network)} ${data.nodes.filter((n) => n.tier < 3).length} agents <em>·</em> ${Object.keys(run.teams).length} teams <em>·</em> ${new Set(data.nodes.map((n) => n.provider).filter(Boolean)).size} providers${data.obs?.usage.calls ? ` <em>·</em> ${data.obs.usage.calls} recorded calls` : ""} ${icon(ChevronDown, 14)}`;
-  links();
+          ["tier:" + i, `<div class="tier" style="left:${data.nodes.find((n) => n.tier === i)?.x ?? i * 398}px">${icon(ico, 16)}${["Orchestrator", "Team leads", "Specialists", "Reviews and checks"][i]} <span>${data.nodes.filter((n) => n.tier === i).length}</span></div>`],
+      ),
+  ]);
+  morph($("#stats"), `${icon(Network)} ${data.nodes.filter((n) => n.tier < 3).length} agents <em>·</em> ${Object.keys(run.teams).length} teams <em>·</em> ${new Set(data.nodes.map((n) => n.provider).filter(Boolean)).size} providers${data.obs?.usage.calls ? ` <em>·</em> ${data.obs.usage.calls} recorded calls` : ""} ${icon(ChevronDown, 14)}`);
+}
+/** The line between two cards. */
+function wire(a, b) {
+  const forward = a.x <= b.x,
+    same = a.x === b.x;
+  const ax = a.x + (forward ? W : 0),
+    bx = b.x + (forward && !same ? 0 : W),
+    ay = a.y + H / 2,
+    by = b.y + H / 2;
+  const bend = Math.max(54, Math.abs(ax - bx) * 0.54) * (forward ? 1 : -1);
+  return { d: `M${ax} ${ay} C${ax + bend} ${ay},${bx + (same ? bend : -bend)} ${by},${bx} ${by}`, bx, by, direction: forward && !same ? 1 : -1 };
+}
+const flying = flights($("#flights"));
+function fly() {
+  const nodes = new Map(data.nodes.map((n) => [n.id, n]));
+  const graphShown = !document.hidden && !paused && !["overview", "obsview", "timeview"].some((c) => document.body.classList.contains(c));
+  flying.show(data.events, (from, to) => nodes.has(from) && nodes.has(to) && wire(nodes.get(from), nodes.get(to)).d, graphShown);
 }
 
 function listing() {
@@ -262,32 +286,25 @@ function links() {
     )
   )
     paths.push(current);
-  $("#links").innerHTML = paths
+  const nodes = new Map(data.nodes.map((n) => [n.id, n]));
+  morph($("#links"), `<svg overflow="visible">` + paths
     .map((p) => {
-      let a = byId(p.from),
-        b = byId(p.to);
+      let a = nodes.get(p.from),
+        b = nodes.get(p.to);
       if (!a || !b || a === b) return "";
       const hot =
         current &&
         [a.id, b.id].includes(current.from) &&
         [a.id, b.id].includes(current.to);
       if (hot && a.id !== current.from) [a, b] = [b, a];
-      const forward = a.x <= b.x,
-        same = a.x === b.x;
-      const ax = a.x + (forward ? W : 0),
-        bx = b.x + (forward && !same ? 0 : W),
-        ay = a.y + H / 2,
-        by = b.y + H / 2;
-      const bend = Math.max(54, Math.abs(ax - bx) * 0.54) * (forward ? 1 : -1);
-      const d = `M${ax} ${ay} C${ax + bend} ${ay},${bx + (same ? bend : -bend)} ${by},${bx} ${by}`;
+      const { d, bx, by, direction } = wire(a, b);
       const c = p.color || a.color;
-      const direction = forward && !same ? 1 : -1;
       const arrow = hot
         ? `<path d="M${bx - direction * 20} ${by - 5} l${direction * 10} 5 l${-direction * 10} 5Z" fill="${c}"/>`
         : "";
       return `${arrow}<path d="${d}" fill="none" stroke="${c}" stroke-width="${hot ? 3 : 2}" opacity="${hot ? 1 : 0.64}"/>${hot && !paused ? `<circle r="5" fill="white" style="filter:drop-shadow(0 0 5px ${c})"><animateMotion dur="1.6s" repeatCount="indefinite" path="${d}"/></circle>` : ""}`;
     })
-    .join("");
+    .join("") + "</svg>");
   document.querySelectorAll(".node").forEach((el, i) => {
     const id = data.nodes[i].id;
     el.classList.toggle("chosen", selected === id);
@@ -299,6 +316,9 @@ function links() {
 }
 function transform() {
   world.style.transform = `translate(${x}px,${y}px) scale(${scale})`;
+  // Small cards show less, in larger type.
+  world.classList.toggle("far", scale < 0.5);
+  world.style.setProperty("--dot", Math.min(4, 1 / scale));
   canvas.style.backgroundPosition = x + "px " + y + "px";
   canvas.style.backgroundSize = 24 * scale + "px " + 24 * scale + "px";
   $("#percent").textContent = Math.round(scale * 100) + "%";
@@ -329,10 +349,18 @@ function zoom(f, cx = canvas.clientWidth / 2, cy = canvas.clientHeight / 2) {
 function details() {
   const n = byId(selected);
   const calls = data.obs?.byAgent[selected];
-  $("#detail").innerHTML = n
-    ? n.tier === 3 ? reviewInfo(n) : `<div class="info"><button id="clear" title="Clear selection">${icon(X)}</button><b style="color:${n.color}">${name(n.id)}</b><p>${esc(n.team || "Swarm")} · ${esc(n.provider)} / ${esc(n.model)}</p>${esc(n.detail)}${n.jobs.map((t) => `<p>${esc(lifecycle(t.status).label)} · ${esc(t.spec.objective)}</p>`).join("")}<p class="ev">${calls ? `${calls.calls} recorded model call${calls.calls === 1 ? "" : "s"} · ${calls.total_tokens} tokens · ${calls.errors} error${calls.errors === 1 ? "" : "s"}` : "No recorded model calls"}${data.obs?.simulated ? " · simulated demo" : ""}</p></div>`
-    : "";
-  if (n) $("#clear").onclick = () => select(null);
+  morph($("#detail"), n
+    ? n.tier === 3 ? reviewInfo(n) : `<div class="info"><button id="clear" title="Clear selection">${icon(X)}</button><b style="color:${n.color}">${name(n.id)}</b><p>${esc(n.team || "Swarm")} · ${esc(n.provider)} / ${esc(n.model)}</p>${esc(n.detail)}${liveStep(n.live) ? `<p class="now-step">${stepLine(n, esc)}</p>` : ""}${n.jobs.map((t) => `<p>${esc(lifecycle(t.status).label)} · ${esc(t.spec.objective)}</p>`).join("")}<p class="ev">${calls ? `${calls.calls} recorded model call${calls.calls === 1 ? "" : "s"} · ${calls.total_tokens} tokens · ${calls.errors} error${calls.errors === 1 ? "" : "s"}` : "No recorded model calls"}${data.obs?.simulated ? " · simulated demo" : ""}</p>${steps(n)}</div>`
+    : "");
+  tickTimes($("#detail"));
+}
+$("#detail").onclick = (e) => e.target.closest("#clear") && select(null);
+/** The newest tool calls of an agent. */
+function steps(n) {
+  const mine = (run.tool_log || []).filter((t) => t.agent_id === n.id && !t.detail?.given);
+  return !mine.length ? "" : `<p class="subhead">${mine.length} step${mine.length === 1 ? "" : "s"}</p><ol class="steps">${mine.slice(-12).reverse()
+    .map((t) => `<li class="${t.ok ? "" : "fix"}"><span>${esc(loggedStep(t))}${t.ok ? "" : " · failed"}</span><small>${esc(t.duration_ms >= 1000 ? `${(t.duration_ms / 1000).toFixed(1)} s` : `${t.duration_ms ?? "?"} ms`)}</small></li>`)
+    .join("")}</ol>`;
 }
 /** What a reviewer has read, and what it found. */
 function reviewInfo(n) {
@@ -346,11 +374,16 @@ function reviewInfo(n) {
     .join("")}</div>`;
 }
 let filter = "all";
+// Thousands of rows would make every update slow. The rest is one click away.
+const PAGE = 150;
+let most = PAGE,
+  shownEvents = new Map();
 const KINDS = [
   ["all", "All"],
   ["message", "Messages"],
   ["task", "Tasks"],
   ["review", "Reviews"],
+  ["tool", "Steps"],
   ["call", "Calls"],
   ["gate", "Gates"],
   ["system", "System"],
@@ -358,15 +391,16 @@ const KINDS = [
 function renderFilters() {
   const counts = {};
   for (const e of data.events) counts[e.kind] = (counts[e.kind] || 0) + 1;
-  $("#filters").innerHTML = KINDS.map(
+  morph($("#filters"), KINDS.map(
     ([k, label]) =>
       `<button data-kind="${k}" class="${filter === k ? "on" : ""}" aria-pressed="${filter === k}">${label}${k === "all" ? ` <b>${data.events.length}</b>` : counts[k] ? ` <b>${counts[k]}</b>` : ""}</button>`,
-  ).join("");
+  ).join(""));
 }
 $("#filters").onclick = (e) => {
   const b = e.target.closest("[data-kind]");
   if (!b) return;
   filter = b.dataset.kind;
+  most = PAGE;
   renderFilters();
   feed();
 };
@@ -380,28 +414,34 @@ function route(e) {
 }
 function feed() {
   const query = $("#search").value.toLowerCase();
-  $("#feed").innerHTML =
-    data.events
-      .map((e, i) => {
-        if (filter !== "all" && e.kind !== filter) return "";
-        if (selected && ![e.from, e.to].includes(selected)) return "";
-        if (
-          ![e.text, e.type, byId(e.from)?.title, byId(e.to)?.title, e.to, JSON.stringify(e.evidence ?? "")]
+  const matching = data.events.filter((e) =>
+        (filter === "all" || e.kind === filter) &&
+        (!selected || e.from === selected || e.to === selected) &&
+        (!query ||
+          [e.text, e.type, byId(e.from)?.title, byId(e.to)?.title, e.to, JSON.stringify(e.evidence ?? "")]
             .join(" ")
             .toLowerCase()
-            .includes(query)
-        )
-          return "";
+            .includes(query)));
+  shownEvents = new Map();
+  const rows = matching.slice(0, most).map((e) => {
         const t = Date.parse(e.time);
-        return `<button class="event ${e === current ? "hot" : ""}" data-event="${i}" style="--c:${color(e.from)}"><div class="time">${Number.isNaN(t) ? "no timestamp" : new Date(t).toLocaleTimeString("en-GB")} <span>${esc(e.type)}</span></div><div class="route">${route(e)}</div><div class="message">${esc(e.text)}</div>${evidenceLine(e, esc)}</button>`;
-      })
-      .join("") || "<p>No matching activity</p>";
+        // The same event keeps its element while newer ones push it down.
+        // Parsing HTML changes these characters, and the key has to come back the same.
+        let key = `${e.type}|${e.time}|${e.from}|${e.to}|${e.text}`.replace(/\r\n?|\0/g, "\n");
+        while (shownEvents.has(key)) key += "+";
+        shownEvents.set(key, e);
+        return [key, `<button class="event ${e === current ? "hot" : ""}" data-event="${esc(key)}" style="--c:${color(e.from)}"><div class="time">${Number.isNaN(t) ? "no timestamp" : new Date(t).toLocaleTimeString("en-GB")} <span>${esc(e.type)}</span></div><div class="route">${route(e)}</div><div class="message">${esc(e.text)}</div>${evidenceLine(e, esc)}</button>`];
+      });
+  if (!rows.length) rows.push(["none", "<p>No matching activity</p>"]);
+  if (matching.length > most) rows.push(["more", `<button id="more">Show older activity (${matching.length - most})</button>`]);
+  morphList($("#feed"), rows);
 }
 function select(id) {
   selected = id;
   current = id
     ? data.events.find((e) => [e.from, e.to].includes(id))
     : data.events[0];
+  timeline.choose(id);
   details();
   feed();
   links();
@@ -409,9 +449,13 @@ function select(id) {
   document.body.classList.remove("hide");
 }
 $("#feed").onclick = (e) => {
-  const el = e.target.closest(".event");
-  if (!el) return;
-  current = data.events[el.dataset.event];
+  if (e.target.closest("#more")) {
+    most += PAGE * 4;
+    return feed();
+  }
+  const picked = shownEvents.get(e.target.closest(".event")?.dataset.event);
+  if (!picked) return;
+  current = picked;
   if (!paused) setPaused(true);
   showBoard(false);
   if (scale < 0.6 || manual)
@@ -461,15 +505,21 @@ canvas.onpointermove = (e) => {
     transform();
   }
 };
+function drop() {
+  // Dragging moved the card itself. Drawing it there lets a reset move it back.
+  const moved = drag?.moved && drag.n;
+  drag = null;
+  if (moved) {
+    cards();
+    links(); // Marks the chosen card again.
+  }
+  if (live) sync();
+}
 canvas.onpointerup = () => {
   if (drag && !drag.moved) select(drag.n?.id);
-  drag = null;
-  if (live) sync();
+  drop();
 };
-canvas.onpointercancel = () => {
-  drag = null;
-  if (live) sync();
-};
+canvas.onpointercancel = drop;
 $("#cards").onclick = (e) => {
   if (e.detail === 0)
     select(data.nodes[e.target.closest(".node").dataset.i].id);
@@ -499,6 +549,7 @@ function setPaused(value) {
           ? liveState()
           : "Snapshot";
   document.body.classList.toggle("paused", paused);
+  timeline.pause(value);
   links();
 }
 $("#pause").onclick = () => {
@@ -506,9 +557,8 @@ $("#pause").onclick = () => {
   if (live) sync();
 };
 function showBoardOnLoad(parsed) {
-  if (document.body.classList.contains("obsview") || picked) return;
+  if (["obsview", "timeview"].some((c) => document.body.classList.contains(c)) || picked) return;
   document.body.classList.toggle("overview", parsed.nodes.length > 14);
-  $("#board").scrollTop = 0;
 }
 function load(next, update = false) {
   const parsed = graph(next);
@@ -525,10 +575,13 @@ function load(next, update = false) {
   } else {
     picked = false;
     selected = null;
+    most = PAGE;
+    flying.reset();
     $("#search").value = "";
   }
-  const scroll = update ? $("#board").scrollTop : 0;
-  if (run !== next) showBoardOnLoad(parsed);
+  // A swarm that grows moves to the Work view, unless the reader picked one.
+  showBoardOnLoad(parsed);
+  if (!update) $("#board").scrollTop = 0;
   run = next;
   data = parsed;
   data.obs = derive(next, { simulated: next === demo || next === xl });
@@ -537,15 +590,18 @@ function load(next, update = false) {
   if (document.body.classList.contains("obsview")) renderRun();
   if (!byId(selected)) selected = null;
   $("#run span").textContent = run.swarm_id;
+  document.title = run.request && live ? `${run.phase === "DELIVER" ? "Done" : run.phase === "TERMINATED" ? "Stopped" : `${data.process?.working.length ?? 0} working`} · ${String(run.request).slice(0, 60)}` : "Building Blocks · Swarm viewer";
   $("#run small").textContent = run === demo || run === xl ? "Demo" : run.phase;
   const hidden = document.body.classList.contains("hide"),
     shown = document.body.classList.contains("show");
   cards();
   select(selected);
-  setPaused(false);
+  if (paused || !update) setPaused(false);
   document.body.classList.toggle("hide", hidden);
   document.body.classList.toggle("show", shown);
-  $("#board").scrollTop = scroll;
+  renderTime();
+  fly();
+  tickTimes(document);
   if (!$("#finder").hidden) listing();
   if (!update || !manual) fit();
 }
@@ -568,12 +624,12 @@ function tick() {
       [data.events[0].from, data.events[0].to].includes(selected)
     )
       current = data.events[0];
-    const scroll = $("#board").scrollTop;
     cards();
-    $("#board").scrollTop = scroll;
+    links();
     details();
     feed();
     refreshObs(true);
+    fly();
     return;
   }
   const [from, to, body] = messages[index++ % messages.length];
@@ -592,6 +648,7 @@ function tick() {
   feed();
   links();
   refreshObs(true);
+  fly();
 }
 function sample() {
   version++;
@@ -691,14 +748,15 @@ async function sync() {
   const v = version;
   let ok = false;
   try {
-    const res = await fetch("run?id=" + encodeURIComponent(next.id));
+    const same = live.shown === next.id;
+    // Only what changed, while the page still holds the version it names.
+    const res = await fetch("run?id=" + encodeURIComponent(next.id) + (same ? "&since=" + live.version : ""));
     if (!res.ok) throw Error("This swarm is no longer available.");
     const body = await res.json();
     if (v === version && !paused && !drag) {
-      const same = live.shown === next.id;
       live.shown = next.id;
       live.version = body.version;
-      load(body.run, same);
+      load(body.patch ? applyPatch(run, body.patch) : body.run, same);
       liveMenu();
       ok = true;
     }
@@ -753,7 +811,7 @@ document.onkeydown = (e) => {
     select(null);
   }
 };
-setInterval(() => !paused && tickTimes($("#process")), 1000);
+setInterval(() => !paused && !document.hidden && tickTimes(document), 1000);
 let busy = false;
 setInterval(async () => {
   if (paused || busy || drag || !handle) return;

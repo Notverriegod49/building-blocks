@@ -3,6 +3,9 @@
 // server's `swarm://{id}/live/{since}` resource.
 import { graph } from "./graph.js";
 import { asStopped, showStrip, tickTimes } from "./process.js";
+import { morph, morphList } from "./morph.js";
+import { liveStep } from "./steps.js";
+import { applyPatch } from "../src/viewer/delta.ts";
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) =>
@@ -92,12 +95,12 @@ let input,
   selected,
   timer,
   stopped = false,
-  wait = 1500,
+  wait = 1000,
   failures = 0,
   job,
   reason;
-const FAST = 1500,
-  SLOW = 6000;
+const FAST = 1000,
+  SLOW = 4000;
 const note = (text) => {
   $("#note").textContent = text;
   $("#note").hidden = !text;
@@ -150,7 +153,7 @@ async function poll() {
 async function read() {
   try {
     const { contents } = await request("resources/read", {
-      uri: `swarm://${encodeURIComponent(id)}/live/${version}`,
+      uri: `swarm://${encodeURIComponent(id)}/live/${run ? "d" : ""}${version}`,
     });
     if (stopped) return;
     const next = JSON.parse(contents[0].text);
@@ -158,13 +161,13 @@ async function read() {
     failures = 0;
     job = next.job;
     reason = next.reason;
-    if (next.run) {
+    if (next.run || next.patch) {
       version = next.version;
-      run = next.run;
+      run = next.patch ? applyPatch(run, next.patch) : next.run;
       url = next.viewer_url;
       wait = FAST;
     } else wait = Math.min(SLOW, wait * 1.3);
-    if (next.run || lost || ended()) render();
+    if (next.run || next.patch || lost || ended()) render();
     else if (!run) note(job === "queued" ? "Waiting for a free slot…" : "Starting the swarm…");
   } catch {
     if (stopped) return;
@@ -224,7 +227,7 @@ function activity() {
     .sort((a, b) => Date.parse(b.time) - Date.parse(a.time));
 }
 const agent = (n, dots) => `<button class="agent ${n.state.tone}${dots ? " dot" : ""}${n.id === selected ? " chosen" : ""}" data-agent="${esc(n.id)}"
- title="${esc(n.title)} · ${esc(n.state.label)}" aria-label="${esc(n.title)}, ${esc(n.state.label)}" aria-pressed="${n.id === selected}"><i></i>${dots ? "" : `<span>${esc(n.title)}</span>`}</button>`;
+ title="${esc(n.title)} · ${esc(n.state.label)}" aria-label="${esc(n.title)}, ${esc(n.state.label)}" aria-pressed="${n.id === selected}"><i></i>${dots ? "" : `<span>${esc(n.title)}</span>${n.tier < 3 && liveStep(n.live) ? `<em>${esc(liveStep(n.live))}</em>` : ""}`}</button>`;
 const reviews = (group) =>
   group.length
     ? `<article style="--c:${group[0].color}"><h2><span>Reviews and checks</span></h2><div class="agents">${group.map((n) => agent(n)).join("")}</div></article>`
@@ -238,7 +241,6 @@ function render() {
   const stoppedEarly = ended() && !over();
   const process = stoppedEarly && run.process ? asStopped(run.process) : run.process;
   data = graph(run, process);
-  const focused = document.activeElement?.dataset?.agent;
   const [root, ...rest] = data.nodes;
   const agents = data.nodes.filter((n) => n.tier < 3).length;
   showStrip($("#process"), process, document.body.classList.contains("fullscreen") ? 12 : 3);
@@ -246,47 +248,47 @@ function render() {
   // Names stop fitting on large swarms. Dots still show every agent.
   const dots = workers.length > 60;
   $("#title").textContent = run.request;
-  $("#counts").innerHTML =
+  morph($("#counts"),
     `<b class="phase ${stoppedEarly || run.phase === "TERMINATED" ? "bad" : over() ? "done" : "active"}">${esc(stoppedEarly ? "Stopped" : PHASES[run.phase] || run.phase)}</b>` +
     `<span>${agents} agent${agents === 1 ? "" : "s"}</span>` +
     TONES.map(([tone, label]) => {
       const n = workers.filter((w) => w.state.tone === tone).length;
       return n ? `<span class="${tone}"><i></i>${n} ${label}</span>` : "";
-    }).join("");
+    }).join(""));
   note(stoppedEarly ? outcome() : run.process?.not_running ? "The server that ran this swarm has stopped. This is its last saved state." : run.awaiting_human ? "The swarm needs an answer from you. Check the chat." : workers.length || over() ? "" : "The orchestrator is planning. Teams appear here when they start.");
-  $("#teams").innerHTML = `<div class="root">${agent(root)}</div>` +
-    rest
+  const last = reviews(rest.filter((n) => n.tier === 3));
+  morphList($("#teams"), [["root", `<div class="root">${agent(root)}</div>`],
+    ...rest
       .filter((n) => n.tier === 1)
       .map((lead) => {
         const team = workers.filter((n) => n.teamId === lead.teamId);
         const done = team.filter((n) => n.state.tone === "done").length;
-        return `<article style="--c:${lead.color}"><h2><span>${esc(lead.team)}</span><small>${done}/${team.length}</small></h2>
+        return [lead.id, `<article style="--c:${lead.color}"><h2><span>${esc(lead.team)}</span><small>${done}/${team.length}</small></h2>
 <div class="bar"><i style="width:${team.length ? (done / team.length) * 100 : 0}%"></i></div>
-<div class="lead">${agent(lead)}</div><div class="agents${dots ? " dots" : ""}">${team.map((n) => agent(n, dots)).join("")}</div></article>`;
-      })
-      .join("") + reviews(rest.filter((n) => n.tier === 3));
+<div class="lead">${agent(lead)}</div><div class="agents${dots ? " dots" : ""}">${team.map((n) => agent(n, dots)).join("")}</div></article>`];
+      }), ...(last ? [["reviews", last]] : [])]);
   const items = activity();
   $("#activity").hidden = !items.length;
-  $("#feed").innerHTML = items
+  morph($("#feed"), items
     .slice(0, document.body.classList.contains("fullscreen") ? 30 : 4)
     .map((e) => {
       const [from, to] = [e.from, e.to].map((x) => esc(nodeOf(x)?.title ?? ""));
       return `<li><b>${from && to ? `${from} → ${to}` : from || to || "Swarm"}</b> <span>${esc(e.text || e.type)}</span></li>`;
     })
-    .join("");
+    .join(""));
   // The two agents that spoke last.
-  const last = items.find((e) => e.kind === "message");
+  const spoke = items.find((e) => e.kind === "message");
   for (const el of document.querySelectorAll("[data-agent]"))
-    if (last && [last.from, last.to].includes(el.dataset.agent)) el.classList.add("talking");
+    el.classList.toggle("talking", Boolean(spoke) && [spoke.from, spoke.to].includes(el.dataset.agent));
   $("#full").hidden = !url || !capabilities.openLinks;
   detail();
-  if (focused) document.querySelector(`[data-agent="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+  tickTimes(document);
 }
 function detail() {
   const n = selected && nodeOf(selected);
   $("#detail").hidden = !n;
   if (n)
-    $("#detail").innerHTML = `<b>${esc(n.title)}</b> · ${esc(n.state.label)} ${n.model ? ` · ${esc(n.model)}` : ""}<p>${esc(n.work)}</p>`;
+    $("#detail").innerHTML = `<b>${esc(n.title)}</b> · ${esc(n.state.label)} ${n.model ? ` · ${esc(n.model)}` : ""}<p>${esc(n.work)}</p>${liveStep(n.live) ? `<p class="step">${esc(liveStep(n.live))}</p>` : ""}`;
 }
 $("#teams").onclick = (e) => {
   const button = e.target.closest("[data-agent]");
@@ -307,7 +309,7 @@ $("#expand").onclick = async () => {
   }
 };
 
-setInterval(() => !stopped && !finished() && !document.hidden && tickTimes($("#process")), 1000);
+setInterval(() => !stopped && !finished() && !document.hidden && tickTimes(document), 1000);
 let height = 0;
 const observer = new ResizeObserver(() => {
   const next = Math.ceil(document.body.getBoundingClientRect().height);

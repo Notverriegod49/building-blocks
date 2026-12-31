@@ -3,6 +3,7 @@ import { pathToFileURL, fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { build } from "esbuild";
 import { demo } from "./demo.js";
 import { processView } from "../dist/viewer/process.js";
 const here = dirname(fileURLToPath(import.meta.url));
@@ -265,7 +266,62 @@ try {
   // <script> element would raise this count above zero.
   assert.equal(await page.locator("script").count(), 0);
 
+  // Resetting the layout brings back a card that was dragged away.
+  await openFixture(demo);
   await page.click("#map");
+  const card = page.locator(".node").nth(3);
+  const place = () => card.evaluate((el) => [el.style.left, el.style.top]);
+  await card.click();
+  const marked = () => card.evaluate((el) => el.classList.contains("chosen"));
+  assert.equal(await marked(), true);
+  const home = await place(), spot = await card.boundingBox();
+  await page.mouse.move(spot.x + 40, spot.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(spot.x + 90, spot.y + 70, { steps: 4 });
+  await page.mouse.up();
+  assert.notDeepEqual(await place(), home);
+  assert.equal(await marked(), true, "a dragged card stays chosen");
+  await page.click("#reset");
+  assert.deepEqual(await place(), home);
+
+  // Text with Windows line endings can still be picked in the activity list.
+  const windows = structuredClone(demo);
+  windows.blackboard.messages = [{ from: "orchestrator", to: "team:art", body: "first\r\nsecond\rthird", timestamp: "2026-01-01T00:00:00Z" }];
+  await openFixture(windows);
+  await page.locator(".event", { hasText: "second" }).first().click();
+  await page.locator(".event.hot", { hasText: "second" }).first().waitFor();
+
+  // Updating in place gives the same page as drawing it from nothing.
+  const morphing = await build({ entryPoints: [resolve(here, "morph.js")], bundle: true, write: false, format: "iife", globalName: "Morph" });
+  await page.evaluate(morphing.outputFiles[0].text + ";window.Morph = Morph");
+  const wrong = await page.evaluate(() => {
+    let seed = 11;
+    const random = (n) => (seed = (seed * 48271) % 2147483647) % n;
+    const item = (id, depth = 0) => {
+      const tag = ["div", "p", "span"][random(3)], inner = depth > 2 ? "" : Array.from({ length: random(4) }, (_, i) => (random(3) ? item(random(2) ? `${id}-${i}` : "", depth + 1) : "text" + random(5))).join("");
+      return `<${tag}${id ? ` data-key="${id}"` : ""}${random(2) ? ` class="c${random(3)}"` : ""}${random(2) ? ` title="t${random(3)}"` : ""}>${inner}</${tag}>`;
+    };
+    // Nodes are compared, not text, because the order of attributes doesn't matter.
+    const same = (el, html) => {
+      const fresh = document.createElement("div");
+      fresh.append(Object.assign(document.createElement("template"), { innerHTML: html }).content);
+      return fresh.isEqualNode(el);
+    };
+    const root = document.createElement("div"), list = document.createElement("div");
+    for (let round = 0; round < 500; round++) {
+      const ids = Array.from({ length: 8 }, (_, i) => "k" + i).filter(() => random(3)).sort(() => random(3) - 1);
+      const html = ids.map((id) => item(id)).join("");
+      window.Morph.morph(root, html);
+      if (!same(root, html)) return { round, html, got: root.innerHTML };
+      const rows = ids.map((id) => [id, `<div class="c${random(3)}">${random(4)}</div>`]);
+      const before = new Map([...list.children].map((el) => [el.dataset.id, el]));
+      window.Morph.morphList(list, rows.map(([id, row]) => [id, row.replace("<div", `<div data-id="${id}"`)]));
+      if (list.innerHTML !== rows.map(([id, row]) => row.replace("<div", `<div data-id="${id}"`)).join("")) return { round, rows, got: list.innerHTML };
+      for (const el of list.children) if (before.has(el.dataset.id) && before.get(el.dataset.id) !== el) return { round, replaced: el.dataset.id };
+    }
+  });
+  assert.equal(wrong, undefined, JSON.stringify(wrong));
+
   await page.setViewportSize({ width: 390, height: 844 });
   await page.click("#reset");
   await page.click("#panel");

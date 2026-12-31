@@ -4,7 +4,7 @@ Open [index.html](index.html) directly in Edge or Chrome. The self-contained vie
 
 ### Watch live
 
-The stdio MCP server serves this page with its own swarms and opens it when one starts. See [Watch a swarm live](../README.md#watch-a-swarm-live) for settings and security notes. In this mode there are no demos. The run menu lists the server's swarms, and updates arrive at most once a second. A hidden tab catches up when you return to it. **Open run** still opens a checkpoint file. Pick a swarm from the menu to go back.
+The stdio MCP server serves this page with its own swarms and opens it when one starts. See [Watch a swarm live](../README.md#watch-a-swarm-live) for settings and security notes. In this mode there are no demos. The run menu lists the server's swarms, and updates arrive up to four times a second. After the first record, the page gets only what changed. A hidden tab catches up when you return to it. **Open run** still opens a checkpoint file. Pick a swarm from the menu to go back.
 
 The page gets assignments, states, messages, calls, reviews and gates. The fields that hold prompts, reference texts and deliverables stay in the server. Text that agents quote in messages or reviews is shown.
 
@@ -28,6 +28,10 @@ The strip above every view shows the stages of the run and the work going on now
 
 **Graph** is the hierarchy canvas. Its last column has the task reviews, one node for each pass of the combined review, and the final checks. Purple lines lead to the work being read now, and red lines to work with a problem to fix. Select a review node for its files and findings. Drag nodes to rearrange them, drag the background to pan, and scroll to zoom. Click the agent count to find a team, agent, model or provider. Select a node for its tasks, recorded model calls and activity. Select an activity row to pause updates and trace its direction. Resume with Play. Pausing affects the viewer only. Fit frames the graph and Reset restores the original positions.
 
+**Timeline** has a row per agent, with its model calls as bars and its reads, edits and commands on top. The area above the rows shows how many agents were in a model call at once. Choose the last minute, the last five minutes or the whole run, and **Working only** to hide everyone else in a large swarm. Point at a mark for details, or click a row to select the agent and see its latest steps. It reads `events`, `call_logs` and `tool_log`, so older checkpoints without them show nothing.
+
+In every view, a working agent shows its current step. That comes from the running server and is never saved, so a checkpoint file shows the last finished step instead.
+
 **Run** is the observability dashboard, backed only by recorded checkpoint fields:
 
 - **Run state** — phase, profile, checkpoint schema version, and a census of task, team and agent lifecycle states: planned, spawned, idle, queued, waiting on deps, executing, in review, revision requested, done, blocked, failed, rejected, budget frozen.
@@ -38,7 +42,7 @@ The strip above every view shows the stages of the run and the work going on now
 - **Gates & delivery** — final status, per-gate pass/fail with notes, human-signoff gates, any `merge_blocked` problems, and autonomous integration rounds the runtime refused before delivery (`autonomy_delivery_refused` with the failed gates).
 - **Integrity flags** — evidence-based checks for states the current runtime is designed to prevent: delivery despite failed gates, unreviewed artifacts merged, acceptance without a deliverable, delivery with zero calls, reviews against nonexistent work, and ready tasks with no recorded execution. These fire on older checkpoints that exhibit the failures; simulated demos are exempt.
 
-The **Activity** panel is the runtime event timeline: blackboard messages, task dispatch and state transitions, starts/completions, reviews, model calls (with tokens, cost, latency, attempt, fallback and error evidence), mailbox consumption, decisions, issues, gates and delivery. Filter chips narrow it to Messages, Tasks, Reviews, Calls, Gates or System; search covers event text and evidence. A `model_call_started` event with no matching call log is shown as **in flight — no completion recorded**, which is how a call running at checkpoint time appears.
+The **Activity** panel is the runtime event timeline: blackboard messages, task dispatch and state transitions, starts/completions, reviews, model calls (with tokens, cost, latency, attempt, fallback and error evidence), mailbox consumption, decisions, issues, gates and delivery. Filter chips narrow it to Messages, Tasks, Reviews, Steps, Calls, Gates or System; search covers event text and evidence. A `model_call_started` event with no matching call log is shown as **in flight — no completion recorded**, which is how a call running at checkpoint time appears.
 
 All checkpoint text is escaped before rendering; hostile titles, objectives, messages or notes display as literal text.
 

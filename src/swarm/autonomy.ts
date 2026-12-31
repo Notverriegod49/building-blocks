@@ -731,6 +731,7 @@ async function oneDecision<T>(
       fallbackOnInvalid,
       onEvent: (type, payload) => internals.emit(sw, type, payload),
       onLog: (entry) => sw.call_logs.push(entry),
+      onActivity: internals.acting(sw, agent.agent_id),
       onFallback: (info) =>
         internals.logDecision(
           sw,
@@ -1769,7 +1770,7 @@ async function answerQuestions(ctx: RunContext, completed?: TaskRecord) {
             question:q.body, deliverable:boundedDeliverable(task.envelope!.deliverable)
           })}]}], params: { max_tokens: 500 },
         },
-        callbacks: { onLog: entry => sw.call_logs.push(entry), onEvent: (type,payload) => internals.emit(sw,type,payload) },
+        callbacks: { onLog: entry => sw.call_logs.push(entry), onActivity: internals.acting(sw, agent.agent_id), onEvent: (type,payload) => internals.emit(sw,type,payload) },
       }), { abort });
       if (!abort.aborted) publish(sw,task,{kind:"answer",reply_to:q.id,body:result.response.text}, false);
     } catch {

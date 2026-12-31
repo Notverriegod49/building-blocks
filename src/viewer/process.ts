@@ -1,3 +1,4 @@
+import { toolTarget, type Activities, type ActivityState } from "../swarm/activity.js";
 import { distinct } from "../swarm/defects.js";
 import type { ReviewPart } from "../swarm/change-review.js";
 import type { SwarmRecord } from "../types.js";
@@ -5,7 +6,7 @@ import type { SwarmRecord } from "../types.js";
 /**
  * Where a swarm stands and who is working right now, including the reviewers and
  * checks that belong to no team. Shared by the server and the viewer page, so it
- * has no imports at run time. Reads only what the runtime recorded.
+ * imports only files without imports of their own. Reads only what the runtime recorded.
  */
 export type StageState = "waiting" | "active" | "done" | "bad";
 export interface Stage { id: string; label: string; state: StageState; done: number; total: number; detail?: string }
@@ -13,7 +14,9 @@ export interface Reviewer {
   id: string; title: string; pass: string; state: StageState; done: number; total: number; working: number;
   blocking: number; minor: number; alias?: string; provider?: string; model?: string;
 }
-export interface Working { id: string; agent_id?: string; task_id?: string; title: string; doing: string; alias?: string; provider?: string; model?: string; since?: string }
+export interface Working { id: string; agent_id?: string; task_id?: string; title: string; doing: string; alias?: string; provider?: string; model?: string; since?: string;
+  /** What it does this moment. Without a state, `tool` is the last one that finished. `steps` counts finished tool calls. */
+  state?: ActivityState; tool?: string; target?: string; steps?: number }
 export interface ProcessView {
   stages: Stage[];
   reviewers: Reviewer[];
@@ -40,7 +43,7 @@ const last = <T>(list: T[], test: (item: T) => boolean) => [...list].reverse().f
 const named = (files: string[]) => files[0] + (files.length > 1 ? ` and ${files.length - 1} more` : "");
 
 /** Accepts older and partial checkpoints, so any field can be missing. */
-export function processView(record: unknown): ProcessView {
+export function processView(record: unknown, activities?: Activities): ProcessView {
   const sw = record as Partial<SwarmRecord> & { not_running?: boolean };
   const tasks = Object.values(sw.tasks ?? {}), teams = Object.values(sw.teams ?? {});
   const events = sw.events ?? [], calls = sw.call_logs ?? [];
@@ -110,6 +113,18 @@ export function processView(record: unknown): ProcessView {
     const checking = last(recent, event => ["gate_check_started", "gate_checked", "gate_check_stopped"].includes(event.type));
     if (checking?.type === "gate_check_started") {
       working.push({ id: nodeId("checks"), title: "Final checks", doing: "Running " + ((checking.payload.gates as string[] | undefined) ?? []).join(", "), since: checking.timestamp });
+    }
+  }
+  if (working.length) {
+    const log = new Map<string, { steps: number; tool: string; target: string }>();
+    for (const { task_id, attempt, tool, detail } of sw.tool_log ?? []) {
+      if (sw.tasks?.[task_id]?.status !== "running" || attempt !== (sw.tasks[task_id].execution_attempts ?? 1) || detail?.given) continue;
+      log.set(task_id, { steps: (log.get(task_id)?.steps ?? 0) + 1, tool, target: toolTarget(detail) });
+    }
+    for (const item of working) {
+      const now = activities?.get(item.agent_id ?? ""), before = log.get(item.task_id ?? "");
+      if (now) Object.assign(item, now, { steps: before?.steps, since: now.state === "tool" ? now.since : item.since ?? now.since });
+      else if (before) Object.assign(item, before);
     }
   }
   // The record keeps the last status of a piece whose reader is gone.

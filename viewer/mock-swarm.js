@@ -1,6 +1,6 @@
 // A server with a mock provider that works at a watchable speed, for the browser checks.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
@@ -12,12 +12,21 @@ import { createBuildingBlocksServer } from "../dist/server.js";
 
 const checkpoints = mkdtempSync(join(tmpdir(), "building-blocks-viewer-"));
 process.env.BUILDING_BLOCKS_CHECKPOINT_DIR = checkpoints;
+const workspace = join(checkpoints, "workspace");
+mkdirSync(workspace);
+writeFileSync(join(workspace, "notes.md"), "# Notes\n");
 // The combined review asks for one fix, then finds the work clean.
 let fixed = false;
 const { registry } = createDefaultAdapterRegistry();
 registry.register(
   new MockAdapter("mock", async (req, _, ctx) => {
     await wait((300 + Math.random() * 1200) * Number(process.env.MOCK_PACE || 1));
+    // With a workspace, specialists read, edit and run a command before they report.
+    if (ctx.tier === "specialist" && req.tools?.some((t) => t.name === "fs_write")) {
+      const steps = [["fs_read", { path: "notes.md" }], ["fs_write", { path: `${ctx.agent_id}.md`, content: "Done" }], ["run_command", { name: "check" }]];
+      const step = steps[req.messages.filter((m) => m.role === "assistant").length];
+      if (step) return { text: "", tool_calls: [{ id: "call", name: step[0], input: step[1] }], stop_reason: "tool_use" };
+    }
     const text = req.messages.at(-1).content[0].text;
     const kind =
       ctx.tier === "specialist"
@@ -27,6 +36,8 @@ registry.register(
       kind === "SPECIALIST"
         ? {}
         : JSON.parse(text.split("# CONTEXT (JSON)\n")[1]);
+    // The panel reads once a second, so a review has to last longer than that to be seen.
+    if (kind === "CHANGE_REVIEW") await wait(1500);
     const json = {
       PLAN: () => ({ action: "approve_suggested", rationale: "Covers the request" }),
       DECOMPOSE: () => ({
@@ -77,6 +88,7 @@ registry.register(
 export const opened = [];
 const { server } = createBuildingBlocksServer({
   adapters: registry,
+  execution: { root: workspace, commands: { check: { argv: [process.execPath, "-e", "setTimeout(() => {}, 700)"] } } },
   viewer: { mode: "open", open: (url) => opened.push(url), log: () => {} },
 });
 export const client = new Client(
@@ -97,12 +109,13 @@ export const start = (request, extra = {}) =>
     background: true,
     profile_hint: "software_project",
     ...extra,
-    models: { mock: { provider: "mock", model: "mock-fast" } },
+    models: { mock: { provider: "mock", model: "mock-fast", capabilities: { tool_calling: true } } },
     model_bindings: {
       tiers: { orchestrator: "mock", team_lead: "mock", specialist: "mock" },
     },
   });
 export async function finish() {
   await client.close();
-  rmSync(checkpoints, { recursive: true, force: true });
+  // A command that is still stopping can hold its folder for a moment on Windows.
+  rmSync(checkpoints, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 }

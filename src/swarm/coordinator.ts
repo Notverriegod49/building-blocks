@@ -1,3 +1,4 @@
+import { toolTarget, type Activities, type Activity } from "./activity.js";
 import { connectOrder, adjustPlan, gateScope, orderProblems, type TeamChoice } from "../profiles/adjust.js";
 import { announce, instructions, lateChanges, publish, receive, updateTool, validateUpdates } from "./communication.js";
 import { canReview, reviewAliases, reviewPolicy, recordAuthor, reviewEvidence, verifyAcceptedReview } from "./review.js";
@@ -59,7 +60,7 @@ import {
 } from "../prompts/assembler.js";
 import { MAX_REFERENCE_CHARS, MAX_REFERENCE_ITEMS, references, unknownReference } from "./reference.js";
 import { buildDataDisclosure, redactSecrets, trackSecretEnvVar, validateApiKeyEnvName, validateBaseUrl, validateSafeIdentifier } from "../security.js";
-import { BudgetTracker, CallPipeline, checkEmbeddedSchemas, checkSchemaPatterns, budgetTrackerOptionsFromConfig } from "../routing/pipeline.js";
+import { BudgetTracker, CallPipeline, type PipelineCallbacks, checkEmbeddedSchemas, checkSchemaPatterns, budgetTrackerOptionsFromConfig } from "../routing/pipeline.js";
 import { DEFAULT_LIMITS, findCheapestByTag, limitErrors, MODEL_CEILINGS, ModelRouter, HOST_RESERVED, normalizeSwarmConfig, routeOf } from "../routing/router.js";
 import { TaskCopy, discard } from "../tools/task-workspace.js";
 import { showChanges, type FileChange } from "../tools/diff.js";
@@ -169,6 +170,7 @@ export class SwarmCoordinator {
   private readonly finished = new Set<string>();
   /** Called with a swarm's ID after every change, including its creation or resume. */
   onChange?: (swarmId: string) => void;
+  private readonly activity = new WeakMap<SwarmRecord, Map<string, Activity>>();
   private swarms = new Map<string, SwarmRecord>();
   /** Includes queued continuations that haven't emitted autonomy_started yet. */
   private readonly autonomousOwners = new Set<string>();
@@ -1713,6 +1715,7 @@ export class SwarmCoordinator {
         callbacks: {
           onEvent: (type, payload) => this.emit(sw, type, payload),
           onLog: (entry) => sw.call_logs.push(entry),
+          onActivity: this.acting(sw, agent.agent_id),
           onFallback: (info) => {
             this.logDecision(
               sw,
@@ -1903,6 +1906,7 @@ export class SwarmCoordinator {
       });
     }
     const started = Date.now();
+    this.act(sw, agent.agent_id, { state: "tool", tool: call.name.slice(0, 64), target: redactSecrets(toolTarget(call.input)).slice(0, 200) });
     let result: Record<string, unknown>;
     let detail: Record<string, unknown>;
     let ok = false;
@@ -1927,6 +1931,7 @@ export class SwarmCoordinator {
       timestamp: nowIso(), task_id: task.task_id, agent_id: agent.agent_id, attempt: task.execution_attempts ?? 1,
       tool: call.name.slice(0, 64), ok, duration_ms: Date.now() - started, detail,
     });
+    this.act(sw, agent.agent_id, { state: "thinking" });
     this.emit(sw, "tool_called", { task_id: task.task_id, agent_id: agent.agent_id, tool: call.name.slice(0, 64), ok });
     if (mutated) this.checkpoint(sw);
     return result;
@@ -3678,6 +3683,29 @@ export class SwarmCoordinator {
       details,
       status: "open",
     });
+  }
+
+  /** What the agents of a swarm are doing right now. Only the viewer uses it. */
+  activities(swarmId: string): Activities | undefined {
+    const sw = this.swarms.get(swarmId);
+    return sw && this.activity.get(sw);
+  }
+
+  /** Tied to the record, so a call that outlives a resume can't touch the swarm that replaced it. */
+  private acting(sw: SwarmRecord, agentId: string): PipelineCallbacks["onActivity"] {
+    return state => this.act(sw, agentId, state && { state });
+  }
+
+  private act(sw: SwarmRecord, agentId: string, now?: Omit<Activity, "since">): void {
+    // Without a viewer there is nobody to tell.
+    if (!this.onChange || this.swarms.get(sw.swarm_id) !== sw) return;
+    let agents = this.activity.get(sw);
+    if (!agents) this.activity.set(sw, agents = new Map());
+    if (!now) { if (!agents.delete(agentId)) return; }
+    // A call that keeps thinking keeps its start time.
+    else if (now.state === "tool" || agents.get(agentId)?.state !== now.state) agents.set(agentId, { ...now, since: nowIso() });
+    else return;
+    this.onChange(sw.swarm_id);
   }
 
   private emit(sw: SwarmRecord, type: string, payload: Record<string, unknown>): void {

@@ -259,6 +259,7 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     // A watched swarm can be resumed here later. Then this server's own record counts.
     getSwarm: (id: string) => watched.has(id) && !coordinator.listSwarms().includes(id) ? watched.get(id) : coordinator.getSwarm(id),
     listSwarms: () => [...new Set([...coordinator.listSwarms(), ...watched.ids()])],
+    activities: (id: string) => coordinator.activities(id),
   };
   const viewer: LiveViewer | undefined = opts.viewer && opts.viewer.mode !== "off" ? new LiveViewer(swarms, opts.viewer, () => {
     const ui = server.server.getClientCapabilities()?.extensions?.[UI_EXTENSION] as { mimeTypes?: unknown } | undefined;
@@ -1099,14 +1100,14 @@ export function createBuildingBlocksServer(opts: CreateServerOptions = {}): {
     server.registerResource(
       "swarm_live",
       new ResourceTemplate("swarm://{id}/live/{since}", { list: undefined }),
-      { description: "Compact state for the chat panel. `id` is a swarm or background job. Leaves out the state if its version is still `since`.", mimeType: "application/json" },
+      { description: "Compact state for the chat panel. `id` is a swarm or background job. Leaves out the state if its version is still `since`. With `d` before the version, sends only what changed.", mimeType: "application/json" },
       async (uri, vars) => {
         const id = String(vars.id);
         const job = swarms.listSwarms().includes(id) ? undefined : jobs.status(id);
         const swarm = job ? job.swarm_id : id;
         const data = {
           ...(job && { job: job.status, reason: job.failure_reason }),
-          ...(swarm && await viewer.panel(swarm, Number(vars.since))),
+          ...(swarm && await viewer.panel(swarm, String(vars.since))),
         };
         return { contents: [{ uri: uri.href, mimeType: "application/json", text: JSON.stringify(data) }] };
       }

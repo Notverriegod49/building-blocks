@@ -187,6 +187,8 @@ export interface NormalizedChunk {
 
 export interface CallContext {
   onStreamProgress?: (chunks: number, bytes: number) => void;
+  /** Tells the viewer whether this call waits for capacity or is running. */
+  onActivity?: (state: "waiting" | "thinking") => void;
   swarm_id: string;
   agent_id: string;
   tier: Tier;

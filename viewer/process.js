@@ -1,5 +1,7 @@
 // The stages of a run and the work going on right now, for both pages.
 // The data comes from src/viewer/process.ts.
+import { sync } from "./morph.js";
+import { liveStep } from "./steps.js";
 const STATE = { waiting: "waiting", active: "in progress", done: "done", bad: "needs attention" };
 /** "45 s" or "12 min", empty without a usable start time. */
 export function elapsed(since, now = Date.now()) {
@@ -28,7 +30,7 @@ export function strip(process, limit = 3) {
       ["i", {}], ["b", {}, s.label], ["span", {}, [counts(s), s.detail].filter(Boolean).join(" · ")]])];
   if (!shown.length) return [list];
   return [list, ["ul", { class: "now", "aria-label": "Working now" },
-    ...shown.map((w) => ["li", {}, ["i", {}], ["b", {}, w.title], ["span", {}, w.doing],
+    ...shown.map((w) => ["li", {}, ["i", {}], ["b", {}, w.title], ...(liveStep(w) ? [["em", {}, liveStep(w)]] : []), ["span", {}, w.doing],
       ["small", {}, w.model ?? "", " ", ...(w.since ? [["time", { "data-since": w.since }, elapsed(w.since)]] : [])]]),
     ...(total > shown.length ? [["li", { class: "more" }, `and ${total - shown.length} more working`]] : [])]];
 }
@@ -41,11 +43,17 @@ export function showStrip(root, process, limit) {
     el.append(...children.map(make));
     return el;
   };
-  root.replaceChildren(...strip(process, limit).map(make));
+  // In place, so that the pulsing dots don't start over with every update.
+  const next = document.createDocumentFragment();
+  next.append(...strip(process, limit).map(make));
+  sync(root, next);
 }
 /** Keeps the times current between updates. */
 export function tickTimes(root) {
-  for (const el of root.querySelectorAll("[data-since]")) el.textContent = elapsed(el.dataset.since);
+  for (const el of root.querySelectorAll("[data-since]")) {
+    const text = elapsed(el.dataset.since);
+    if (el.textContent !== text) el.textContent = text;
+  }
 }
 export const PART = { waiting: "Waiting", reading: "Reading", checking: "Double-checking", done: "Done", failed: "No usable answer" };
 export const partFiles = (p) => {

@@ -219,6 +219,10 @@ export function evidenceLine(e, esc) {
     if (v.error) add(`error: ${v.error.code || "unknown"}`, "bad");
     if (v.error?.message) plain(v.error.message);
     if (v.stop_reason && !v.error) plain(v.stop_reason);
+  } else if (e.kind === "tool") {
+    if (!v.ok) add("failed", "bad");
+    if (v.duration_ms != null) plain(`${num(v.duration_ms)} ms`);
+    if (v.exit_code != null) plain(`exit code ${v.exit_code}`);
   } else if (e.kind === "review") {
     if (v.round != null) plain(`round ${v.round}`);
     if (v.reviewer) plain(`reviewer ${v.reviewer}`);

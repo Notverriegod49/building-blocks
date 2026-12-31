@@ -38,6 +38,8 @@ Always run `npm run build` and `npm test` after modifying `src/`. If you edit `s
 | `src/prompts/assembler.ts` | L0–L7 prompt builders, unknown-domain meta-prompt, `SPECIALIST_ENVELOPE_SCHEMA`, prompt adapter hook |
 | `src/routing/router.ts` | `normalizeSwarmConfig`, 7-point `validateConfig`, `detectFallbackCycles`, `resolve`, `validateAssistedPlan` |
 | `src/routing/pipeline.ts` | `BudgetTracker` (atomic reserve/settle/release/restore), `ConcurrencyScheduler` (direct-handoff semaphores, abortable waits), `CallPipeline` (strategy ladder, Ajv validation, 1x repair, tool loop, retries/fallbacks, per-agent/provider/model locks) |
+| `src/swarm/activity.ts` | What each agent does right now. In memory, for the viewer only. Never save it or show it to a model |
+| `src/viewer/` | Live page, chat panel, `swarm_watch`, and the changes sent to them. `viewer/` holds the pages. Rebuild them with `npm run build` there |
 | `src/tools/` | Workspace confinement, file and command tools, per-role grants, artifact references. See the [execution guide](docs/execution.md) |
 | `src/swarm/gate-checks.ts` | Executable gate checks, evidence and freshness |
 | `src/swarm/coordinator.ts` | `SwarmCoordinator`: strict task state machine (`TASK_TRANSITIONS`), scheduler pump (`drainQueue`/`runQueued`), artifact registry, scoped mailboxes with consumption receipts, blackboard, contracts, messaging enforcement, spawning, idempotent dispatch (preallocated `task_id`), review, enforced merge, atomic checkpoints, `resumeSwarm` recovery, consented `retryInterruptedTask` (attempt cap `MAX_INTERRUPTED_TASK_ATTEMPTS` = 3), `resolveSafeCheckpointPath` |
