@@ -743,6 +743,8 @@ export interface PipelineCallbacks {
   fallbackOnInvalid?: boolean;
   onEvent?: (type: string, payload: Record<string, unknown>) => void;
   onLog?: (entry: CallLogEntry) => void;
+  /** For the viewer only. Undefined when the call has ended. */
+  onActivity?: (state?: "waiting" | "thinking" | "retrying") => void;
   onFallback?: (info: { from: string; to: string; reason: string; agent_id: string; task_id?: string }) => void;
   onBudgetThreshold?: (level: 80 | 95, snapshot: BudgetSnapshot) => void;
   resetTools?: () => Promise<void>;
@@ -812,8 +814,6 @@ function normalizeUsage(
 }
 
 export class CallPipeline {
-  /** For the viewer only. Undefined when the agent's call has ended. */
-  onActivity?: (swarmId: string, agentId: string, state?: "waiting" | "thinking" | "retrying") => void;
   private scheduler = new ConcurrencyScheduler();
   private schemaCache = new Map<string, AjvValidateFn>();
 
@@ -908,7 +908,7 @@ export class CallPipeline {
       outerLocks.push({ key: `swarm:${opts.swarm_id}:specialists`, max: limits.max_concurrent_specialists });
     }
 
-    const active = (state?: "waiting" | "thinking" | "retrying") => this.onActivity?.(opts.swarm_id, agent.agent_id, state);
+    const active = (state?: "waiting" | "thinking" | "retrying") => opts.callbacks?.onActivity?.(state);
     return this.scheduler.runWithLocks(
       outerLocks,
       async () => { try {

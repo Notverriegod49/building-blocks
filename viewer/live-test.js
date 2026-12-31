@@ -102,7 +102,7 @@ try {
   await until("#state", "Live");
   await page.waitForFunction((old) => document.querySelector("#stats").textContent !== old, calls);
   // The combined review has its own stage, worker line and nodes.
-  await page.waitForFunction(() => [...document.querySelectorAll(".now b")].some((el) => / review$/.test(el.textContent)), null, { timeout: 60000 });
+  await page.waitForFunction(() => [...document.querySelectorAll(".now b")].some((el) => / review$/.test(el.textContent)), null, { timeout: 90000 });
   await shot("live-review");
   await until("#process", "to fix", 60000);
   await page.click("#map");

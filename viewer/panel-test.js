@@ -111,10 +111,10 @@ try {
   // The chat already shows the swarm, so no browser page opens.
   await wait(3000);
   assert.deepEqual(opened, []);
-  await panel.locator(".now b", { hasText: "Team consistency review" }).first().waitFor({ timeout: 40000 });
+  await panel.locator(".now b", { hasText: "Team consistency review" }).first().waitFor({ timeout: 90000 });
   await panel.locator("article .agent", { hasText: "Team consistency review" }).waitFor();
   await shot("panel-review");
-  await panel.locator(".phase", { hasText: "Delivered" }).waitFor({ timeout: 40000 });
+  await panel.locator(".phase", { hasText: "Delivered" }).waitFor({ timeout: 60000 });
   const reads = await page.evaluate(() => window.reads);
   await wait(2500);
   assert.equal(await page.evaluate(() => window.reads), reads, "a finished swarm needs no more reads");

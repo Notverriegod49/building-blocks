@@ -15,7 +15,7 @@ import type {
   Tier,
 } from "../types.js";
 import { SwarmAdapterError } from "../types.js";
-import type { BudgetTracker } from "../routing/pipeline.js";
+import type { BudgetTracker, PipelineCallbacks } from "../routing/pipeline.js";
 import { redactData, redactSecrets } from "../security.js";
 import { artifactRef } from "../tools/specialist-tools.js";
 import type { ExecutionRuntime } from "../tools/workspace.js";
@@ -39,6 +39,7 @@ export interface CoordinatorInternals {
   toolSignal(sw: SwarmRecord): AbortSignal;
   refreshDisclosure(sw: SwarmRecord): Record<string, string[]>;
   emit(sw: SwarmRecord, type: string, payload: Record<string, unknown>): void;
+  acting(sw: SwarmRecord, agentId: string): PipelineCallbacks["onActivity"];
   checkpoint(sw: SwarmRecord): void;
   logDecision(
     sw: SwarmRecord,

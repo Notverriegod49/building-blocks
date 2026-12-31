@@ -24,36 +24,47 @@ export function lanes(run, nodes, process) {
     if (Number.isFinite(span.from) && (span.to === undefined || Number.isFinite(span.to))) rowOf(agent)?.spans.push(span);
   };
   const started = new Map();
-  let check;
+  let check, open = new Set();
   for (const e of run.events || []) {
-    if (e.type === "model_call_started" && e.payload?.agent_id) started.set(key(e.payload), e);
-    else if (e.type === "gate_check_started") check = e;
+    if (e.type === "model_call_started" && e.payload?.agent_id) {
+      started.set(key(e.payload), e);
+      open.add(key(e.payload));
+    } else if (e.type === "swarm_recovered" || e.type === "autonomy_started") {
+      // What was open when the server stopped never gets a result.
+      open = new Set();
+      check = undefined;
+    } else if (e.type === "gate_check_started") check = { from: Date.parse(e.timestamp), names: e.payload?.gates ?? [] };
     else if (check && (e.type === "gate_checked" || e.type === "gate_check_stopped")) {
-      add("review:checks", { from: Date.parse(check.timestamp), to: Date.parse(e.timestamp), kind: "command", text: e.payload?.gate_id ? `Check ${e.payload.gate_id}` : "Checks stopped", failed: e.payload?.passed === false });
-      check = e.type === "gate_checked" ? { timestamp: e.timestamp } : undefined;
+      // The results of all checks arrive together, so they share one span.
+      if (!check.span) add("review:checks", check.span = { from: check.from, kind: "command", failed: false });
+      check.span.to = Date.parse(e.timestamp);
+      check.span.text = e.type === "gate_checked" ? `Checked ${check.names.join(", ") || e.payload?.gate_id}` : "Checks stopped";
+      check.span.failed ||= e.payload?.passed === false;
     }
   }
   for (const c of run.call_logs || []) {
     const to = Date.parse(c.timestamp);
     add(c.agent_id, { from: Date.parse(started.get(key(c))?.timestamp) || to - (c.latency_ms || 0), to, kind: "model", text: c.model_used || c.alias, failed: Boolean(c.error) });
-    started.delete(key(c));
+    open.delete(key(c));
   }
   const working = new Map((process?.working || []).filter((w) => w.agent_id).map((w) => [w.agent_id, w]));
   // Without a result, a call counts as open only while its agent is known to be working.
-  for (const { timestamp, payload } of started.values())
+  for (const { timestamp, payload } of [...open].map((id) => started.get(id)))
     if (working.has(payload.agent_id)) add(payload.agent_id, { from: Date.parse(timestamp), kind: "model", text: working.get(payload.agent_id).model || payload.alias });
   for (const t of run.tool_log || []) {
     const to = Date.parse(t.timestamp);
     if (!t.detail?.given) add(t.agent_id, { from: to - (t.duration_ms || 0), to, kind: KIND[t.tool] ?? "read", text: loggedStep(t), failed: !t.ok });
   }
+  const checking = (process?.working || []).find((w) => w.id === "review:checks" && !w.agent_id);
+  if (checking) add(checking.id, { from: Date.parse(checking.since), kind: "command", text: checking.doing });
   for (const w of working.values())
-    if (w.state === "tool") add(w.agent_id, { from: Date.parse(w.since), kind: "tool", text: liveStep(w) });
+    if (w.state === "tool") add(w.agent_id, { from: Date.parse(w.since), kind: KIND[w.tool] ?? "read", text: liveStep(w) });
   const all = rows.flatMap((row) => row.spans);
   return {
     rows,
     start: all.reduce((min, s) => Math.min(min, s.from), Infinity),
     end: all.reduce((max, s) => Math.max(max, s.to ?? s.from), -Infinity),
-    open: working.size > 0,
+    open: Boolean(process?.working?.length),
     steps: atOnce(rows),
   };
 }
@@ -135,7 +146,7 @@ export function timelineView(root, { select }) {
         const end = s.to ?? now;
         if (end < from) continue;
         const a = Math.max(gutter, x(s.from)), w = Math.max(s.kind === "model" ? 3 : 2, x(end) - a), model = s.kind === "model";
-        g.fillStyle = s.failed ? COLOR.failed : s.kind === "tool" ? "#edf0f5" : COLOR[s.kind];
+        g.fillStyle = s.failed ? COLOR.failed : COLOR[s.kind];
         g.beginPath();
         g.roundRect(a, y + (model ? 5 : 8), w, ROW - (model ? 10 : 16), Math.min(model ? 4 : 2, w / 2));
         g.fill();

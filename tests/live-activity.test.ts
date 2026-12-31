@@ -7,7 +7,7 @@ import { MockAdapter } from "../src/adapters/mock.js";
 import { createDefaultAdapterRegistry } from "../src/adapters/index.js";
 import { SwarmCoordinator } from "../src/swarm/coordinator.js";
 import type { Activity } from "../src/swarm/activity.js";
-import type { SwarmRecord } from "../src/types.js";
+import { SwarmAdapterError, type SwarmRecord } from "../src/types.js";
 import { applyPatch, DeltaRecord } from "../src/viewer/delta.js";
 import { LiveViewer, viewerRecord } from "../src/viewer/live.js";
 import { processView } from "../src/viewer/process.js";
@@ -91,6 +91,30 @@ describe("Record deltas", () => {
   });
 });
 
+describe("A swarm whose sent record was dropped", () => {
+  it("still brings a page and a panel up to date", async () => {
+    const swarms = new Map(["a", "b", "c", "d", "e", "f"].map(id => [id, { swarm_id: id, request: id, phase: "PLAN", config: { models: {} }, teams: {}, tasks: {}, artifacts: {},
+      events: [], call_logs: [], blackboard: { decisions: [], issues: [], messages: [{ message_id: "m1", body: "one" }, { message_id: "m2", body: "two" }], kv: {} } } as unknown as SwarmRecord]));
+    const viewer = new LiveViewer({ getSwarm: id => swarms.get(id)!, listSwarms: () => [...swarms.keys()] }, { mode: "link", log: () => {} });
+    try {
+      for (const id of swarms.keys()) viewer.changed(id);
+      const url = await viewer.url();
+      const page = async (id: string, since?: number) => (await fetch(`${url}run?id=${id}${since === undefined ? "" : `&since=${since}`}`)).json() as any;
+      const seen = { page: await page("a"), panel: await viewer.panel("a", -1) as any };
+      // More swarms than are kept, and meanwhile the first one loses a message.
+      for (const id of ["b", "c", "d", "e", "f"]) { await page(id); await viewer.panel(id, -1); }
+      const sw = swarms.get("a")!;
+      sw.blackboard.messages.shift();
+      sw.phase = "EXECUTE";
+      viewer.changed("a");
+      const next = { page: await page("a", seen.page.version), panel: await viewer.panel("a", "d" + seen.panel.version) as any };
+      assert.deepEqual(applyPatch(seen.page.run, next.page.patch), (await page("a")).run);
+      assert.deepEqual(applyPatch(seen.panel.run, next.panel.patch), (await viewer.panel("a", -1) as any).run);
+      assert.equal((await page("a")).run.blackboard.messages.length, 1);
+    } finally { viewer.close(); }
+  });
+});
+
 describe("What agents are doing right now", () => {
   async function run(watch: boolean) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "bb-activity-"));
@@ -129,6 +153,80 @@ describe("What agents are doing right now", () => {
     assert.deepEqual(sent.tool_log.map((t: any) => [t.tool, t.detail.path, t.ok]), [["fs_read", "a.ts", true]]);
     assert.ok(!sent.events.some((event: any) => event.type === "tool_called"));
     assert.doesNotMatch(JSON.stringify(sent), /CONTENT_OF_A/);
+  });
+
+  /** One specialist call per entry. The adapter plays them in turn. */
+  async function specialist(reply: (turn: number, req: any, ctx: any) => Promise<any>, extra: object = {}) {
+    const dir = fs.mkdtempSync(path.join(process.env.BUILDING_BLOCKS_CHECKPOINT_DIR!, "activity-"));
+    const { registry } = createDefaultAdapterRegistry();
+    let turn = 0;
+    registry.register(new MockAdapter("mock", ((req: any, _entry: any, ctx: any) => reply(turn++, req, ctx)) as any));
+    const coordinator = new SwarmCoordinator({ adapters: registry });
+    const states: string[] = [];
+    let id = "";
+    coordinator.onChange = () => { for (const item of coordinator.activities(id)?.values() ?? []) if (states.at(-1) !== item.state) states.push(item.state); };
+    const model = { provider: "mock", model: "mock-fast" };
+    const init = await coordinator.initSwarm({ request: "Do it", profile_hint: "software_project", skip_validation_pings: true, checkpoint_path: path.join(dir, "run.json"),
+      models: { m: model, spare: { ...model, model: "mock-spare" } }, model_bindings: { tiers: { orchestrator: "m", team_lead: "m", specialist: "m" } }, ...extra } as any) as any;
+    id = init.swarm_id;
+    coordinator.submitPlan(init.suggested_plan);
+    const team = init.suggested_plan.teams[0].team_id;
+    coordinator.spawnTeam(id, team);
+    const dispatch = () => coordinator.dispatchTask({ swarm_id: id, team_id: team, specialist_role: coordinator.getSwarm(id).teams[team].specialists[0].role_id!, task: { objective: "Do it", output_spec: "x", acceptance: ["y"] } });
+    return { coordinator, states, id, dir, dispatch, file: coordinator.getSwarm(id).checkpoint_path! };
+  }
+  const done = { text: "", json: { status: "complete", deliverable: { ok: true }, assumptions: [], needs: [], self_check: { passed: true, notes: "" } } };
+  const failure = (code: string) => new SwarmAdapterError({ code, message: code, retryable: code === "server_error" } as any);
+
+  it("shows a retry, and is empty after a success or a failure", async () => {
+    const retried = await specialist(async turn => { if (!turn) throw failure("server_error"); return done; }, { retry: { backoff_ms: [5] } });
+    await retried.dispatch();
+    assert.deepEqual(retried.states, ["waiting", "thinking", "retrying", "waiting", "thinking"]);
+    assert.equal(retried.coordinator.activities(retried.id)?.size, 0);
+    const failed = await specialist(async () => { throw failure("invalid_request"); });
+    await failed.dispatch().catch(() => {});
+    assert.deepEqual(failed.states, ["waiting", "thinking"]);
+    assert.equal(failed.coordinator.activities(failed.id)?.size, 0);
+    const switched = await specialist(async turn => { if (!turn) throw failure("model_not_found"); return done; }, { fallbacks: { m: ["spare"] } });
+    await switched.dispatch();
+    assert.ok(switched.coordinator.getSwarm(switched.id).call_logs.some(call => call.alias === "spare" && !call.error));
+    assert.equal(switched.coordinator.activities(switched.id)?.size, 0);
+    for (const { dir } of [retried, failed, switched]) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("is empty after a call is stopped in the middle", async () => {
+    const run = await specialist((_turn, _req, ctx) => new Promise((_, reject) => ctx.abort.addEventListener("abort", () => reject(failure("timeout")))));
+    const sw = run.coordinator.getSwarm(run.id), agent = sw.orchestrator, stop = new AbortController();
+    const call = run.coordinator.pipeline.execute({ swarm_id: run.id, config: sw.config, limits: sw.limits, agent, abort: stop.signal, budget: (run.coordinator as any).budgets.get(run.id),
+      request: { system: "", messages: [{ role: "user", content: [{ type: "text", text: "Hi" }] }] }, callbacks: { onActivity: (run.coordinator as any).acting(sw, agent.agent_id) } } as any);
+    while (run.states.at(-1) !== "thinking") await new Promise(resolve => setTimeout(resolve, 2));
+    assert.equal(run.coordinator.activities(run.id)?.size, 1);
+    stop.abort();
+    await assert.rejects(call);
+    assert.equal(run.coordinator.activities(run.id)?.size, 0);
+    fs.rmSync(run.dir, { recursive: true, force: true });
+  });
+
+  it("keeps a call from before a resume away from the resumed swarm", async () => {
+    let release = () => {};
+    const run = await specialist(async () => { await new Promise<void>(resolve => { release = resolve; }); return done; });
+    const call = run.dispatch().catch(() => {});
+    while (run.states.at(-1) !== "thinking") await new Promise(resolve => setTimeout(resolve, 2));
+    const old = run.coordinator.getSwarm(run.id);
+    await run.coordinator.resumeSwarm(run.file);
+    const resumed = run.coordinator.getSwarm(run.id);
+    assert.notEqual(resumed, old);
+    assert.equal(run.coordinator.activities(run.id), undefined);
+    // The same agent works again before the old call ends.
+    const agent = Object.values(resumed.teams).flatMap(team => team.specialists)[0].agent_id;
+    (run.coordinator as any).acting(resumed, agent)("thinking");
+    release();
+    await call;
+    // The resume let go of the caller, so wait for the old call itself.
+    while (!old.call_logs.length) await new Promise(resolve => setTimeout(resolve, 2));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual([...run.coordinator.activities(run.id)?.values() ?? []].map(item => item.state), ["thinking"]);
+    fs.rmSync(run.dir, { recursive: true, force: true });
   });
 
   it("costs nothing without a viewer", async () => {

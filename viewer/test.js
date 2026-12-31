@@ -489,7 +489,7 @@ test("the timeline has a span for every call and tool, and says how many ran at 
   const view = lanes(run, nodes, { working: [{ agent_id: "b", state: "tool", tool: "run_command", target: "test", since: at(8) }] });
   const [a, b, c] = view.rows.map((r) => r.spans);
   assert.deepEqual(a.map((s) => [s.kind, s.to - s.from, s.failed, s.text]), [["model", 10000, false, "m"], ["edit", 1000, true, "Edited x.ts"]]);
-  assert.deepEqual(b.map((s) => [s.kind, s.to, s.text]), [["model", undefined, "m"], ["tool", undefined, "Running test"]]);
+  assert.deepEqual(b.map((s) => [s.kind, s.to, s.text]), [["model", undefined, "m"], ["command", undefined, "Running test"]]);
   assert.deepEqual(c, []);
   assert.deepEqual(view.steps.map(([, n]) => n), [1, 2, 1]);
   assert.equal(view.open, true);
@@ -497,6 +497,29 @@ test("the timeline has a span for every call and tool, and says how many ran at 
     const old = fixture(name), g = graph(old);
     for (const row of lanes(old, g.nodes, g.process).rows) for (const s of row.spans) assert.ok(s.to === undefined || s.to >= s.from, name);
   }
+});
+test("the timeline drops what a crash left open and shows checks that are running", () => {
+  const at = (s) => new Date(Date.UTC(2026, 0, 1, 0, 0, s)).toISOString();
+  const call = (id, s) => ({ type: "model_call_started", timestamp: at(s), payload: { trace_id: id, agent_id: "a", alias: "m", attempt: 1 } });
+  const event = (type, s, payload = {}) => ({ type, timestamp: at(s), payload });
+  const nodes = ["a", "review:checks"].map((id) => ({ id, title: id, tier: 2, color: "#fff" }));
+  const log = { trace_id: "0", agent_id: "a", alias: "m", attempt: 1, timestamp: at(3), latency_ms: 1 };
+  const run = {
+    events: [call("0", 1), call("1", 4), event("gate_check_started", 4, { gates: ["old"] }), event("swarm_recovered", 60), call("2", 61)],
+    call_logs: [log],
+  };
+  const spans = (working) => lanes(run, nodes, { working }).rows.map((r) => r.spans.map((s) => [(s.from - Date.parse(at(0))) / 1000, s.to && (s.to - Date.parse(at(0))) / 1000, s.kind, s.failed]));
+  const view = lanes(run, nodes, { working: [{ id: "a", agent_id: "a" }] });
+  assert.deepEqual(spans([{ id: "a", agent_id: "a" }]), [[[1, 3, "model", false], [61, undefined, "model", undefined]], []]);
+  assert.equal(Math.max(...view.steps.map(([, n]) => n)), 1);
+
+  run.events.push(event("gate_check_started", 70, { gates: ["build", "test"] }));
+  const checking = { id: "review:checks", doing: "Running build, test", since: at(70) };
+  assert.deepEqual(spans([checking])[1], [[70, undefined, "command", undefined]]);
+  assert.equal(lanes(run, nodes, { working: [checking] }).open, true);
+  run.events.push(event("gate_checked", 75, { gate_id: "build", passed: false }), event("gate_checked", 75, { gate_id: "test", passed: true }));
+  assert.deepEqual(spans([])[1], [[70, 75, "command", true]]);
+  assert.equal(lanes(run, nodes, { working: [] }).open, false);
 });
 test("steps read as sentences and unknown tools keep their name", () => {
   assert.equal(liveStep({ state: "tool", tool: "fs_write", target: "a.ts" }), "Editing a.ts");

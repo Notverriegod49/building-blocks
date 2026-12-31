@@ -426,7 +426,8 @@ function feed() {
   const rows = matching.slice(0, most).map((e) => {
         const t = Date.parse(e.time);
         // The same event keeps its element while newer ones push it down.
-        let key = `${e.type}|${e.time}|${e.from}|${e.to}|${e.text}`;
+        // Parsing HTML changes these characters, and the key has to come back the same.
+        let key = `${e.type}|${e.time}|${e.from}|${e.to}|${e.text}`.replace(/\r\n?|\0/g, "\n");
         while (shownEvents.has(key)) key += "+";
         shownEvents.set(key, e);
         return [key, `<button class="event ${e === current ? "hot" : ""}" data-event="${esc(key)}" style="--c:${color(e.from)}"><div class="time">${Number.isNaN(t) ? "no timestamp" : new Date(t).toLocaleTimeString("en-GB")} <span>${esc(e.type)}</span></div><div class="route">${route(e)}</div><div class="message">${esc(e.text)}</div>${evidenceLine(e, esc)}</button>`];
@@ -452,9 +453,9 @@ $("#feed").onclick = (e) => {
     most += PAGE * 4;
     return feed();
   }
-  const el = e.target.closest(".event");
-  if (!el) return;
-  current = shownEvents.get(el.dataset.event);
+  const picked = shownEvents.get(e.target.closest(".event")?.dataset.event);
+  if (!picked) return;
+  current = picked;
   if (!paused) setPaused(true);
   showBoard(false);
   if (scale < 0.6 || manual)
@@ -504,15 +505,18 @@ canvas.onpointermove = (e) => {
     transform();
   }
 };
+function drop() {
+  // Dragging moved the card itself. Drawing it there lets a reset move it back.
+  const moved = drag?.moved && drag.n;
+  drag = null;
+  if (moved) cards();
+  if (live) sync();
+}
 canvas.onpointerup = () => {
   if (drag && !drag.moved) select(drag.n?.id);
-  drag = null;
-  if (live) sync();
+  drop();
 };
-canvas.onpointercancel = () => {
-  drag = null;
-  if (live) sync();
-};
+canvas.onpointercancel = drop;
 $("#cards").onclick = (e) => {
   if (e.detail === 0)
     select(data.nodes[e.target.closest(".node").dataset.i].id);

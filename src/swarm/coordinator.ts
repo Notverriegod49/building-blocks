@@ -60,7 +60,7 @@ import {
 } from "../prompts/assembler.js";
 import { MAX_REFERENCE_CHARS, MAX_REFERENCE_ITEMS, references, unknownReference } from "./reference.js";
 import { buildDataDisclosure, redactSecrets, trackSecretEnvVar, validateApiKeyEnvName, validateBaseUrl, validateSafeIdentifier } from "../security.js";
-import { BudgetTracker, CallPipeline, checkEmbeddedSchemas, checkSchemaPatterns, budgetTrackerOptionsFromConfig } from "../routing/pipeline.js";
+import { BudgetTracker, CallPipeline, type PipelineCallbacks, checkEmbeddedSchemas, checkSchemaPatterns, budgetTrackerOptionsFromConfig } from "../routing/pipeline.js";
 import { DEFAULT_LIMITS, findCheapestByTag, limitErrors, MODEL_CEILINGS, ModelRouter, HOST_RESERVED, normalizeSwarmConfig, routeOf } from "../routing/router.js";
 import { TaskCopy, discard } from "../tools/task-workspace.js";
 import { showChanges, type FileChange } from "../tools/diff.js";
@@ -216,10 +216,6 @@ export class SwarmCoordinator {
     this.profiles = opts.profiles ?? new ProfileRegistry();
     this.router = new ModelRouter(opts.adapters, opts.inheritAdapter);
     this.pipeline = new CallPipeline(opts.adapters, this.router);
-    this.pipeline.onActivity = (id, agent, state) => {
-      const sw = this.swarms.get(id);
-      if (sw) this.act(sw, agent, state && { state });
-    };
     if (opts.initialModels) {
       for (const [alias, entry] of Object.entries(opts.initialModels)) {
         if (alias === "host" && entry.provider !== "inherit") throw new Error(HOST_RESERVED);
@@ -1719,6 +1715,7 @@ export class SwarmCoordinator {
         callbacks: {
           onEvent: (type, payload) => this.emit(sw, type, payload),
           onLog: (entry) => sw.call_logs.push(entry),
+          onActivity: this.acting(sw, agent.agent_id),
           onFallback: (info) => {
             this.logDecision(
               sw,
@@ -3692,6 +3689,11 @@ export class SwarmCoordinator {
   activities(swarmId: string): Activities | undefined {
     const sw = this.swarms.get(swarmId);
     return sw && this.activity.get(sw);
+  }
+
+  /** Tied to the record, so a call that outlives a resume can't touch the swarm that replaced it. */
+  private acting(sw: SwarmRecord, agentId: string): PipelineCallbacks["onActivity"] {
+    return state => this.act(sw, agentId, state && { state });
   }
 
   private act(sw: SwarmRecord, agentId: string, now?: Omit<Activity, "since">): void {

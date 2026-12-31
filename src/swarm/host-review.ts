@@ -175,6 +175,7 @@ async function callReviewer(coordinator: SwarmCoordinator, sw: SwarmRecord, alia
           fallbackOnInvalid: attempt > 1,
           onEvent: (type, payload) => internals.emit(sw, type, payload),
           onLog: entry => sw.call_logs.push(entry),
+          onActivity: internals.acting(sw, agent_id),
         },
       });
       return { findings: [], confirmed: [], ...result.parsed_json as object };

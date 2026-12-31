@@ -452,7 +452,7 @@ label:focus-within {
   display: block;
 }
 #detail {
-  max-height: 35%;
+  max-height: 50%;
 }
 .info {
   padding: 14px;

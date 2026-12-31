@@ -36,6 +36,8 @@ registry.register(
       kind === "SPECIALIST"
         ? {}
         : JSON.parse(text.split("# CONTEXT (JSON)\n")[1]);
+    // The panel reads once a second, so a review has to last longer than that to be seen.
+    if (kind === "CHANGE_REVIEW") await wait(1500);
     const json = {
       PLAN: () => ({ action: "approve_suggested", rationale: "Covers the request" }),
       DECOMPOSE: () => ({
