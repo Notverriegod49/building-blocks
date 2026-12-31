@@ -46,8 +46,46 @@ try {
   await page.click("#work");
   // A later swarm takes over, and the menu goes back to the first one.
   const count = await page.locator(".node").count();
-  const second = await start("Write release notes");
+  const second = await start("Write release notes", { execution: { workspace: ".", allow: { "*": ["fs_read", "fs_write", "run_command"] } } });
   await page.waitForFunction((old) => document.querySelector("#run span").textContent !== old, id);
+  // Each step shows while it happens, and the list and the timeline keep it.
+  await page.locator("#board .step.tool", { hasText: "Running check" }).first().waitFor();
+  await page.locator("#process em", { hasText: "Running check" }).first().waitFor();
+  await page.click('#filters [data-kind="tool"]');
+  await page.locator(".event", { hasText: "Edited" }).first().waitFor();
+  await page.click('#filters [data-kind="all"]');
+  await page.click("#time");
+  await page.waitForFunction(() => /^[1-9]\d* in a model call now$/.test(document.querySelector("#atonce").textContent));
+  const picture = () => page.evaluate(() => document.querySelector("#lanes canvas").toDataURL());
+  const before = await picture();
+  await wait(300);
+  assert.notEqual(await picture(), before, "bars grow while agents work");
+  await page.locator("#lanes canvas").click({ position: { x: 60, y: 96 + 24 * 2 + 12 } });
+  await page.locator("#detail .steps li").first().waitFor();
+  await shot("live-timeline");
+  const height = () => page.evaluate(() => document.querySelector("#lanes .spacer").offsetHeight);
+  const everyone = await height();
+  await page.click("#onlyopen");
+  assert.ok((await height()) < everyone, "idle agents are hidden");
+  await page.click("#onlyopen");
+  await page.click("#clear");
+  // A message travels along its line in the graph.
+  await page.click("#map");
+  await page.locator("#flights circle").first().waitFor({ state: "attached" });
+  // Dragging still works while updates arrive.
+  const card = page.locator(".node").first(), box = await card.boundingBox();
+  await page.mouse.move(box.x + 20, box.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(box.x - 60, box.y + 60, { steps: 4 });
+  await page.mouse.up();
+  const moved = await card.evaluate((el) => el.style.left);
+  // An element that stays is the same one after an update.
+  await page.evaluate(() => { document.querySelector(".node").marked = true; });
+  const seen = await text('#filters [data-kind="all"]');
+  await page.waitForFunction((old) => document.querySelector('#filters [data-kind="all"]').textContent !== old, seen);
+  assert.equal(await page.evaluate(() => document.querySelector(".node").marked), true);
+  assert.equal(await card.evaluate((el) => el.style.left), moved);
+  await page.click("#work");
   await page.click("#run");
   await shot("live-menu");
   assert.equal(await page.locator("#menu button").count(), 2);

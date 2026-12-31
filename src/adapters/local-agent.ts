@@ -298,7 +298,9 @@ export class LocalAgentAdapter implements ProviderAdapter {
   }
 
   private async run(system: string, blocks: string[], level: string | undefined, entry: ModelEntry, ctx: CallContext): Promise<{ reply: AgentReply; error?: SwarmAdapterError }> {
+    ctx.onActivity?.("waiting");
     await this.slots.acquire(ctx.abort);
+    ctx.onActivity?.("thinking");
     let dir: string | undefined;
     try {
       // An empty folder, so the program finds no project files or instructions to add.

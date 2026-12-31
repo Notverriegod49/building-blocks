@@ -4,6 +4,8 @@
 // without events, call logs, artifacts or consumption fields degrade to
 // "not recorded" rather than guessed values.
 
+import { loggedStep } from "./steps.js";
+
 const STATES = {
   planned: { label: "Planned", tone: "idle" },
   spawned: { label: "Spawned", tone: "idle" },
@@ -513,6 +515,19 @@ export function timeline(run, { rootId, leadOf, resolve }) {
       },
     });
 
+  // The tool log names the file or command, which the event for the same call doesn't.
+  const toolLog = run.tool_log || [];
+  for (const t of toolLog)
+    if (!t.detail?.given)
+      push({
+        from: t.agent_id,
+        to: null,
+        text: loggedStep(t),
+        time: t.timestamp,
+        type: t.ok ? "Tool call" : "Tool call failed",
+        kind: "tool",
+        evidence: { task_id: t.task_id, tool: t.tool, ok: t.ok, duration_ms: t.duration_ms, exit_code: t.detail?.exit_code },
+      });
   const sentMessages = new Set(
     (run.events || [])
       .filter((e) => e.type === "message_sent" && e.payload?.message_id)
@@ -521,6 +536,7 @@ export function timeline(run, { rootId, leadOf, resolve }) {
   for (const e of run.events || []) {
     const p = e.payload || {};
     if (e.type === "team_spawned") continue;
+    if (e.type === "tool_called" && toolLog.length) continue;
     if (e.type === "message_sent" && sentMessages.has(p.message_id)) continue;
     if (e.type === "autonomy_task_dispatched" && canonicalDispatch.has(p.task_id)) continue;
     if (e.type === "autonomy_lead_review" && recordedReviews.has(`${p.task_id}:${p.round}`)) continue;

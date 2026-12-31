@@ -84,13 +84,15 @@ try {
   const panel = page.frameLocator("iframe");
   const shot = (name) => shots && page.screenshot({ path: `${shots}/${name}.png` });
 
-  const job = await start("Build a CSV import tool with <b>tests</b>", { change_review: "team" });
+  const job = await start("Build a CSV import tool with <b>tests</b>", { change_review: "team", execution: { workspace: ".", allow: { "*": ["fs_read", "fs_write", "run_command"] } } });
   await show(job);
   await panel.locator("#title", { hasText: "CSV import" }).waitFor();
   assert.equal(await panel.locator("#title b").count(), 0);
   await panel.locator("article .agent.active").first().waitFor();
   assert.ok((await panel.locator(".agent").count()) > 10);
   await panel.locator("#feed li").first().waitFor();
+  await panel.locator("article .agent em", { hasText: "Running check" }).first().waitFor();
+  await panel.locator(".now em").first().waitFor();
   await shot("panel-dark");
   const first = panel.locator("article .agents .agent").first();
   await first.click();

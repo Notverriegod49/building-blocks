@@ -6,17 +6,25 @@ export function graph(run, process = run?.process) {
     throw Error("Choose a Building Blocks swarm checkpoint.");
   const nodes = [],
     edges = [];
-  const tasks = Object.values(run.tasks || {});
+  const jobsOf = new Map();
+  for (const task of Object.values(run.tasks || {})) {
+    if (!jobsOf.has(task.agent_id)) jobsOf.set(task.agent_id, []);
+    jobsOf.get(task.agent_id).push(task);
+  }
+  const working = new Map((process?.working || []).map((w) => [w.agent_id, w]));
   const teams = Object.values(run.teams);
+  const titles = new Map(teams.flatMap((t) => [t.lead, ...(t.specialists || [])]).filter(Boolean).map((a) => [a.agent_id, a.title]));
+  /** Titles of the agents whose unfinished work this task needs. */
+  const waitsFor = (job) =>
+    job?.status !== "pending_deps" ? [] : [...new Set((job.spec?.depends_on || [])
+      .map((id) => run.tasks?.[id]).filter((t) => t && t.status !== "accepted").map((t) => titles.get(t.agent_id) || t.agent_id))];
   function add(agent, parent, team, tier, color, y) {
     const id = agent.agent_id;
-    const jobs = tasks
-      .filter((t) => t.agent_id === id)
-      .sort(
-        (a, b) =>
-          Date.parse(a.updated_at || a.created_at) -
-          Date.parse(b.updated_at || b.created_at),
-      );
+    const jobs = (jobsOf.get(id) || []).sort(
+      (a, b) =>
+        Date.parse(a.updated_at || a.created_at) -
+        Date.parse(b.updated_at || b.created_at),
+    );
     const job = jobs.find((t) => t.status === "running") || jobs.at(-1);
     const alias =
       job?.produced_by?.alias ||
@@ -46,7 +54,14 @@ export function graph(run, process = run?.process) {
       alias,
       detail: agent.persona || team?.mandate || run.request,
       jobs,
+      // What it does this moment. Leads and the orchestrator have no task of their own.
+      live: working.get(id),
+      waits: waitsFor(job),
     };
+    if (node.live && tier < 2) {
+      node.work = node.live.doing;
+      node.state = { label: "Working", tone: "active" };
+    }
     nodes.push(node);
     if (parent) edges.push({ from: parent.id, to: id, color });
     return node;
@@ -59,6 +74,11 @@ export function graph(run, process = run?.process) {
     "#b197ff",
     0,
   );
+  // Side by side, so that a big swarm fills the screen instead of one tall column.
+  const COLUMN = 298;
+  let columns = 1;
+  const rowsOf = (count) => Math.max(1, Math.ceil(count / columns));
+  while (columns < 16 && teams.reduce((sum, t) => sum + rowsOf(t.specialists?.length || 0), 0) * 158 > (1200 + columns * COLUMN) / 1.3) columns++;
   let y = 0;
   const leads = new Map();
   teams.forEach((team, i) => {
@@ -75,11 +95,13 @@ export function graph(run, process = run?.process) {
       team,
       1,
       color,
-      y + Math.max(0, members.length - 1) * 79,
+      y + (rowsOf(members.length) - 1) * 79,
     );
     leads.set(team.team_id, lead.id);
-    members.forEach((a, j) => add(a, lead, team, 2, color, y + j * 158));
-    y += Math.max(1, members.length) * 158 + 28;
+    members.forEach((a, j) => {
+      add(a, lead, team, 2, color, y + Math.floor(j / columns) * 158).x += (j % columns) * COLUMN;
+    });
+    y += rowsOf(members.length) * 158 + 28;
   });
   root.y = nodes.at(-1).y / 2;
   const REVIEW = "#c9b6ff";
@@ -93,7 +115,7 @@ export function graph(run, process = run?.process) {
       work: [`${r.done} of ${r.total} ${unit}`, ...working.map((w) => w.doing)].join(" · "),
       tier: 3,
       color: REVIEW,
-      x: 3 * 398,
+      x: 3 * 398 + (columns - 1) * COLUMN,
       y: i * 158,
       status: r.state,
       state: { label, tone: r.state === "active" ? "review" : r.state === "waiting" ? "idle" : r.state },

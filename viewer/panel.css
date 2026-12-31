@@ -313,3 +313,26 @@ h2 small {
     animation: none !important;
   }
 }
+/* What agents do right now */
+.agent span {
+  flex: 0 1 auto;
+}
+.agent em,
+.now em,
+.step {
+  font-style: normal;
+  color: var(--active);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent em {
+  flex: 1 1 0;
+  min-width: 40%;
+  font-size: 12px;
+  text-align: right;
+}
+.now em {
+  flex: 0 1 auto;
+  max-width: 50%;
+}

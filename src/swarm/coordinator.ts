@@ -1,3 +1,4 @@
+import { toolTarget, type Activities, type Activity } from "./activity.js";
 import { connectOrder, adjustPlan, gateScope, orderProblems, type TeamChoice } from "../profiles/adjust.js";
 import { announce, instructions, lateChanges, publish, receive, updateTool, validateUpdates } from "./communication.js";
 import { canReview, reviewAliases, reviewPolicy, recordAuthor, reviewEvidence, verifyAcceptedReview } from "./review.js";
@@ -169,6 +170,7 @@ export class SwarmCoordinator {
   private readonly finished = new Set<string>();
   /** Called with a swarm's ID after every change, including its creation or resume. */
   onChange?: (swarmId: string) => void;
+  private readonly activity = new WeakMap<SwarmRecord, Map<string, Activity>>();
   private swarms = new Map<string, SwarmRecord>();
   /** Includes queued continuations that haven't emitted autonomy_started yet. */
   private readonly autonomousOwners = new Set<string>();
@@ -214,6 +216,10 @@ export class SwarmCoordinator {
     this.profiles = opts.profiles ?? new ProfileRegistry();
     this.router = new ModelRouter(opts.adapters, opts.inheritAdapter);
     this.pipeline = new CallPipeline(opts.adapters, this.router);
+    this.pipeline.onActivity = (id, agent, state) => {
+      const sw = this.swarms.get(id);
+      if (sw) this.act(sw, agent, state && { state });
+    };
     if (opts.initialModels) {
       for (const [alias, entry] of Object.entries(opts.initialModels)) {
         if (alias === "host" && entry.provider !== "inherit") throw new Error(HOST_RESERVED);
@@ -1903,6 +1909,7 @@ export class SwarmCoordinator {
       });
     }
     const started = Date.now();
+    this.act(sw, agent.agent_id, { state: "tool", tool: call.name.slice(0, 64), target: redactSecrets(toolTarget(call.input)).slice(0, 200) });
     let result: Record<string, unknown>;
     let detail: Record<string, unknown>;
     let ok = false;
@@ -1927,6 +1934,7 @@ export class SwarmCoordinator {
       timestamp: nowIso(), task_id: task.task_id, agent_id: agent.agent_id, attempt: task.execution_attempts ?? 1,
       tool: call.name.slice(0, 64), ok, duration_ms: Date.now() - started, detail,
     });
+    this.act(sw, agent.agent_id, { state: "thinking" });
     this.emit(sw, "tool_called", { task_id: task.task_id, agent_id: agent.agent_id, tool: call.name.slice(0, 64), ok });
     if (mutated) this.checkpoint(sw);
     return result;
@@ -3678,6 +3686,24 @@ export class SwarmCoordinator {
       details,
       status: "open",
     });
+  }
+
+  /** What the agents of a swarm are doing right now. Only the viewer uses it. */
+  activities(swarmId: string): Activities | undefined {
+    const sw = this.swarms.get(swarmId);
+    return sw && this.activity.get(sw);
+  }
+
+  private act(sw: SwarmRecord, agentId: string, now?: Omit<Activity, "since">): void {
+    // Without a viewer there is nobody to tell.
+    if (!this.onChange || this.swarms.get(sw.swarm_id) !== sw) return;
+    let agents = this.activity.get(sw);
+    if (!agents) this.activity.set(sw, agents = new Map());
+    if (!now) { if (!agents.delete(agentId)) return; }
+    // A call that keeps thinking keeps its start time.
+    else if (now.state === "tool" || agents.get(agentId)?.state !== now.state) agents.set(agentId, { ...now, since: nowIso() });
+    else return;
+    this.onChange(sw.swarm_id);
   }
 
   private emit(sw: SwarmRecord, type: string, payload: Record<string, unknown>): void {

@@ -1,13 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { graph } from "./graph.js";
 import { demo } from "./demo.js";
 import { derive, lifecycle, timeline } from "./observability.js";
 import { runView, evidenceLine } from "./render.js";
-import { overview } from "./overview.js";
+import { overview, stepLine } from "./overview.js";
+import { lanes } from "./lanes.js";
+import { liveStep } from "./steps.js";
 const here = dirname(fileURLToPath(import.meta.url));
 const fixture = (name) => JSON.parse(readFileSync(resolve(here, "fixtures", name), "utf8"));
 const esc = (s) =>
@@ -405,18 +407,12 @@ test("hostile checkpoint text is escaped in every rendered surface", () => {
   const run = fixture("checkpoint-xss.json");
   const g = graph(run);
   const obs = derive(run);
+  const board = overview(g, esc, () => "", () => "", () => "", null, null);
   const surfaces = [
     runView(obs, renderHelpers),
     ...g.events.map((e) => evidenceLine(e, esc)),
-    overview(
-      g,
-      esc,
-      () => "",
-      () => "",
-      () => "",
-      null,
-      null,
-    ),
+    board.summary,
+    ...board.teams.map(([, html]) => html),
     ...g.nodes.map((n) => esc(n.title) + esc(n.work) + esc(n.detail)),
   ];
   for (const html of surfaces) {
@@ -476,4 +472,47 @@ test("stream samples and recovery events preserve recorded outcomes and escape e
   assert.equal(row("Recovery refused").text, "alpha · round 3");
   assert.equal(row("Recovery refused").to, null);
   assert.match(line("Issue resolved"), /&lt;issue&gt;/);
+});
+test("the timeline has a span for every call and tool, and says how many ran at once", () => {
+  const at = (s) => new Date(Date.UTC(2026, 0, 1, 0, 0, s)).toISOString();
+  const started = (id, agent, s) => ({ type: "model_call_started", timestamp: at(s), payload: { trace_id: id, agent_id: agent, alias: "m", attempt: 1 } });
+  const nodes = ["a", "b", "c"].map((id) => ({ id, title: id, tier: 2, color: "#fff" }));
+  const run = {
+    events: [started("1", "a", 0), started("2", "b", 5), started("3", "c", 6)],
+    call_logs: [{ trace_id: "1", agent_id: "a", alias: "m", attempt: 1, timestamp: at(10), latency_ms: 2000 }],
+    tool_log: [
+      { agent_id: "a", tool: "fs_write", ok: false, timestamp: at(4), duration_ms: 1000, detail: { path: "x.ts" } },
+      { agent_id: "a", tool: "fs_read", ok: true, timestamp: at(1), duration_ms: 0, detail: { path: "y.ts", given: true } },
+    ],
+  };
+  // The server is gone for c: its call never got a result and it isn't working.
+  const view = lanes(run, nodes, { working: [{ agent_id: "b", state: "tool", tool: "run_command", target: "test", since: at(8) }] });
+  const [a, b, c] = view.rows.map((r) => r.spans);
+  assert.deepEqual(a.map((s) => [s.kind, s.to - s.from, s.failed, s.text]), [["model", 10000, false, "m"], ["edit", 1000, true, "Edited x.ts"]]);
+  assert.deepEqual(b.map((s) => [s.kind, s.to, s.text]), [["model", undefined, "m"], ["tool", undefined, "Running test"]]);
+  assert.deepEqual(c, []);
+  assert.deepEqual(view.steps.map(([, n]) => n), [1, 2, 1]);
+  assert.equal(view.open, true);
+  for (const name of readdirSync(resolve(here, "fixtures")).filter((f) => f.endsWith(".json"))) {
+    const old = fixture(name), g = graph(old);
+    for (const row of lanes(old, g.nodes, g.process).rows) for (const s of row.spans) assert.ok(s.to === undefined || s.to >= s.from, name);
+  }
+});
+test("steps read as sentences and unknown tools keep their name", () => {
+  assert.equal(liveStep({ state: "tool", tool: "fs_write", target: "a.ts" }), "Editing a.ts");
+  assert.equal(liveStep({ tool: "fs_write", target: "a.ts" }), "Edited a.ts");
+  assert.equal(liveStep({ state: "thinking" }), "");
+  assert.equal(liveStep({ state: "thinking", steps: 1 }), "Thinking after 1 step");
+  assert.equal(liveStep({ state: "tool", tool: "constructor" }), "Using constructor");
+  assert.equal(liveStep(undefined), "");
+});
+test("an agent that depends on others names them until their work is accepted", () => {
+  const run = structuredClone(demo);
+  const [a, b] = Object.values(run.teams).flatMap((t) => t.specialists);
+  const task = (id, agent, status, depends_on = []) => ({ task_id: id, agent_id: agent.agent_id, status, created_at: "2026-01-01", spec: { objective: id, depends_on } });
+  run.tasks = { one: task("one", a, "running"), two: task("two", b, "pending_deps", ["one", "gone"]) };
+  const line = () => stepLine(graph(run).nodes.find((n) => n.id === b.agent_id), esc);
+  assert.match(line(), new RegExp(`Waiting for ${a.title}<`));
+  run.tasks.one.status = "accepted";
+  assert.equal(line(), "");
 });

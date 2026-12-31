@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { redactData } from "../security.js";
+import type { Activities } from "../swarm/activity.js";
 import type { AgentInstance, SwarmRecord } from "../types.js";
 import { processView } from "./process.js";
 
@@ -22,11 +23,11 @@ const SHOWN_EVENTS = new Set(["merge_blocked", "swarm_delivered", "swarm_termina
 export const readPanel = () => fs.promises.readFile(fileURLToPath(PAGE), "utf8");
 
 /** A small, redacted record for the panel, which asks for it every few seconds through the chat client. */
-export function panelRecord(sw: SwarmRecord): unknown {
+export function panelRecord(sw: SwarmRecord, activities?: Activities): unknown {
   const agent = (a: AgentInstance | undefined) => a && {
     agent_id: a.agent_id, title: a.title, status: a.status, resolved_alias: a.resolved_alias, assigned_model: a.assigned_model,
   };
-  const process = processView(sw);
+  const process = processView(sw, activities);
   // The newest results are enough here. Findings and earlier pieces stay in the full viewer.
   const parts = process.parts.filter(part => part.finished_at).sort((a, b) => a.finished_at! < b.finished_at! ? -1 : 1).slice(-10)
     .map(({ files, task_ids: _, ...part }) => ({ ...part, files: files.slice(0, 1), more: files.length - 1 }));

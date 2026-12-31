@@ -6,6 +6,8 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ### Added
 
+- The viewer and the chat panel show [what every agent is doing this moment](README.md#watch-a-swarm-live): the file it reads or edits, the command it runs, or what it waits for. Before, an agent showed only its assignment until it was done.
+- A **Timeline** view has a row per agent with its model calls and tool calls over time, and shows how many agents work at once. In the graph, a dot travels between agents for each new message, assignment, result and review.
 - A [pilot benchmark](bench/pilot/README.md) compares one agent with a swarm on three coding tasks with hidden tests, through your own Claude Code sign-in.
 - CI checks the [estimated input tokens per task](docs/communication.md#mock-measurements) of the mock benchmark. The published efficiency figures were out of date and have been measured again.
 - A [stop-before-merge](skills/stop-before-merge/SKILL.md) skill makes agents check what really ran, report it and wait for the user's yes right before any merge.
@@ -89,6 +91,7 @@ This project follows [Semantic Versioning](https://semver.org/). See the [compat
 
 ### Changed
 
+- The live page updates up to four times a second instead of once, and gets only what changed. In a synthetic 400-agent swarm an update shrank from 1.4 MB to about 20 KB. The page changes in place, lists the newest 150 activities until you ask for more, and puts specialists side by side in the graph.
 - `swarm_review_change` without `passes` gives a small change one reviewer instead of five. Name all four `passes` for the old behaviour.
 - Messages between agents can have 2,000 characters instead of 512, and peers see them whole instead of a 200-character preview. Answers to questions can have 500 tokens instead of 100. Messages that aren't readable English text are refused. Each arrives as one line with a short ID. In a mock run with 400 tasks, messaging costs 27% less input.
 - `swarm_dispatch` and `swarm_review` results are shorter. They leave out the specialist's prompt and the unparsed copy of its answer, and accepting work no longer sends it back. The checkpoint keeps everything.

@@ -581,7 +581,8 @@ nav button {
   color: #aaaebe;
 }
 .overview #work,
-body:not(.overview):not(.obsview) #map,
+body:not(.overview):not(.obsview):not(.timeview) #map,
+.timeview #time,
 .obsview #obs {
   background: #383048;
   color: #decfff;
@@ -600,7 +601,10 @@ body:not(.overview):not(.obsview) #map,
 }
 .overview #canvas,
 .overview #tools,
-.overview #hint {
+.overview #hint,
+.timeview #canvas,
+.timeview #tools,
+.timeview #hint {
   visibility: hidden;
 }
 .teams {
@@ -1149,4 +1153,248 @@ h2 {
   .now i {
     animation: none !important;
   }
+}
+/* What agents do right now */
+.step {
+  display: block;
+  font-style: normal;
+  font-size: 12px;
+  line-height: 19px;
+  color: var(--green);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.step.waiting,
+.step.retrying,
+.now em.waiting {
+  color: #ffca81;
+}
+.step time {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.assignment > span:first-child {
+  min-width: 0;
+}
+.assignment.busy {
+  box-shadow: inset 2px 0 var(--green);
+  padding-left: 10px;
+}
+.leader .status {
+  margin-left: auto;
+}
+.now em {
+  flex: 0 1 auto;
+  max-width: 50%;
+  font-style: normal;
+  color: var(--green);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.node.busy {
+  border-color: color-mix(in srgb, var(--green) 70%, transparent);
+  animation: busy 2s ease-in-out infinite;
+}
+@keyframes busy {
+  50% {
+    box-shadow: 0 0 26px color-mix(in srgb, var(--green) 40%, transparent);
+  }
+}
+#flights {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+#flights circle {
+  filter: drop-shadow(0 0 8px currentColor);
+}
+.steps {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  font-size: 12px;
+}
+.steps li {
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+}
+.steps span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.steps small {
+  flex: none;
+  font-weight: 400;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.steps .fix {
+  color: #ff8590;
+}
+.now-step {
+  margin: 8px 0 0;
+}
+#more {
+  width: 100%;
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 8px;
+}
+#feed .event {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 118px;
+}
+/* Timeline */
+#lanes {
+  display: none;
+  position: absolute;
+  inset: 59px 0 0;
+  flex-direction: column;
+}
+.timeview #lanes {
+  display: flex;
+}
+.lanebar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  padding: 0 18px 8px 12px;
+  font-size: 12px;
+  color: #b6bfd5;
+}
+.lanebar b {
+  color: #edf0f5;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.legend,
+.legend span,
+.lanebar [role="group"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+.legend span {
+  gap: 5px;
+}
+.legend i {
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+}
+.lanebar [role="group"] {
+  gap: 2px;
+}
+.lanebar button {
+  padding: 4px 9px;
+  color: #aaaebe;
+}
+.lanebar button[aria-pressed="true"] {
+  background: #383048;
+  color: #decfff;
+}
+.lanescroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  position: relative;
+  scrollbar-width: thin;
+  scrollbar-color: #363943 transparent;
+}
+.lanescroll canvas {
+  position: sticky;
+  top: 0;
+  display: block;
+}
+.lanetip {
+  position: absolute;
+  z-index: 3;
+  pointer-events: none;
+  max-width: 340px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: #242731;
+  border: 1px solid #383c49;
+  box-shadow: 0 8px 24px #0007;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.lanetip small {
+  color: var(--muted);
+}
+@media (prefers-reduced-motion: reduce) {
+  .node.busy {
+    animation: none;
+  }
+}
+#flights circle {
+  /* Stays visible when a large graph is zoomed out. */
+  r: calc(5px * var(--dot, 1));
+}
+.far .title {
+  height: 88px;
+  padding: 0 12px;
+  gap: 12px;
+}
+.far .title b {
+  font-size: 27px;
+  line-height: 32px;
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.far .avatar {
+  width: 12px;
+  height: 66px;
+  border-radius: 6px;
+  background: var(--tone, #3a3f4c);
+}
+.far .avatar svg,
+.far .workline,
+.far .model {
+  display: none;
+}
+.far .meta {
+  height: 44px;
+}
+.far .status {
+  font-size: 24px;
+}
+.far .status i {
+  width: 14px;
+  height: 14px;
+}
+.far .tier {
+  font-size: 26px;
+  top: -62px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.far .tier span {
+  font-size: 24px;
+}
+.far .tier svg {
+  display: none;
+}
+.node.is-active { --tone: var(--green); }
+.node.is-review { --tone: #ffa975; }
+.node.is-wait { --tone: #ffca81; }
+.node.is-bad { --tone: #ff8484; }
+.node.is-done { --tone: #99baff; }
+@media (min-width: 801px) {
+  /* The page must not jump when agents start and finish. */
+  .now {
+    min-height: 74px;
+  }
+}
+.assignment .status {
+  flex: none;
 }
