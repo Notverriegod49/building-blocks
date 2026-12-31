@@ -517,9 +517,10 @@ test("the timeline drops what a crash left open and shows checks that are runnin
   const checking = { id: "review:checks", doing: "Running build, test", since: at(70) };
   assert.deepEqual(spans([checking])[1], [[70, undefined, "command", undefined]]);
   assert.equal(lanes(run, nodes, { working: [checking] }).open, true);
-  run.events.push(event("gate_checked", 75, { gate_id: "build", passed: false }), event("gate_checked", 75, { gate_id: "test", passed: true }));
+  run.events.push(event("gate_checked", 75, { gate_id: "build", passed: false }), event("gate_checked", 75, { gate_id: "test", passed: true }), { type: "gate_checked", timestamp: "?", payload: { gate_id: "odd" } });
   assert.deepEqual(spans([])[1], [[70, 75, "command", true]]);
   assert.equal(lanes(run, nodes, { working: [] }).open, false);
+  assert.equal(lanes(run, nodes, { working: [] }).end, Date.parse(at(75)));
 });
 test("steps read as sentences and unknown tools keep their name", () => {
   assert.equal(liveStep({ state: "tool", tool: "fs_write", target: "a.ts" }), "Editing a.ts");

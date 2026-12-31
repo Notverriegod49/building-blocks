@@ -509,7 +509,10 @@ function drop() {
   // Dragging moved the card itself. Drawing it there lets a reset move it back.
   const moved = drag?.moved && drag.n;
   drag = null;
-  if (moved) cards();
+  if (moved) {
+    cards();
+    links(); // Marks the chosen card again.
+  }
   if (live) sync();
 }
 canvas.onpointerup = () => {

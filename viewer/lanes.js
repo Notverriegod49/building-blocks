@@ -36,8 +36,10 @@ export function lanes(run, nodes, process) {
     } else if (e.type === "gate_check_started") check = { from: Date.parse(e.timestamp), names: e.payload?.gates ?? [] };
     else if (check && (e.type === "gate_checked" || e.type === "gate_check_stopped")) {
       // The results of all checks arrive together, so they share one span.
-      if (!check.span) add("review:checks", check.span = { from: check.from, kind: "command", failed: false });
-      check.span.to = Date.parse(e.timestamp);
+      const to = Date.parse(e.timestamp);
+      if (!Number.isFinite(to)) continue;
+      if (!check.span) add("review:checks", check.span = { from: check.from, to, kind: "command", failed: false });
+      check.span.to = to;
       check.span.text = e.type === "gate_checked" ? `Checked ${check.names.join(", ") || e.payload?.gate_id}` : "Checks stopped";
       check.span.failed ||= e.payload?.passed === false;
     }

@@ -271,12 +271,16 @@ try {
   await page.click("#map");
   const card = page.locator(".node").nth(3);
   const place = () => card.evaluate((el) => [el.style.left, el.style.top]);
+  await card.click();
+  const marked = () => card.evaluate((el) => el.classList.contains("chosen"));
+  assert.equal(await marked(), true);
   const home = await place(), spot = await card.boundingBox();
   await page.mouse.move(spot.x + 40, spot.y + 20);
   await page.mouse.down();
   await page.mouse.move(spot.x + 90, spot.y + 70, { steps: 4 });
   await page.mouse.up();
   assert.notDeepEqual(await place(), home);
+  assert.equal(await marked(), true, "a dragged card stays chosen");
   await page.click("#reset");
   assert.deepEqual(await place(), home);
 
